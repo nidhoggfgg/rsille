@@ -1,124 +1,132 @@
-# DeepSeek 终端宠物
+# DeepSeek Terminal Pet
 
-在支持 Kitty 或 Sixel 的交互终端中运行
+English · [中文](README_cn.md)
+
+In an interactive terminal with Kitty or Sixel graphics support, run:
 
 ```sh
 rsille pet
 ```
 
-程序默认先清除主屏幕的可见内容，将光标移到左上角，再进入交互 shell。Unix 使用 `$SHELL -i`（未设置时使用 `/bin/sh`），Windows 使用 `%COMSPEC%`（通常是 `cmd.exe`）。小鲸鱼在整个窗口中游动，直接叠画在 shell 输出上。退出后会话输出保留在主屏幕上。命令行回显、补全和提示符重绘不会暂停动画：程序把 shell 输出与宠物重绘一起提交；终端支持同步更新时，中间的擦除不会单独显示。收到尚未结束的控制序列时，会等到安全边界才补画宠物。随时按 **Ctrl+]** 关闭整个宠物会话并返回原终端，即使前台程序正在运行也有效；`Ctrl+C` 仍发送给前台程序。也可以在 shell 中输入 `exit`。无需安装后台服务，也不会向原来的 shell 注入输入。
+By default, the session clears the visible primary screen, moves the cursor to the top-left corner, and launches an interactive shell — `$SHELL -i` on Unix (falling back to `/bin/sh`) or `%COMSPEC%` on Windows (typically `cmd.exe`). The little whale swims across the entire window, overlaid directly on top of your shell output. When you exit, the session output remains on the primary screen. Command echo, tab completion, and prompt redraws do not pause animation: shell output and pet redraws are committed together, and when the terminal supports synchronized updates, intermediate erasures are never shown on their own. If an incomplete escape sequence arrives, the pet waits for a safe boundary before redrawing. Press **Ctrl+]** at any time to close the entire pet session and return to your original terminal, even while a foreground program is running; `Ctrl+C` still goes to the foreground program. You can also type `exit` in the shell. No background daemon is installed, and nothing injects input into your parent shell.
 
-在 Windows Terminal 1.22 及以上版本中，图形协商会检测到 Sixel。要在宠物下运行 PowerShell，可以执行 `rsille pet -- powershell.exe -NoLogo`。
+In Windows Terminal 1.22 and later, graphics negotiation detects Sixel automatically. To run PowerShell beneath the pet, execute `rsille pet -- powershell.exe -NoLogo`.
 
-也可以直接把程序和参数放在 `--` 后面。例如用 Kitty 后端编辑文件：
+You can also pass a program and its arguments directly after `--`. For example, editing a file with the Kitty backend:
 
 ```sh
 rsille pet -- vim README.md
 ```
 
-默认自动协商 Kitty，也可显式指定 `--backend kitty`。直接启动时，参数原样传给程序，退出码会传回调用方。直接运行 Vim 和从宠物 shell 中打开 Vim，都沿用同一组 `--features`。开启 `mouse` 时，左键点鲸鱼会挥鳍，按住可以拖动；右键打开菜单，可以喂小鱼干、吹泡泡或打盹。点击菜单外的正文会关闭菜单，Vim 同时收到这次点击。从正文开始的拖选即使经过鲸鱼也会继续，滚轮按 Vim 的鼠标设置转发。省略 `mouse` 后，前台程序接管全部鼠标事件。
+Kitty is negotiated automatically by default, or can be requested explicitly with `--backend kitty`. When launching a command directly, arguments are forwarded verbatim and the child's exit code is returned to the caller. Launching Vim directly and opening Vim from inside the pet shell share the same `--features` configuration. With `mouse` enabled, left-clicking the whale makes it wave a fin and holding drags it around; right-clicking opens an interaction menu to feed dried fish, blow bubbles, or let it take a nap. Clicking document text outside the menu closes the menu and forwards the click to Vim. Drag-selection that starts on text continues even if the pointer crosses the whale, and scroll-wheel events follow Vim's mouse settings. Omitting `mouse` hands all mouse events to the foreground application.
 
-Kitty 后端用独立的图像显示鲸鱼、鱼干、菜单和台词。插件分块上传图片时，宠物等上传结束再重绘。Sixel 会话在子程序使用备用屏幕期间隐藏宠物，回到主屏幕后恢复。
+The Kitty backend renders the whale, dried fish, menu, and speech bubble as independent images. When a plugin uploads images in chunks, the pet waits for the upload to finish before redrawing. Sixel sessions hide the pet while a child program uses the alternate screen and restore it upon returning to the primary screen.
 
-使用 **bash、fish 或 zsh** 时，小鲸鱼能认出正在编辑的简单命令。试着键入 `git`：刚打完 `t`，小鲸鱼就可能问「要看看仓库吗？」。继续输入 ` push`，它会换成和远端有关的台词；再加 ` origin main` 时不会重复打断你。`cargo`、`go`、`npm`、`pnpm`、`yarn` 和 `pip` 也有这样的开场。比如输入 `cargo test` 时，它先跟你聊项目，再给测试加油。按回车后它会陪你等，测试通过就挥鳍，出错就吓一跳。bash 和 fish 在新提示符下直接键入命令时就有预览；用方向键翻历史、Tab 补全或粘贴带终端控制序列的文本时，会在执行时确认命令。zsh 在行编辑器重绘时也能预览这些修改。同一类命令继续加参数时只提示一次。气泡跟着小鲸鱼移动。每句显示后至少停留 1.5 秒，期间如果已经打完子命令、回车并执行完毕，下一句就直接回应执行结果。没有新消息时，气泡约三秒后消失。窗口太窄时只做动作。
+In **bash, fish, or zsh**, the whale recognizes simple commands as you type them. Try typing `git`: as soon as you finish `t`, the whale may ask about checking your repository (built-in dialogue is in Chinese, e.g. *"要看看仓库吗？"*, and can be customized in any language via `--commands`). Keep typing ` push`, and it switches to a remote-related remark; adding ` origin main` won't interrupt you again. `cargo`, `go`, `npm`, `pnpm`, `yarn`, and `pip` have similar opening remarks. For example, typing `cargo test` prompts a remark about your project followed by cheering on your tests; pressing Enter makes it wait with you, waving a fin if tests pass or getting startled if they fail. bash and fish preview commands as you type at a fresh prompt; navigating history with arrow keys, tab-completing, or pasting text containing terminal control sequences confirms the command upon execution. zsh can also preview those edits whenever its line editor redraws. Continuing to add arguments to the same command category only triggers one prompt. The speech bubble moves along with the whale. Each line stays up for at least 1.5 seconds — if you finish typing a subcommand, press Enter, and it completes within that window, the next bubble jumps straight to the execution result. When no new message arrives, the bubble disappears after about three seconds. If the terminal is too narrow, the pet performs gestures without speech bubbles.
 
-试试 `ls -la`、`pwd`、`cd`、`rg`、`find`、`cat`、`mkdir`、`cp` 或 `mv`。小鲸鱼也认识常用的 Git 操作（如 `git diff`、`git commit`、`git pull`）、构建和测试命令（如 `cargo build`、`make`、`go test`、`pytest`），以及 `npm install` 等安装依赖的命令。每类命令在输入、运行、成功时各有三句候选台词，失败和中断也有各自的回应。每次随机选一句，并避开同一组上次说过的话。
+Try `ls -la`, `pwd`, `cd`, `rg`, `find`, `cat`, `mkdir`, `cp`, or `mv`. The whale also recognizes common Git operations (`git diff`, `git commit`, `git pull`), build and test commands (`cargo build`, `make`, `go test`, `pytest`), and dependency installers such as `npm install`. Each command group has three candidate lines apiece for editing, running, and completion, plus responses for failure and interruption. Lines are chosen at random while avoiding repeating the previous line from the same pool.
 
-在 bash、fish 或 zsh 中，如果 `l` 没有定义，输入它并回车，小鲸鱼会在原地停一停，头顶浮出一个问号，气泡里写着「咦，这条命令游哪儿去了？」之类的台词。它根据简单命令的退出码 127 触发这组台词，所以 shell 报错用什么语言都可以；程序自行返回 127 时也会触发。
+In bash, fish, or zsh, if `l` is undefined and you press Enter, the whale pauses in place with a question mark floating overhead and a puzzled bubble. This reacts to exit code `127` from simple commands, so it works regardless of your shell's locale — and also triggers if a program exits with status `127` itself.
 
-命令行和执行结果由 [rsille-overlay](../../rsille-overlay/README_cn.md) 的 shell 钩子通过本地通道传给宠物。bash 按历史记录读取命令行，被 `HISTCONTROL=ignorespace` 等设置略过的命令不会得到回应。管道、复合命令以及其他 shell 继续使用普通的打字反应。如果登录 shell 是 fish，直接运行 `rsille pet`。要在 fish 中显式指定本次会话的 shell，可以运行：
+Command lines and exit results are delivered to the pet over a local channel by [rsille-overlay](../../rsille-overlay/README.md)'s shell hooks. bash reads command lines from history, so commands skipped by settings such as `HISTCONTROL=ignorespace` do not trigger command replies. Pipelines, compound commands, and other shells fall back to ordinary typing reactions. If your login shell is fish, run `rsille pet` directly. To specify fish explicitly for a session, run:
 
 ```fish
 env SHELL=(command -s fish) rsille pet
 ```
 
-## 组合宠物功能
+## Combining pet features
 
-用 `--features` 列出这次会话要启用的功能，名称之间用逗号分隔，顺序不限。
+Use `--features` with a comma-separated list (in any order) to choose which behaviors are enabled for a session:
 
 ```sh
 rsille pet --features speech,mouse
 ```
 
-这个组合让鲸鱼从右下角开始，拖动后会留在新位置。使用 bash、fish 或 zsh 时，它会用气泡回应命令；点到它的身体，它会挥鳍。想让它也能追着指针游，把 `roam` 加进列表即可。
+This combination starts the whale in the bottom-right corner and leaves it wherever you drag it. In bash, fish, or zsh it responds to commands with speech bubbles, and clicking its body makes it wave a fin. To let it chase the cursor as well, add `roam` to the list.
 
-| 功能 | 效果 |
+| Feature | Behavior |
 | --- | --- |
-| `roam` | 自主游动，允许为追鼠标或觅食改变位置。省略时鲸鱼在原地活动，初始位置为右下角。 |
-| `mouse` | 左键摸鲸鱼或按住拖动。右键点鲸鱼打开互动菜单，可选择投喂。单独启用时鲸鱼留在放下的位置，配合 `roam` 可继续游动、追鱼干和指针。 |
-| `speech` | 在 bash、fish 或 zsh 中用气泡回应命令编辑、执行和结果。 |
-| `command-reactions` | 在 bash、fish 或 zsh 中用动作回应命令，例如成功时挥鳍。可与气泡同时启用。 |
-| `typing` | 打字时偶尔抬头看。 |
-| `bell` | 听到终端铃声时做受惊动作。 |
-| `forage` | 吃可触及的新输出字符。固定时只吃宠物区域内的字符，配合 `roam` 可游过去吃。 |
+| `roam` | Swims autonomously and moves to chase the pointer or forage. When omitted, the whale stays in place, starting in the bottom-right corner. |
+| `mouse` | Left-click to pet or drag the whale; right-click to open the interaction menu and feed treats. Alone, the whale stays where dropped; combined with `roam`, it keeps swimming and chasing treats and the pointer. |
+| `speech` | Replies to command editing, execution, and results with speech bubbles in bash, fish, or zsh. |
+| `command-reactions` | Reacts to shell commands with gestures (such as waving a fin on success) in bash, fish, or zsh. Can be combined with `speech`. |
+| `typing` | Occasionally glances up while you type. |
+| `bell` | Startles when the terminal bell rings. |
+| `forage` | Nibbles reachable newly printed characters. Stationary pets only eat characters inside their area; combined with `roam`, the whale swims over to eat them. |
 
-只要右下角的待机动画，用 `rsille pet --features`。想让它到处游、对命令做动作又保持安静，用 `rsille pet --features roam,command-reactions`。
+For just the idle animation in the bottom-right corner, pass an empty list: `rsille pet --features`. To let it swim around and react with gestures while staying quiet, use `rsille pet --features roam,command-reactions`.
 
-省略 `--features` 时默认启用全部功能。在 Vim 中只开启鼠标互动，可以运行 `rsille pet --features mouse -- vim`。`--alt-screen` 单独控制会话使用哪块屏幕。默认会补回鲸鱼和气泡遮住的会话文字，所有功能组合都适用。
+Omitting `--features` enables all behaviors by default. To enable only mouse interaction over Vim, run `rsille pet --features mouse -- vim`. `--alt-screen` independently selects which screen buffer the session uses. Shell text covered by the whale and bubbles is restored by default across all feature combinations.
 
-## 自定义命令回复
+## Custom command replies
 
-Kitty 菜单和气泡使用内置点阵字体。自定义台词中的缺字和字库无法表示的组合符号会显示为替代字符。
+Kitty menus and speech bubbles use a built-in bitmap font (Unifont). Characters missing from the font or unsupported combining marks render as replacement glyphs.
 
-内置规则随程序打包，见 [assets/commands.yaml](assets/commands.yaml)。要添加自己的回复，可以把下面的内容保存为 `my-commands.yaml`：
+Built-in rules are bundled with the binary in [assets/commands.yaml](assets/commands.yaml). To add your own replies (or localize them into English), save a file such as `my-commands.yaml`:
 
 ```yaml
 version: 1
 groups:
   - commands: ["git status --short", "git status -s"]
-    editing: ["只看简短的改动清单？"]
-    running: ["我来数数改了几处"]
-    done: ["清单在这儿啦", "看完啦"]
+    editing: ["Just a quick change list?"]
+    running: ["Counting what changed..."]
+    done: ["Here is the short list!", "All checked!"]
 ```
 
 ```sh
 rsille pet --commands ./my-commands.yaml
 ```
 
-从仓库根目录用 Cargo 启动时，把子命令和参数放在 `--` 后面：
+When running from the repository root with Cargo, pass the subcommand and flags after `--`:
 
 ```sh
 cargo run -p rsille-playground -- pet --commands ./my-commands.yaml
 ```
 
-省略 `--commands` 时使用内置规则。自定义文件在启动时加载一次，文件有误时，程序会指出文件路径和原因。
+Omitting `--commands` uses the built-in rules. Custom files are loaded once at startup; if a file is invalid, the program reports the file path and reason.
 
-- `commands` 列出共用一组台词的命令。匹配从命令开头逐词进行，最长的完整前缀优先。例如 `git status -s src` 用上面的短清单台词，`git status src` 仍用内置的仓库台词。参数按书写顺序匹配，等价写法可以逐项列出。
-- 匹配项用单个空格分词，每个词可含 ASCII 字母、数字和 `-_./+=:@`。用户文件里的同名匹配项覆盖内置项，同组的其他别名保留原回复。同一文件内，每个匹配项在 `groups` 和 `families` 中各只能出现一次。
-- `groups` 中每组填写 `editing`、`running`、`done` 三个台词列表。每个列表至少一句，有多句时会避开上次抽中的台词。
-- 可选的 `families` 用于刚输入工具名时的开场，每项填写单词工具名列表 `commands` 和台词列表 `editing`。顶层的 `command_not_found`、`failed` 和 `interrupted` 可以分别替换找不到命令、普通失败和中断的台词。
+- `commands` lists command patterns that share one set of replies. Matching proceeds word-by-word from the start of the command, preferring the longest complete prefix. For example, `git status -s src` uses the short-list replies above while `git status src` still uses the built-in repository replies. Arguments match in written order, so equivalent spellings can be listed separately.
+- Patterns are split on single spaces; each token may contain ASCII letters, digits, and `-_./+=:@`. A matching pattern in your custom file overrides the built-in entry, while other aliases in the same built-in group keep their original replies. Within a single file, each pattern may appear at most once across `groups` and once across `families`.
+- Each entry in `groups` requires three reply lists: `editing`, `running`, and `done`. Each list needs at least one non-empty line without control characters; when multiple lines are given, the pet avoids repeating the last selected line.
+- Optional `families` entries provide opening lines as soon as a single-word tool name is typed, specifying `commands` (single-word names) and `editing`. Top-level `command_not_found`, `failed`, and `interrupted` lists can replace the default lines for missing commands, ordinary failures, and interruptions respectively.
 
-## 显示与交互
+## Display and interaction
 
-要改用备用屏幕，可以运行 `rsille pet --alt-screen`，也可以从源码运行 `cargo run -p rsille-playground -- pet --alt-screen`。退出备用屏幕会恢复启动前的画面。
+To run on the alternate screen instead of the primary screen, use `rsille pet --alt-screen` (or `cargo run -p rsille-playground -- pet --alt-screen` from source). Leaving the alternate screen restores what was visible before launch.
 
-动画帧编译进 `rsille` 可执行文件。小鲸鱼通常占窗口像素高度的三分之一，最大绘制为 **192×192 像素**，窄窗口里会自动缩小。启动时用 rsille 探测图形协议和字符格像素尺寸，默认优先使用 **Kitty**，终端仅声明支持 **Sixel** 时自动使用 Sixel。也可以用 `--backend kitty` 或 `--backend sixel` 指定后端。探测失败会在启动 shell 前报错。Kitty 模式下，鲸鱼和鱼干各自使用独立的透明图层，移走时会露出下方的 shell 文字。宠物轮廓以外的透明像素不填背景色。游动、追逐和跳跃时，位置在字符格之间按像素过渡，移动目标帧率为 30 FPS。慢游每 1.2 秒完成一次起伏，俯冲和跳跃也逐帧计算像素高度；窗口较矮时会收小弧线。Kitty 在姿态相同时只更新图像位置；Sixel 在鲸鱼左侧和上方留出当前偏移所需的透明像素。姿态和位置都没变化时跳过动画重绘。
+Animation frames are compiled into the `rsille` binary. The whale normally spans about one-third of the window's pixel height, up to **192×192 pixels**, shrinking automatically in narrow windows. At startup, `rsille` probes the graphics protocol and character-cell pixel size, preferring **Kitty** and automatically using **Sixel** when the terminal advertises only Sixel. You can also select a backend explicitly with `--backend kitty` or `--backend sixel`. Probe failures report an error before launching the shell. Under Kitty, the whale and dried fish use separate transparent image layers so underlying shell text reappears as they move; transparent pixels outside the silhouette are not filled with a background color. During swimming, chasing, and hopping, positions interpolate pixel-by-pixel across cell boundaries at a 30 FPS motion target. Slow swimming completes a gentle bobbing cycle every 1.2 seconds, and dives and hops compute pixel height per frame (tightening arcs in shorter windows). Kitty updates only the image placement when the pose is unchanged; Sixel pads transparent pixels to the left and above the whale to match the current sub-cell offset. Animation redraws are skipped when neither pose nor position changes.
 
-小鲸鱼饿了会盯上刚输出的可见 ASCII 字符，游过去擦掉那一格，再打个嗝。Vim 等程序重绘这一格时，字符可以重新出现。吃饱后它会有一阵子不再觅食。被吃掉的只是屏幕上的字符，不会修改命令、文件或子进程的数据。屏幕滚动或无法确认字符位置时，它会放弃目标，而不是猜着吃。
+When hungry, the whale eyes newly printed visible ASCII characters, swims over to erase that cell, and lets out a burp. When an app like Vim redraws that cell, the character can reappear. After eating its fill, it pauses foraging for a while. Only on-screen characters are eaten — commands, files, and subprocess data are never modified. If the screen scrolls or a character's position can no longer be confirmed, it abandons the target rather than guessing.
 
-小鲸鱼启动时会安静地待在终端右下角。没人打扰时，每次待机持续约 7～15 秒，大部分时间静止，偶尔眨眼或轻轻动一下鳍。歇够了才会慢游、吐泡泡或沿弧线俯冲，活动过后再停下来。
+At startup, the whale rests quietly in the bottom-right corner. Left undisturbed, each idle period lasts roughly 7–15 seconds — mostly still, with an occasional blink or gentle fin twitch — before going for a slow swim, blowing bubbles, or arcing into a dive and resting again.
 
-默认可以用鼠标逗小鲸鱼。在小鲸鱼身边移动指针可以安心点它或拖动它。把指针移远时，它偶尔会在原地蜷起身，半秒后变成圆滚滚的蓝鲸，摆尾追着指针转向。即使指针停住，它也会继续游，直到追上后变回鲸鱼娘，扑上去抱住指针约一秒。左键点它的身体，它会挥挥鳍，头顶浮起一颗粉色爱心。在支持的终端中，按住 Shift 拖动即可选字。
+Mouse interaction is enabled by default. Moving the pointer near the whale lets you click or drag it comfortably. Moving the pointer farther away occasionally causes it to curl up in place and, half a second later, morph into a plump blue whale that swishes its tail and steers after the pointer. Even if the pointer stops, it keeps swimming until it catches up, morphs back into the whale girl, and hugs the pointer for about a second. Left-clicking its body makes it wave a fin with a pink heart floating overhead. In terminals that support it, hold Shift while dragging to select text.
 
-第一次摸它时会短暂提示「右键点我，一起玩」。空手时右键点鲸鱼的身体，会在它身边打开互动菜单。小鲸鱼会停下来等你选。点「吹泡泡」，它会鼓起脸颊，举起泡泡棒，吹出一个慢慢变大、脱圈上浮的泡泡。点「让它打个盹」就会在原地睡下。点「喂小鱼干」，鱼干会跟着指针走，在想投喂的位置点一下即可放下，也可以按住拖动再松开。点菜单外只会收起菜单。有鱼干时，在任意位置点右键都优先收回鱼干。
+The first time you pet it, a brief hint appears (*"右键点我，一起玩"* — "Right-click me to play"). Right-clicking the whale's body while empty-handed opens its interaction menu beside it, and the whale pauses while you choose:
 
-拿着鱼干移动时，小鲸鱼会追过来。一追上，它就把鱼干举到嘴边吃掉。吞下后先憋一口气，接着身子猛地一弹，嘴边冒出一个「嗝」字。只开 `mouse` 时，可以把鱼干拖到鲸鱼当前的位置投喂。手动投喂只需要 `mouse`，吃下的鱼干也会让开启了 `forage` 的鲸鱼暂时吃饱。
+- **吹泡泡** (Blow bubbles): puffs its cheeks, raises a bubble wand, and blows a bubble that swells and floats upward.
+- **让它打个盹** (Take a nap): curls up and naps in place.
+- **喂小鱼干** (Feed dried fish): attaches a dried fish treat to your pointer; click anywhere to drop it, or drag and release.
 
-想让鲸鱼保留全部非鼠标行为，可以运行 `rsille pet --features roam,speech,command-reactions,typing,bell,forage`。这时可以直接拖选 shell 里的文字。前台程序自行启用鼠标时，鼠标事件会原样传给它。
+Clicking outside the menu simply dismisses it. While holding a treat, right-clicking anywhere puts the treat away first.
 
-在宠物会话中运行 `printf '\a'`，小鲸鱼听见终端铃声会吓得跳起来，身边闪出一个感叹号。连续响铃时，它要过几秒才会再受惊。即使终端静音，这个动作也能触发。
+Moving the dried fish around makes the whale chase after it; once caught, it lifts the fish to its mouth, gulps it down, holds its breath for a beat, pops upright, and burps (*"嗝"*). With only `mouse` enabled (no `roam`), you can drag the fish directly onto the whale to feed it. Manual feeding requires only `mouse`, and eating a treat also satisfies a pet with `forage` enabled for a while.
 
-宠物会跟踪本次会话的可见字符和常用 ANSI 样式。鲸鱼游开、气泡消失或退出会话时，会按行补回原处的文字。窗口滚动后只保留当前屏幕的内容。调整窗口大小时，程序会清除当前可见区域并让光标归位，后续从新输出开始恢复文字。清屏保留终端的滚动历史。其他程序绘制的图片和终端特有的样式可能无法完整恢复。
+To keep every non-mouse behavior while leaving mouse selection entirely to your terminal, run `rsille pet --features roam,speech,command-reactions,typing,bell,forage`. Any foreground program that enables mouse tracking receives mouse events untouched.
 
-在大量刷日志的场景下，可以用 `rsille pet --no-restore` 省去额外的输出解析和文字补画。此时宠物经过的地方可能留下空白。窗口超过 262,144 个字符格时，本次会话也会跳过恢复。
+Running `printf '\a'` inside a pet session makes the whale jump in surprise at the terminal bell with an exclamation mark flashing beside it. Consecutive bells have a short cooldown before startling it again. This triggers even when your terminal audio is muted.
 
-## 添加或替换动画
+The pet tracks visible characters and common ANSI styles for the session. When the whale swims away, a speech bubble disappears, or the session exits, covered text is restored row by row. After scrolling, only the current viewport contents are kept. On window resize, the session clears the visible area and homes the cursor so restoration resumes cleanly from fresh output while preserving scrollback history. Images drawn by other programs and terminal-specific styles may not restore completely.
 
-生成新动作时，使用 [DeepSeek 鲸鱼娘角色参考图](assets/reference/deepseek-whale-girl.png) 保持发型、配色和服装细节一致，尤其是头顶的环形发卷和白围裙上的蓝鲸图案。这张全身像截取自 `ai-babies` 三人原画的左侧，保留了原始像素。制作动画帧时，可对照[现有待机帧](assets/animations/idle/01.png) 确定角色在透明画布上的大小和脚底位置。
+During heavy log output, pass `rsille pet --no-restore` to skip output parsing and text restoration (the whale's path may leave blank cells). Restoration is also skipped automatically if the window exceeds 262,144 character cells.
 
-[assets/animations/](assets/animations/) 存放小鲸鱼自己的 PNG 帧。每张图使用 **320×320 的透明画布、8 位 RGBA**。同一动作的各帧要对齐鲸鱼身体的位置，游动方向以朝右为准。挥鳍时的爱心、上升的气泡等视觉效果都画在帧里。程序控制触发时机、屏幕位置、跳跃高度和左右翻转。
+## Adding or replacing animations
 
-例如，要把挥鳍换成三帧新动画，将三张 PNG 放入 `assets/animations/wave/`，在 [clips.yaml](assets/animations/clips.yaml) 中替换 `wave` 条目，再重新编译：
+When creating new actions, use the [DeepSeek whale-girl character reference](assets/reference/deepseek-whale-girl.png) to keep hairstyle, colors, and outfit details consistent — especially the looped hair curl on top and the blue whale motif on the white apron. That full-body image is cropped from the left side of the `ai-babies` trio artwork at original pixels. Compare against an [existing idle frame](assets/animations/idle/01.png) to match character scale and foot placement on the transparent canvas.
+
+[assets/animations/](assets/animations/) stores the pet's PNG frames. Each image uses a **320×320 transparent canvas in 8-bit RGBA**. Align the whale's body consistently across frames of the same clip, facing right for horizontal movement. Visual effects such as hearts when waving or rising bubbles are drawn directly in the frames; the program controls trigger timing, screen position, jump height, and horizontal flipping.
+
+For example, to replace the wave animation with three new frames, place the PNGs in `assets/animations/wave/`, update the `wave` entry in [clips.yaml](assets/animations/clips.yaml), and rebuild:
 
 ```yaml
 wave:
@@ -127,9 +135,10 @@ wave:
   - [wave/03.png, 3]
 ```
 
-每项填写相对于 `assets/animations/` 的路径和显示时长。一个时间单位为 100 毫秒，上例的三帧分别显示 200、100 和 300 毫秒，挥鳍在 600 毫秒后结束。可以重复引用同一张图，也可以跨动作复用帧。待机和游泳在行为持续期间循环播放。
+Each entry specifies a path relative to `assets/animations/` and a display duration in 100 ms ticks (so the three frames above display for 200 ms, 100 ms, and 300 ms, ending after 600 ms). Images can be repeated within a clip or reused across clips; `idle` and `swim` loop for the duration of their state.
 
-调整已有动作只需改图片和清单。要新增一种交互，在清单中起一个小写动作名（如 `nod`），然后在 [src/pet/behavior.rs](../src/deepseek_pet/pet/behavior.rs) 的行为触发逻辑和 `Life::clip` 中接入对应的 `animation::NOD`。构建时会检查清单引用的图片和时长。
+Updating an existing animation only requires editing the PNGs and manifest. To add a new interaction, give it a lowercase clip name in `clips.yaml` (e.g. `nod`), then wire `animation::NOD` into the trigger logic and `Life::clip` in [behavior.rs](../src/deepseek_pet/pet/behavior.rs). The build script validates every referenced image and duration at compile time.
 
+Feature names are defined in [features.rs](../src/deepseek_pet/features.rs). [session.rs](../src/deepseek_pet/session.rs) wires mouse input, shell command hooks, and output character tracking according to the active feature set. [pet.rs](../src/deepseek_pet/pet.rs) dispatches the same command event to both enabled [behaviors](../src/deepseek_pet/pet/behavior.rs) and [speech bubbles](../src/deepseek_pet/pet/speech.rs), so new command feedback can reuse the existing shell hooks directly.
 
-功能名统一定义在 [features.rs](../src/deepseek_pet/features.rs)。[session.rs](../src/deepseek_pet/session.rs) 按所选功能接入鼠标、shell 命令钩子和输出字符追踪。[pet.rs](../src/deepseek_pet/pet.rs) 将同一条命令事件分发给已启用的[动作](../src/deepseek_pet/pet/behavior.rs)和[气泡](../src/deepseek_pet/pet/speech.rs)。例如新增一种命令反馈时，可以直接消费这条事件，沿用已有的 shell 钩子。
+[Playground](../README.md)

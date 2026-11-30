@@ -71,7 +71,7 @@ rsille hud          # 真实 shell 悬浮工具栏（随时按 Ctrl+] 退出）
 rsille pet          # 启动 shell 宠物（Kitty / Sixel）
 ```
 
-在仓库根目录也可以直接 `cargo run -p rsille-playground -- pet` 运行。自定义宠物台词、组合 `--features` 与更多玩法详见 [Playground 使用指南](packages/rsille-playground/README.md) 和 [DeepSeek 终端宠物说明](packages/rsille-playground/deepseek-pet/README.md)。
+在仓库根目录也可以直接 `cargo run -p rsille-playground -- pet` 运行。自定义宠物台词、组合 `--features` 与更多玩法详见 [Playground 使用指南](packages/rsille-playground/README_cn.md) 和 [DeepSeek 终端宠物说明](packages/rsille-playground/deepseek-pet/README_cn.md)。
 
 ## 直接在你正在用的 shell 上作画（`rsille-overlay`）
 
@@ -226,7 +226,7 @@ npx skills add nidhoggfgg/rsille.skills --skill rsille
 | `rsille-overlay` / `rsille::overlay` | 在 Unix PTY / Windows ConPTY 实时 shell 上浮动组件与 Kitty/Sixel 图像 | [packages/rsille-overlay](packages/rsille-overlay/README_cn.md) |
 | `rsille-syntect` | 基于 Syntect 的 `CodeViewer` 代码高亮扩展（`CodeViewer::from_lines`） | [packages/rsille-syntect](packages/rsille-syntect/README.md) |
 | `rsille-typst` | 进程内将 Typst 数学公式渲染为 `RasterCanvas`，不向核心引入 Typst 依赖 | [packages/rsille-typst](packages/rsille-typst/README_cn.md) |
-| `rsille-playground` | 独立的 `rsille` 命令行体验包（内置 `voxel`、`clockwork`、`desk`、`hud`、`pet`、`draw`、`jellyfish`、`doctor`） | [packages/rsille-playground](packages/rsille-playground/README.md) |
+| `rsille-playground` | 独立的 `rsille` 命令行体验包（内置 `voxel`、`clockwork`、`desk`、`hud`、`pet`、`draw`、`jellyfish`、`doctor`） | [packages/rsille-playground](packages/rsille-playground/README_cn.md) |
 
 ## 更多资料
 

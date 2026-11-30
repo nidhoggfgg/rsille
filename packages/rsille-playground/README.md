@@ -1,35 +1,37 @@
 # rsille Playground
 
-在交互终端中直接运行 `rsille` 启动内联交互式展台（实时 30 FPS 预览、终端图形协议自动探测并可一键进入体验）；在非 TTY / 管道环境中运行则输出 `--help`。也可使用子命令直接启动对应模式。
+English · [中文](README_cn.md)
 
-| 命令 | 功能 | 终端要求 |
+Run `rsille` directly in an interactive terminal to open the inline showcase launcher (live 30 FPS previews, automatic terminal graphics protocol probing, and one-key launch into any experience). In a non-TTY or piped environment, it prints `--help`. You can also jump straight into any mode via its subcommand.
+
+| Command | Experience | Terminal requirement |
 | --- | --- | --- |
-| `rsille voxel`（别名 `craft`） | 第一人称 3D 方块沙盒：探索地形、木屋与湖泊，挖掘搭建、飞行、昼夜切换。 | 任意真彩色终端 |
-| `rsille clockwork` | 132 个零件拆解重组为步行机、扑翼机与机械花，支持磁力震散、爆炸视图与拖拽视角。 | 任意真彩色终端 |
-| `rsille desk`（别名 `lumen`） | 桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、动态曲线、视觉特效、命令面板与多主题。 | 任意真彩色终端 |
-| `rsille hud` | 浮在真实 shell 上方的实用工具栏：可拖拽目录树（一键 `cd here`）、命令耗时徽章、待办清单与快捷宏。 | 任意终端（PTY / ConPTY） |
-| [`rsille pet`](deepseek-pet/README.md) | 浮在真实 shell（或 `vim` 等程序）上方的 DeepSeek 小鲸鱼宠物，响应命令输入与鼠标互动。 | Kitty / Sixel |
-| [`rsille draw`](function-plotter/README_cn.md) | 内联 2D/3D 函数绘图 REPL，支持极坐标、参数方程、旋转 3D 曲面与 `:grid` 多图布局。`draw` 是 `function-plotter` 的别名。 | Kitty / Sixel |
-| [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，使用 Unicode 半块字符流畅播放。 | 任意真彩色终端 |
-| `rsille doctor` | 探测终端 Kitty / Sixel / 单元格像素能力，并同屏四路对比 Braille、HalfBlock、Quadrant 与原生像素渲染（支持 `--plain` 纯文本输出）。 | 任意终端 |
+| `rsille voxel` (alias `craft`) | First-person 3D voxel sandbox: explore terrain, cabins, and lakes; mine, build, fly, and toggle day/night. | Any True Color terminal |
+| `rsille clockwork` | 132 mechanical parts disassemble and reassemble into a walker, ornithopter, and mechanical flower, with magnetic scatter, exploded view, and drag-to-orbit camera. | Any True Color terminal |
+| `rsille desk` (alias `lumen`) | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live curves, visual effects, command palette, and multiple themes. | Any True Color terminal |
+| `rsille hud` | Practical HUD floating over your live shell: draggable directory tree (with one-click `cd here`), command duration/status badge, task checklist, and quick macros. | Any terminal (PTY / ConPTY) |
+| [`rsille pet`](deepseek-pet/README.md) | DeepSeek whale pet floating over your live shell (or programs such as `vim`), reacting to commands and mouse interaction. | Kitty / Sixel |
+| [`rsille draw`](function-plotter/README.md) | Inline 2D/3D function plotting REPL supporting polar curves, parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts. `draw` is an alias for `function-plotter`. | Kitty / Sixel |
+| [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium rendered smoothly inline with Unicode half-block characters. | Any True Color terminal |
+| `rsille doctor` | Probes terminal Kitty / Sixel / cell pixel capabilities and compares Braille, HalfBlock, Quadrant, and native pixel rendering side-by-side (`--plain` for plain-text output). | Any terminal |
 
-*原 `ai-babies` 演示已移至仓库独立示例 [`examples/ai-babies`](../../examples/ai-babies/README_cn.md)，以保持 Playground 安装包更轻量。*
+*The former `ai-babies` demo has moved to the standalone repository example [`examples/ai-babies`](../../examples/ai-babies/README.md) to keep the Playground distribution lightweight.*
 
-## 安装
+## Installation
 
-### 下载可执行文件（无需 Rust 或 Cargo）
+### Download a binary (no Rust or Cargo required)
 
-可直接前往 **[rsille 下载页](https://rsille.vercel.app/download)** 选择对应系统下载（所有文件均经 SHA-256 校验镜像），或在 [Playground 发布列表](https://github.com/nidhoggfgg/rsille/releases?q=rsille-playground-v) 打开最新的 `rsille-playground-v…` 版本，在 **Assets** 中按下表选择下载文件。可执行文件从 `0.1.2` 之后的版本开始提供。
+Download the prebuilt executable for your platform directly from the **[rsille Download Page](https://rsille.vercel.app/download)** (all files are mirrored with SHA-256 verification), or open the latest `rsille-playground-v…` release on the [Playground Releases page](https://github.com/nidhoggfgg/rsille/releases?q=rsille-playground-v) and download the matching file under **Assets**. Prebuilt executables are provided for versions after `0.1.2`.
 
-| 系统 | 处理器 | 下载文件 |
+| OS | Architecture | Download file |
 | --- | --- | --- |
-| Linux（含 WSL） | Intel / AMD 64 位 | `rsille-linux-x64` |
-| Linux（含 WSL） | ARM64 | `rsille-linux-arm64` |
-| macOS | Apple 芯片 | `rsille-macos-apple-silicon` |
-| macOS | Intel 芯片 | `rsille-macos-intel` |
-| Windows | Intel / AMD 64 位 | `rsille.exe` |
+| Linux (including WSL) | Intel / AMD 64-bit | `rsille-linux-x64` |
+| Linux (including WSL) | ARM64 | `rsille-linux-arm64` |
+| macOS | Apple Silicon | `rsille-macos-apple-silicon` |
+| macOS | Intel | `rsille-macos-intel` |
+| Windows | Intel / AMD 64-bit | `rsille.exe` |
 
-**Linux / macOS** 可以用 `uname -m` 查看处理器架构。在下载目录运行以下命令。第一行以 Linux x64 为例，其他平台请换成上表对应的文件名。
+**Linux / macOS**: run `uname -m` to check your CPU architecture, then run the following commands in your download directory. The first line uses Linux x64 as an example; substitute the filename from the table above for other platforms.
 
 ```sh
 mv rsille-linux-x64 rsille
@@ -37,27 +39,27 @@ chmod +x rsille
 ./rsille --help
 ```
 
-要在任意目录运行 `rsille`，可以把它安装到自己的命令目录：
+To run `rsille` from any directory, install it into your local binary directory:
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 install -m 755 rsille "$HOME/.local/bin/rsille"
 ```
 
-如果该目录还未加入 `PATH`，在 shell 配置文件中加入 `export PATH="$HOME/.local/bin:$PATH"`，然后重新打开终端。
+If that directory is not yet in `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
 
-**Windows** 在下载目录打开 PowerShell，运行 `.\rsille.exe --help`。要在任意目录运行，把 `rsille.exe` 所在目录加入用户的 `Path`，重新打开终端即可。在 Windows Terminal 1.22 或更新版本中运行 `.\rsille.exe pet` 即可启动宠物。
+**Windows**: open PowerShell in the download directory and run `.\rsille.exe --help`. To run it from any directory, add the folder containing `rsille.exe` to your user `Path` and reopen the terminal. In Windows Terminal 1.22 or later, run `.\rsille.exe pet` to start the terminal pet.
 
-### 通过 Cargo 安装
+### Install with Cargo
 
 ```sh
 cargo install rsille-playground --locked
 rsille --help
 ```
 
-## 从源码运行
+## Run from source
 
-在仓库根目录运行以下命令。
+Run the following commands from the repository root:
 
 ```sh
 cargo run -p rsille-playground
@@ -65,18 +67,20 @@ cargo run -p rsille-playground -- draw
 cargo run -p rsille-playground -- pet --help
 ```
 
-从当前工作区安装可使用 `cargo install --path packages/rsille-playground`。
+To install directly from the current workspace, run `cargo install --path packages/rsille-playground`.
 
-## 发布
+## Releasing
 
-Playground 独立发版。确认依赖的 `rsille` 版本已发布到 crates.io，将本包的版本号和 `releases/rsille-playground/<版本号>.md` 合入 `main`，然后在该提交上打 `rsille-playground-v<版本号>` tag 并推送。工作流从已发布的 crate 构建各平台的可执行文件，运行 `rsille --help` 和 `rsille draw --headless` 后，将可执行文件、许可证和 `SHA256SUMS-rsille-playground` 校验文件附到该 tag 的 GitHub Release。
+`rsille-playground` is released independently. First verify that the `rsille` version it depends on is already published to crates.io, merge the package version bump and `releases/rsille-playground/<version>.md` into `main`, then tag that commit as `rsille-playground-v<version>` and push the tag. The release workflow builds executables for all platforms from the published crate, verifies `rsille --help` and `rsille draw --headless`, and attaches the binaries, license file, and `SHA256SUMS-rsille-playground` checksum manifest to the GitHub Release for that tag.
 
-### Vercel 项目主页与下载页
+### Vercel homepage and download page
 
-将本仓库导入 Vercel，项目根目录选仓库根目录，生产分支选 `main`。仓库中的 `vercel.json` 已配置零框架静态构建。部署后，根路径 `/` 展示 `rsille` 项目主页（含中英双语切换与下载入口），`/download` 提供独立的 Playground 直达下载页。可以把主页或下载页固定地址放在仓库的 Website 栏或分享给用户。
+Import this repository into Vercel with the repository root as the project root directory and `main` as the production branch. `vercel.json` is configured for a zero-framework static build. Once deployed, `/` serves the bilingual `rsille` project homepage (with download links) and `/download` serves the direct Playground download page. Either URL can be placed in the repository's Website field or shared with users.
 
-在 Vercel 项目的 **Settings → Git → Deploy Hooks** 为 `main` 创建一个 hook，将完整 URL 存入 GitHub 仓库的 Actions secret `PLAYGROUND_VERCEL_DEPLOY_HOOK`。每次 Playground 正式发版完成后，GitHub Actions 会触发重新构建；建议同时在 Vercel 环境变量里配置只读 `GITHUB_TOKEN`，避免 GitHub API 匿名限流。
+Create a deploy hook for `main` under **Settings → Git → Deploy Hooks** in the Vercel project, and store the full URL in the GitHub repository's Actions secret `PLAYGROUND_VERCEL_DEPLOY_HOOK`. After each stable Playground release completes, GitHub Actions triggers a rebuild. Configuring a read-only `GITHUB_TOKEN` environment variable in Vercel is also recommended to avoid anonymous GitHub API rate limits.
 
-构建会从 GitHub 读取最新稳定版 Playground 的五个可执行文件和许可证，按该 Release 的 SHA-256 清单核对后写入静态站点。用户从 Vercel 直接下载。首个含二进制的版本发布前，页面显示发布状态；下载或校验失败会中止构建。
+During the build, Vercel fetches the five executables and license from the latest stable Playground GitHub Release, verifies them against that release's SHA-256 manifest, and writes them into the static site so users download directly from Vercel. Before the first binary-bearing release exists, the page shows release status; any download or checksum failure aborts the build.
 
-在仓库根目录运行 `node web/build.mjs`（Node.js 22 或更新版本；本地离线调试样式可加 `--offline`），再运行 `python3 -m http.server --directory target/site`，可在本机打开 `http://localhost:8000/` 和 `http://localhost:8000/download/` 预览。
+To preview locally from the repository root, run `node web/build.mjs` (Node.js 22 or newer; pass `--offline` for offline style debugging), then run `python3 -m http.server --directory target/site` and open `http://localhost:8000/` and `http://localhost:8000/download/`.
+
+[Project README](../../README.md)

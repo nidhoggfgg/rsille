@@ -37,4 +37,4 @@ rsille jellyfish --frames /tmp/jellyfish-frames
 [mod.rs](../src/jellyfish/mod.rs) 对场景超采样，使用 Canvas Half-block 编码和 render 事件循环。
 [export.rs](../src/jellyfish/export.rs) 还原实际终端字符格。这是观赏动画，不是流体或生物物理模拟。
 
-[Playground](../README.md)
+[Playground](../README_cn.md)
