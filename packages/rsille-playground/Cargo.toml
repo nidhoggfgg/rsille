@@ -31,7 +31,7 @@ unicode-normalization = "0.1"
 unifont = "1.1"
 yaml_serde = "0.10"
 
-[target.'cfg(unix)'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]
