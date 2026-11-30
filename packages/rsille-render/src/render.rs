@@ -263,7 +263,7 @@ where
         if self.inline_mode {
             self.render_inline()?;
         } else {
-            self.render_fullscreen()?;
+            self.render_fullscreen(false)?;
         }
         if self.append_newline {
             crossterm::queue!(self.out, Print("\n"))?;
@@ -294,10 +294,12 @@ where
             && (!self.inline_mode
                 || (self.previous_inline_height == self.used_height
                     && self.inline_raster_padding == raster_plan.inline_padding))
-            && self
-                .buffer
-                .native_diff(raster_plan.damage_pixels)
-                .is_some_and(|mut diff| diff.next().is_none())
+            && if raster_plan.uses_kitty() {
+                self.buffer.text_diff()
+            } else {
+                self.buffer.native_diff(raster_plan.damage_pixels)
+            }
+            .is_some_and(|mut diff| diff.next().is_none())
         {
             self.raster.commit(raster_plan);
             self.buffer.clear();
@@ -354,7 +356,7 @@ where
         } else if !raster_plan.uses_kitty() && (raster_plan.native || raster_plan.overlay_frame) {
             self.render_raster_characters(&raster_plan)?;
         } else {
-            self.render_fullscreen()?;
+            self.render_fullscreen(raster_plan.uses_kitty())?;
         }
         if !inline_raster && !raster_plan.sixel_tiles().is_empty() {
             crossterm::queue!(self.out, SavePosition)?;
@@ -514,20 +516,34 @@ where
         &mut self,
         plan: &super::raster::RasterPlan,
     ) -> std::io::Result<()> {
+        let width = self.buffer.size().width;
         let mut style = TerminalStyleState::default();
+        let mut cursor: Option<(u16, u16)> = None;
+        let mut paint = |x: u16, y: u16, cell: &crate::buffer::Cell| -> std::io::Result<()> {
+            if !plan.paints_text_at(&self.buffer, (x, y).into())
+                || cell.content.is_empty()
+                || cell.content.width() == 0
+            {
+                return Ok(());
+            }
+            if cursor != Some((x, y)) {
+                crossterm::queue!(self.out, MoveTo(self.pos.x + x, self.pos.y + y))?;
+            }
+            style.queue(&cell.content, &mut self.out)?;
+            cursor = if cell.content.width() == 1 && x.saturating_add(1) < width {
+                Some((x + 1, y))
+            } else {
+                None
+            };
+            Ok(())
+        };
         if let Some(diff) = self.buffer.native_diff(plan.damage_pixels) {
             for (x, y, cell) in diff {
-                if plan.paints_text_at(&self.buffer, (x, y).into()) {
-                    crossterm::queue!(self.out, MoveTo(self.pos.x + x, self.pos.y + y))?;
-                    style.queue(&cell.content, &mut self.out)?;
-                }
+                paint(x, y, cell)?;
             }
         } else {
             for (x, y, cell) in self.buffer.all_cells() {
-                if plan.paints_text_at(&self.buffer, (x, y).into()) {
-                    crossterm::queue!(self.out, MoveTo(self.pos.x + x, self.pos.y + y))?;
-                    style.queue(&cell.content, &mut self.out)?;
-                }
+                paint(x, y, cell)?;
             }
         }
         Ok(())
@@ -616,25 +632,44 @@ where
         self.raster.alternate_screen = enabled;
     }
 
-    fn render_fullscreen(&mut self) -> std::io::Result<()> {
+    fn render_fullscreen(&mut self, text_only: bool) -> std::io::Result<()> {
         let buffer_size = self.buffer.size();
         // Fullscreen mode: use absolute positioning with differential rendering
-        if let Some(diff_iter) = self.buffer.diff() {
+        #[cfg(feature = "raster")]
+        let diff = if text_only {
+            self.buffer.text_diff()
+        } else {
+            self.buffer.diff()
+        };
+        #[cfg(not(feature = "raster"))]
+        let diff = {
+            let _ = text_only;
+            self.buffer.diff()
+        };
+        if let Some(diff_iter) = diff {
             // We have previous frame, do differential rendering
             debug!(
                 target: "render::diff",
                 "using differential rendering (fullscreen)"
             );
             let mut style = TerminalStyleState::default();
+            let mut cursor: Option<(u16, u16)> = None;
             for (x, y, cell) in diff_iter {
                 if y >= buffer_size.height {
                     break;
                 }
-
-                // Move cursor to this position (absolute positioning)
-                crossterm::queue!(self.out, MoveTo(self.pos.x + x, self.pos.y + y))?;
-
+                if cell.content.is_empty() || cell.content.width() == 0 {
+                    continue;
+                }
+                if cursor != Some((x, y)) {
+                    crossterm::queue!(self.out, MoveTo(self.pos.x + x, self.pos.y + y))?;
+                }
                 style.queue(&cell.content, &mut self.out)?;
+                cursor = if cell.content.width() == 1 && x.saturating_add(1) < buffer_size.width {
+                    Some((x + 1, y))
+                } else {
+                    None
+                };
             }
         } else {
             // First render or no previous buffer, do full render
@@ -719,18 +754,37 @@ where
             crossterm::queue!(self.out, Clear(ClearType::CurrentLine))?;
         }
 
+        let width = self.buffer.size().width;
         let mut style = TerminalStyleState::default();
-        let mut paint = |x, y, cell: &crate::buffer::Cell| -> std::io::Result<()> {
-            if y < self.used_height && plan.paints_text_at(&self.buffer, (x, y).into()) {
+        let mut cursor: Option<(u16, u16)> = None;
+        let mut paint = |x: u16, y: u16, cell: &crate::buffer::Cell| -> std::io::Result<()> {
+            if y >= self.used_height
+                || !plan.paints_text_at(&self.buffer, (x, y).into())
+                || cell.content.is_empty()
+                || cell.content.width() == 0
+            {
+                return Ok(());
+            }
+            if cursor != Some((x, y)) {
                 Self::position_inline(&mut self.out, extent, x, y)?;
                 // DECRC may restore SGR as well as the cursor, so each restore
                 // invalidates the style cache. Do not leak a previous cell's style.
                 style.reset(&mut self.out)?;
-                style.queue(&cell.content, &mut self.out)?;
             }
+            style.queue(&cell.content, &mut self.out)?;
+            cursor = if cell.content.width() == 1 && x.saturating_add(1) < width {
+                Some((x + 1, y))
+            } else {
+                None
+            };
             Ok(())
         };
-        if let Some(diff) = self.buffer.native_diff(plan.damage_pixels) {
+        let diff = if plan.uses_kitty() {
+            self.buffer.text_diff()
+        } else {
+            self.buffer.native_diff(plan.damage_pixels)
+        };
+        if let Some(diff) = diff {
             for (x, y, cell) in diff {
                 if y < displayed_height {
                     paint(x, y, cell)?;

@@ -27,7 +27,7 @@ use crate::{
 };
 
 #[cfg(not(test))]
-type LoopOutput = std::io::Stdout;
+type LoopOutput = std::io::BufWriter<std::io::Stdout>;
 // Exercise the real loop and renderer without writing control sequences to the
 // test runner's terminal. Terminal setup is bypassed by run_loop_with_stream.
 #[cfg(test)]
@@ -76,7 +76,7 @@ where
         T: DrawUpdate,
     {
         #[cfg(not(test))]
-        let output = stdout();
+        let output = std::io::BufWriter::with_capacity(256 * 1024, stdout());
         #[cfg(test)]
         let output = LoopOutput::default();
         Self {
@@ -405,10 +405,11 @@ where
             } else {
                 pending_events.drain(..).collect()
             };
-            for event in &events {
-                if let Event::Resize(width, height) = event {
-                    self.apply_terminal_size(*width, *height, false);
-                }
+            if let Some((width, height)) = events.iter().rev().find_map(|event| match event {
+                Event::Resize(width, height) => Some((*width, *height)),
+                _ => None,
+            }) {
+                self.apply_terminal_size(width, height, false);
             }
 
             let has_events = if self.render.thing().frame_commit_pending() {
@@ -485,14 +486,8 @@ where
             }
 
             if let Some(interval) = frame_interval {
-                if next_frame_at <= frame_started_at {
-                    next_frame_at = frame_started_at + interval;
-                }
-
-                let finished_at = Instant::now();
-                while next_frame_at <= finished_at {
-                    next_frame_at += interval;
-                }
+                next_frame_at =
+                    next_frame_deadline(next_frame_at, frame_started_at, Instant::now(), interval);
             }
         }
 
@@ -628,6 +623,20 @@ where
             modifiers: mouse.modifiers,
         }))
     }
+}
+
+fn next_frame_deadline(
+    next_frame_at: Instant,
+    frame_started_at: Instant,
+    finished_at: Instant,
+    interval: Duration,
+) -> Instant {
+    let candidate = if next_frame_at <= frame_started_at {
+        frame_started_at + interval
+    } else {
+        next_frame_at
+    };
+    candidate.max(finished_at)
 }
 
 fn terminal_cursor_position() -> std::io::Result<(u16, u16)> {
@@ -1492,5 +1501,45 @@ mod tests {
         assert_eq!(probe.events, [moved(90, 30)]);
         assert_eq!(probe.pointer, Some((90, 30)));
         assert_eq!(probe.leaves, 0);
+    }
+
+    #[test]
+    fn frame_pacing_does_not_skip_full_interval_after_slight_overrun() {
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(33);
+
+        // Fast periodic frame keeps the exact interval cadence.
+        assert_eq!(
+            next_frame_deadline(t0, t0, t0 + Duration::from_millis(5), interval),
+            t0 + interval
+        );
+
+        // A slight overrun schedules immediately instead of dropping a whole interval.
+        let overrun = t0 + Duration::from_millis(35);
+        assert_eq!(next_frame_deadline(t0, t0, overrun, interval), overrun);
+
+        // Early input event before the next periodic deadline preserves that deadline.
+        let deadline = t0 + interval;
+        assert_eq!(
+            next_frame_deadline(
+                deadline,
+                t0 + Duration::from_millis(10),
+                t0 + Duration::from_millis(12),
+                interval
+            ),
+            deadline
+        );
+
+        // Early input event that overruns the periodic deadline schedules immediately.
+        let late_finish = t0 + Duration::from_millis(40);
+        assert_eq!(
+            next_frame_deadline(
+                deadline,
+                t0 + Duration::from_millis(10),
+                late_finish,
+                interval
+            ),
+            late_finish
+        );
     }
 }

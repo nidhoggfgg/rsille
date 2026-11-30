@@ -2,7 +2,7 @@
 //! coordinates. Its placements are exact, cell-aligned crops of that block.
 use super::output::CellPixels;
 use super::presenter::{check_limits, unsupported, Payload, RasterPlan, MAX_FRAME_BYTES};
-use super::{RasterCell, RasterOptions, Rgb};
+use super::{RasterCell, RasterOptions};
 use crate::{
     area::{Position, Size},
     buffer::Buffer,
@@ -20,13 +20,18 @@ use std::{
 
 // Disjoint IDs across live renderers in this process, with a randomized
 // starting point to minimize collisions with unrelated terminal clients.
+// Mask to positive 31-bit values (1..=i32::MAX) for terminals whose Kitty
+// parsers store image IDs in signed 32-bit integers.
 fn image_id() -> io::Result<u32> {
+    const MAX_ID: u32 = i32::MAX as u32;
     static NEXT: AtomicU32 = AtomicU32::new(1);
     static SALT: OnceLock<u32> = OnceLock::new();
-    let salt = *SALT.get_or_init(|| RandomState::new().hash_one("rsille") as u32);
+    let salt = *SALT.get_or_init(|| (RandomState::new().hash_one("rsille") as u32) & MAX_ID);
     loop {
         let value = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                (v <= MAX_ID).then_some(v + 1)
+            })
             .map_err(|_| unsupported("Kitty image IDs exhausted"))?
             ^ salt;
         if value != 0 {
@@ -148,22 +153,39 @@ impl KittyPresenter {
 
         let mut commands = Vec::new();
         let mut retained = HashSet::new();
+        let mut obsolete_images = Vec::new();
         for (surface, &id) in &old.images {
             if next.images.get(surface) == Some(&id) {
                 retained.insert(id);
             } else {
-                delete_image(&mut commands, id)?;
+                obsolete_images.push(id);
             }
         }
-        for (place, id) in &old.placements {
-            if retained.contains(&place.image) && !next.placements.contains_key(place) {
-                write!(commands, "\x1b_Ga=d,d=i,i={},p={id},q=2\x1b\\", place.image)?;
+        let mut obsolete_placements = Vec::new();
+        for (placement, &id) in &old.placements {
+            if retained.contains(&placement.image) && !next.placements.contains_key(placement) {
+                obsolete_placements.push((placement.image, id));
             }
         }
+        // Upload and place replacement surfaces before deleting obsolete ones
+        // so terminals that flush mid-frame never show a blank gap.
         for (surface, cell, id) in uploads {
             upload(&mut commands, surface.block, cell, pixels, id)?;
         }
-        place(&mut commands, &mut next, additions, pixels, inline_extent)?;
+        place(
+            &mut commands,
+            &mut next,
+            old,
+            additions,
+            pixels,
+            inline_extent,
+        )?;
+        for (image, id) in obsolete_placements {
+            write!(commands, "\x1b_Ga=d,d=i,i={image},p={id},q=2\x1b\\")?;
+        }
+        for id in obsolete_images {
+            delete_image(&mut commands, id)?;
+        }
         if commands.len() > MAX_FRAME_BYTES {
             return Err(unsupported("Kitty frame exceeds 32 MiB"));
         }
@@ -328,13 +350,18 @@ fn plan_placements(
 fn place(
     commands: &mut Vec<u8>,
     next: &mut Display,
+    old: &Display,
     additions: Vec<Placement>,
     pixels: CellPixels,
     inline_extent: Option<u16>,
 ) -> io::Result<()> {
+    // Also avoid obsolete placement IDs that will be deleted right after this
+    // pass so a moved placement on a retained image never collides with the
+    // old placement ID being removed.
     let used: HashSet<_> = next
         .placements
         .iter()
+        .chain(old.placements.iter())
         .map(|(p, id)| (p.image, *id))
         .collect();
     let mut counters = HashMap::new();
@@ -411,7 +438,7 @@ fn rectangles(cells: &[(u16, u16)]) -> Vec<Rect> {
 fn upload(
     out: &mut Vec<u8>,
     block: Rect,
-    mut cell: RasterCell,
+    cell: RasterCell,
     pixels: CellPixels,
     id: u32,
 ) -> io::Result<()> {
@@ -419,22 +446,15 @@ fn upload(
     let height = u32::from(block.h) * u32::from(pixels.height);
     let len = width as usize * height as usize * 4;
     let mut rgba = Vec::with_capacity(len);
-    for y in 0..height {
-        cell.y = block.y + (y / u32::from(pixels.height)) as u16;
-        for x in 0..width {
-            cell.x = block.x + (x / u32::from(pixels.width)) as u16;
-            let sample = cell.sample_visible(
-                x % u32::from(pixels.width),
-                y % u32::from(pixels.height),
-                pixels.width,
-                pixels.height,
-            );
-            rgba.extend_from_slice(&match sample {
-                Some(Rgb(r, g, b)) => [r, g, b, 255],
-                None => [0; 4],
-            });
-        }
-    }
+    cell.fill_rgba_block(
+        block.x,
+        block.y,
+        block.w,
+        block.h,
+        pixels.width,
+        pixels.height,
+        &mut rgba,
+    );
     let header = format!("\x1b_Ga=t,f=32,t=d,i={id},s={width},v={height},");
     transmit(out, &header, &rgba, b"")
 }
@@ -442,7 +462,7 @@ fn upload(
 /// A single Kitty image owned by an application that manages its own terminal
 /// I/O (for example, a PTY overlay). Call [`Self::delete`] before teardown.
 ///
-/// Re-uploads alternate between two image numbers so the replacement is
+/// Re-uploads alternate between two randomized image IDs so the replacement is
 /// transmitted and placed before the previous image is deleted.
 #[derive(Debug)]
 pub struct KittyImage {
@@ -451,7 +471,7 @@ pub struct KittyImage {
 }
 
 impl KittyImage {
-    /// Allocate nonzero image numbers for atomic replacement on a shared terminal.
+    /// Allocate nonzero image IDs for atomic replacement on a shared terminal.
     pub fn new() -> io::Result<Self> {
         Ok(Self {
             slots: [image_id()?, image_id()?],
@@ -459,7 +479,7 @@ impl KittyImage {
         })
     }
 
-    fn active_number(&self) -> u32 {
+    fn active_id(&self) -> u32 {
         self.slots[usize::from(self.active.load(Ordering::Relaxed))]
     }
 
@@ -529,18 +549,19 @@ impl KittyImage {
                 "Kitty RGBA dimensions do not match",
             ));
         }
-        // Use image numbers (I) so the terminal chooses free image IDs.
-        // Upload and place into the inactive slot first, then release the
-        // previous slot so there is no blank gap while pixel chunks stream.
+        // Use explicit randomized image IDs (i) rather than image numbers (I)
+        // for broad terminal compatibility (including iTerm2). Upload and place
+        // into the inactive slot first, then release the previous slot so there
+        // is no blank gap while pixel chunks stream.
         let old_slot = usize::from(self.active.load(Ordering::Relaxed));
         let new_slot = old_slot ^ 1;
         let old = self.slots[old_slot];
         let new = self.slots[new_slot];
         let header = format!(
-            "\x1b_Ga=d,d=N,I={new},q=2\x1b\\\x1b_Ga=t,f=32,t=d,I={new},s={width},v={height},"
+            "\x1b_Ga=d,d=I,i={new},q=2\x1b\\\x1b_Ga=t,f=32,t=d,i={new},s={width},v={height},"
         );
         let placement = format!(
-            "{}\x1b_Ga=d,d=N,I={old},q=2\x1b\\",
+            "{}\x1b_Ga=d,d=I,i={old},q=2\x1b\\",
             Self::placement_for(new, z_index, &placement_size, offset)
         );
         transmit(out, &header, rgba.as_flattened(), placement.as_bytes())?;
@@ -548,9 +569,9 @@ impl KittyImage {
         Ok(())
     }
 
-    fn placement_for(number: u32, z_index: i32, size: &str, offset: Position) -> String {
+    fn placement_for(id: u32, z_index: i32, size: &str, offset: Position) -> String {
         let Position { x, y } = offset;
-        format!("\x1b_Ga=p,I={number},p=1,z={z_index},{size}X={x},Y={y},C=1,q=2\x1b\\")
+        format!("\x1b_Ga=p,i={id},p=1,z={z_index},{size}X={x},Y={y},C=1,q=2\x1b\\")
     }
 
     /// Move or restore the previously uploaded image at the cursor cell without uploading it again.
@@ -561,7 +582,7 @@ impl KittyImage {
         z_index: i32,
         offset: Position,
     ) -> io::Result<()> {
-        out.write_all(Self::placement_for(self.active_number(), z_index, "", offset).as_bytes())
+        out.write_all(Self::placement_for(self.active_id(), z_index, "", offset).as_bytes())
     }
 
     /// Move or restore the previously uploaded image at the cursor cell, scaling it to `cells`.
@@ -574,8 +595,7 @@ impl KittyImage {
         }
         let size = format!("c={},r={},", cells.width, cells.height);
         out.write_all(
-            Self::placement_for(self.active_number(), z_index, &size, Position::default())
-                .as_bytes(),
+            Self::placement_for(self.active_id(), z_index, &size, Position::default()).as_bytes(),
         )
     }
 
@@ -583,7 +603,7 @@ impl KittyImage {
     pub fn delete(&self, out: &mut impl Write) -> io::Result<()> {
         write!(
             out,
-            "\x1b_Ga=d,d=N,I={},q=2\x1b\\\x1b_Ga=d,d=N,I={},q=2\x1b\\",
+            "\x1b_Ga=d,d=I,i={},q=2\x1b\\\x1b_Ga=d,d=I,i={},q=2\x1b\\",
             self.slots[0], self.slots[1]
         )
     }
@@ -635,7 +655,7 @@ fn transmit(out: &mut Vec<u8>, header: &str, rgba: &[u8], placement: &[u8]) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raster::{RasterAlign, RasterCanvas, RasterScale};
+    use crate::raster::{RasterAlign, RasterCanvas, RasterScale, Rgb};
 
     #[test]
     fn direct_draw_preflights_encoded_chunks_and_placement_before_appending() {
@@ -657,11 +677,11 @@ mod tests {
         image
             .draw(&mut Vec::new(), 769, 1, &pixels, i32::MIN)
             .unwrap();
-        let active_before = image.active_number();
+        let active_before = image.active_id();
         let prefix_len = MAX_FRAME_BYTES - commands.len();
         out.resize(prefix_len + 1, 7);
         assert!(image.draw(&mut out, 769, 1, &pixels, i32::MIN).is_err());
-        assert_eq!(image.active_number(), active_before);
+        assert_eq!(image.active_id(), active_before);
         assert_eq!(out.len(), prefix_len + 1);
         assert!(out.starts_with(b"previous commands"));
         assert!(out[b"previous commands".len()..].iter().all(|&c| c == 7));
@@ -676,41 +696,43 @@ mod tests {
         let image = KittyImage::new().unwrap();
         let [a, b] = image.slots;
         assert_ne!(a, b);
+        assert!((1..=i32::MAX as u32).contains(&a));
+        assert!((1..=i32::MAX as u32).contains(&b));
         let pixel = [[10, 20, 30, 255]];
 
         let mut first = Vec::new();
         image.draw(&mut first, 1, 1, &pixel, 5).unwrap();
         let s1 = std::str::from_utf8(&first).unwrap();
-        let place_b = s1.find(&format!("a=p,I={b},p=1,z=5,")).unwrap();
-        let del_a = s1.rfind(&format!("a=d,d=N,I={a},q=2")).unwrap();
+        let place_b = s1.find(&format!("a=p,i={b},p=1,z=5,")).unwrap();
+        let del_a = s1.rfind(&format!("a=d,d=I,i={a},q=2")).unwrap();
         assert!(place_b < del_a, "{s1}");
 
         let mut placed = Vec::new();
         image.place_offset(&mut placed, 5, (3, 4).into()).unwrap();
         assert_eq!(
             std::str::from_utf8(&placed).unwrap(),
-            format!("\x1b_Ga=p,I={b},p=1,z=5,X=3,Y=4,C=1,q=2\x1b\\")
+            format!("\x1b_Ga=p,i={b},p=1,z=5,X=3,Y=4,C=1,q=2\x1b\\")
         );
         placed.clear();
         image.place_sized(&mut placed, 7, (4, 2).into()).unwrap();
         assert_eq!(
             std::str::from_utf8(&placed).unwrap(),
-            format!("\x1b_Ga=p,I={b},p=1,z=7,c=4,r=2,X=0,Y=0,C=1,q=2\x1b\\")
+            format!("\x1b_Ga=p,i={b},p=1,z=7,c=4,r=2,X=0,Y=0,C=1,q=2\x1b\\")
         );
 
         let mut second = Vec::new();
         image.draw(&mut second, 1, 1, &pixel, 5).unwrap();
         let s2 = std::str::from_utf8(&second).unwrap();
-        let upload_a = s2.find(&format!("a=t,f=32,t=d,I={a},")).unwrap();
-        let place_a = s2.find(&format!("a=p,I={a},p=1,z=5,")).unwrap();
-        let del_b = s2.rfind(&format!("a=d,d=N,I={b},q=2")).unwrap();
+        let upload_a = s2.find(&format!("a=t,f=32,t=d,i={a},")).unwrap();
+        let place_a = s2.find(&format!("a=p,i={a},p=1,z=5,")).unwrap();
+        let del_b = s2.rfind(&format!("a=d,d=I,i={b},q=2")).unwrap();
         assert!(upload_a < place_a && place_a < del_b, "{s2}");
 
         let mut deleted = Vec::new();
         image.delete(&mut deleted).unwrap();
         let sd = std::str::from_utf8(&deleted).unwrap();
-        assert!(sd.contains(&format!("a=d,d=N,I={a},q=2")));
-        assert!(sd.contains(&format!("a=d,d=N,I={b},q=2")));
+        assert!(sd.contains(&format!("a=d,d=I,i={a},q=2")));
+        assert!(sd.contains(&format!("a=d,d=I,i={b},q=2")));
     }
 
     #[test]

@@ -9,9 +9,11 @@ pub struct KittySprites {
     pub panel: KittyImage,
 }
 
-// Reserve adjacent layers so a treat or menu can overlap the whale.
-pub(super) const WHALE_Z: i32 = i32::MAX - 2;
-pub(super) const FISH_Z: i32 = i32::MAX - 1;
+// Reserve adjacent high positive layers (well below i32::MAX so signed 32-bit
+// arithmetic and float32 GPU layer sorting never overflow or collapse).
+pub(super) const WHALE_Z: i32 = 1_000_000;
+pub(super) const FISH_Z: i32 = 1_000_001;
+pub(super) const PANEL_Z: i32 = 1_000_002;
 
 impl KittySprites {
     pub fn new() -> io::Result<Self> {
@@ -70,11 +72,11 @@ impl KittySprites {
         }
         write!(out, "\x1b[{};{}H", area.y() + 1, area.x() + 1)?;
         self.panel
-            .draw_sized(out, (width, height).into(), &bitmap, i32::MAX, Some(cells))
+            .draw_sized(out, (width, height).into(), &bitmap, PANEL_Z, Some(cells))
     }
 
     pub(super) fn place_panel(&self, area: Area, out: &mut Vec<u8>) -> io::Result<()> {
         write!(out, "\x1b[{};{}H", area.y() + 1, area.x() + 1)?;
-        self.panel.place_sized(out, i32::MAX, area.size())
+        self.panel.place_sized(out, PANEL_Z, area.size())
     }
 }

@@ -511,6 +511,8 @@ impl Buffer {
             previous_layers: &self.previous_layers,
             #[cfg(feature = "raster")]
             pixels: None,
+            #[cfg(feature = "raster")]
+            ignore_raster: false,
         })
     }
 
@@ -521,6 +523,13 @@ impl Buffer {
     ) -> Option<DiffIterator<'_>> {
         let mut diff = self.diff()?;
         diff.pixels = pixels;
+        Some(diff)
+    }
+
+    #[cfg(feature = "raster")]
+    pub(crate) fn text_diff(&self) -> Option<DiffIterator<'_>> {
+        let mut diff = self.diff()?;
+        diff.ignore_raster = true;
         Some(diff)
     }
 
@@ -598,6 +607,8 @@ pub struct DiffIterator<'a> {
     #[cfg(feature = "raster")]
     pixels: Option<crate::raster_output::CellPixels>,
     #[cfg(feature = "raster")]
+    ignore_raster: bool,
+    #[cfg(feature = "raster")]
     layers: &'a RasterLayers,
     #[cfg(feature = "raster")]
     previous_layers: &'a RasterLayers,
@@ -644,8 +655,10 @@ impl<'a> Iterator for DiffIterator<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         #[cfg(feature = "raster")]
-        // Keep raster lookups out of the scan for buffers that only paint text.
-        if self.layers.has_storage() || self.previous_layers.has_storage() {
+        // Keep raster lookups out of the scan for buffers that only paint text
+        // or backends (like Kitty) whose graphics live above the text plane.
+        if !self.ignore_raster && (self.layers.has_storage() || self.previous_layers.has_storage())
+        {
             while self.index < self.current.len() {
                 let i = self.index;
                 self.index += 1;

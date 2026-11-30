@@ -669,6 +669,139 @@ impl RasterCell {
         self.canvas.visible_pixel(source_x as u32, source_y as u32)
     }
 
+    /// Samples a whole block of cells into tightly packed RGBA8 bytes, matching
+    /// [`Self::sample_visible`] pixel-for-pixel while hoisting per-axis division
+    /// out of the inner pixel loop.
+    pub(super) fn fill_rgba_block(
+        &self,
+        block_x: u16,
+        block_y: u16,
+        block_w: u16,
+        block_h: u16,
+        cell_width: u16,
+        cell_height: u16,
+        rgba: &mut Vec<u8>,
+    ) {
+        let out_w = u32::from(block_w) * u32::from(cell_width);
+        let out_h = u32::from(block_h) * u32::from(cell_height);
+        if out_w == 0 || out_h == 0 {
+            return;
+        }
+        let bg = [
+            self.options.background.0,
+            self.options.background.1,
+            self.options.background.2,
+            255,
+        ];
+        rgba.reserve(out_w as usize * out_h as usize * 4);
+        let target_width = u64::from(self.target.width) * u64::from(cell_width);
+        let target_height = u64::from(self.target.height) * u64::from(cell_height);
+        let source_width = u64::from(self.canvas.width);
+        let source_height = u64::from(self.canvas.height);
+        let (width, height) = match self.options.scale {
+            RasterScale::Stretch => (target_width, target_height),
+            RasterScale::Original => (source_width, source_height),
+            RasterScale::Fit => {
+                if target_width * source_height <= target_height * source_width {
+                    (
+                        target_width,
+                        (target_width * source_height / source_width).max(1),
+                    )
+                } else {
+                    (
+                        (target_height * source_width / source_height).max(1),
+                        target_height,
+                    )
+                }
+            }
+        };
+        let left = self
+            .options
+            .align_x
+            .offset(target_width.saturating_sub(width));
+        let top = self
+            .options
+            .align_y
+            .offset(target_height.saturating_sub(height));
+        let x_align_offset = self
+            .options
+            .align_x
+            .offset(width.saturating_sub(target_width));
+        let y_align_offset = self
+            .options
+            .align_y
+            .offset(height.saturating_sub(target_height));
+
+        let base_x = u64::from(block_x) * u64::from(cell_width);
+        let x_map: Vec<Option<usize>> = (0..u64::from(out_w))
+            .map(|dx| {
+                let local_x = base_x + dx;
+                if local_x >= target_width {
+                    return None;
+                }
+                let x = local_x + x_align_offset;
+                if x < left || x >= left + width {
+                    None
+                } else {
+                    Some((((2 * (x - left) + 1) * source_width) / (2 * width)) as usize)
+                }
+            })
+            .collect();
+
+        let base_y = u64::from(block_y) * u64::from(cell_height);
+        let y_map: Vec<Option<usize>> = (0..u64::from(out_h))
+            .map(|dy| {
+                let local_y = base_y + dy;
+                if local_y >= target_height {
+                    return None;
+                }
+                let y = local_y + y_align_offset;
+                if y < top || y >= top + height {
+                    None
+                } else {
+                    Some((((2 * (y - top) + 1) * source_height) / (2 * height)) as usize)
+                }
+            })
+            .collect();
+
+        let src_w = self.canvas.width as usize;
+        let pixels = self.canvas.pixels.as_slice();
+        let visible = self.canvas.visible.as_deref();
+        for sy in y_map {
+            let Some(sy) = sy else {
+                for _ in 0..out_w {
+                    rgba.extend_from_slice(&bg);
+                }
+                continue;
+            };
+            let row = sy * src_w;
+            if let Some(mask) = visible {
+                for &sx in &x_map {
+                    let px = match sx {
+                        Some(sx) if mask[row + sx] => {
+                            let Rgb(r, g, b) = pixels[row + sx];
+                            [r, g, b, 255]
+                        }
+                        Some(_) => [0; 4],
+                        None => bg,
+                    };
+                    rgba.extend_from_slice(&px);
+                }
+            } else {
+                for &sx in &x_map {
+                    let px = match sx {
+                        Some(sx) => {
+                            let Rgb(r, g, b) = pixels[row + sx];
+                            [r, g, b, 255]
+                        }
+                        None => bg,
+                    };
+                    rgba.extend_from_slice(&px);
+                }
+            }
+        }
+    }
+
     /// Returns an opaque background placeholder, never an image preview.
     ///
     /// Raster metadata remains authoritative; presenting the image requires a native raster backend.

@@ -3081,8 +3081,17 @@ mod kitty {
         let moved = frame(&mut render);
         let moved = commands(&moved);
         assert_eq!(moved.len(), 2);
-        assert!(moved[0].starts_with("a=d,d=i,"));
-        assert!(moved[1].starts_with("a=p,"));
+        assert!(moved[0].starts_with("a=p,"));
+        assert!(moved[1].starts_with("a=d,d=i,"));
+        let placed_pid = moved[0]
+            .split(',')
+            .find_map(|f| f.strip_prefix("p="))
+            .unwrap();
+        let deleted_pid = moved[1]
+            .split(',')
+            .find_map(|f| f.strip_prefix("p="))
+            .unwrap();
+        assert_ne!(placed_pid, deleted_pid);
         assert!(moved.iter().all(|cmd| image_id(cmd) == image));
 
         render.thing.text.push(((2, 1).into(), '界'));
@@ -3105,9 +3114,20 @@ mod kitty {
             .any(|cmd| cmd.starts_with("a=t,") && image_id(cmd) != image));
         render.thing.canvas.set_pixel(0, 0, Rgb(9, 8, 7));
         let revision = frame(&mut render);
-        assert!(commands(&revision)
+        let revision_cmds = commands(&revision);
+        let upload_idx = revision_cmds
             .iter()
-            .any(|cmd| cmd.starts_with("a=t,")));
+            .position(|cmd| cmd.starts_with("a=t,"))
+            .unwrap();
+        let place_idx = revision_cmds
+            .iter()
+            .position(|cmd| cmd.starts_with("a=p,"))
+            .unwrap();
+        let delete_idx = revision_cmds
+            .iter()
+            .position(|cmd| cmd.starts_with("a=d,d=I,"))
+            .unwrap();
+        assert!(upload_idx < place_idx && place_idx < delete_idx);
         let tile = RasterCell {
             canvas: render.thing.canvas.clone(),
             target: render.thing.target,
@@ -3173,8 +3193,8 @@ mod kitty {
         assert!(contains(retry, b"\x1b[2;2H\x1b_Ga=p,"));
         let cmds = commands(retry);
         assert_eq!(cmds.len(), 2);
-        assert!(cmds[0].starts_with("a=d,d=i,"));
-        assert!(cmds[1].starts_with("a=p,"));
+        assert!(cmds[0].starts_with("a=p,"));
+        assert!(cmds[1].starts_with("a=d,d=i,"));
         assert!(cmds.iter().all(|cmd| image_id(cmd) == own_id));
         assert!(frame(&mut render).is_empty());
     }
@@ -3185,6 +3205,16 @@ mod kitty {
             width: 32,
             height: 32,
         };
+        let mut reference = build(pixels, Vec::new());
+        reference.render().unwrap();
+        reference.out.clear();
+        reference.thing.canvas.clear(Rgb(7, 71, 191));
+        reference.render().unwrap();
+        let ref_text = std::str::from_utf8(&reference.out).unwrap();
+        let upload_cut = ref_text.find("a=t,").unwrap() + 128;
+        let place_cut = ref_text.find("a=p,").unwrap() + 8;
+        let delete_cut = ref_text.find("a=d,").unwrap() + 8;
+
         for failure in ["upload", "placement", "delete", "flush"] {
             let mut render = build(pixels, FaultWriter::default());
             render.render().unwrap();
@@ -3194,16 +3224,9 @@ mod kitty {
             // Hold the writer broken through best-effort cleanup.
             render.out.persistent = true;
             match failure {
-                "upload" => render.out.remaining = Some(4500),
-                "placement" => {
-                    let mut reference = build(pixels, Vec::new());
-                    reference.render().unwrap();
-                    reference.out.clear();
-                    reference.thing.canvas.clear(Rgb(7, 71, 191));
-                    reference.render().unwrap();
-                    render.out.remaining = Some(reference.out.len() - 12);
-                }
-                "delete" => render.out.remaining = Some(20),
+                "upload" => render.out.remaining = Some(upload_cut),
+                "placement" => render.out.remaining = Some(place_cut),
+                "delete" => render.out.remaining = Some(delete_cut),
                 _ => render.out.fail_flush = true,
             }
             assert!(render.render().is_err());
@@ -3278,6 +3301,62 @@ mod kitty {
                 io::ErrorKind::Unsupported
             );
             assert!(render.out.is_empty());
+        }
+    }
+
+    #[test]
+    fn inline_kitty_batches_text_runs_and_skips_unchanged_placeholders() {
+        let pixels = CellPixels {
+            width: 8,
+            height: 16,
+        };
+        for inline in [false, true] {
+            let mut builder = Builder::new();
+            builder.size((6, 2)).clear(false);
+            if inline {
+                builder
+                    .inline_mode(true)
+                    .inline_raster_session(InlineRasterSession::Kitty(pixels));
+            } else {
+                builder
+                    .enable_alt_screen()
+                    .raster_session(RasterSession::KittyFullscreen(pixels));
+            }
+            let mut render = builder.build_render(Scene::default(), Vec::new());
+            if inline {
+                render.set_inline_viewport_height(2);
+            }
+            render.thing.origin = (0, 1).into();
+            render.thing.target = (4, 1).into();
+            render.thing.text = vec![
+                ((0, 0).into(), 'A'),
+                ((1, 0).into(), 'B'),
+                ((2, 0).into(), 'C'),
+                ((3, 0).into(), 'D'),
+            ];
+            let first = frame(&mut render);
+            let first_str = std::str::from_utf8(&first).unwrap();
+            let (first_text, _) = first_str.split_once("\x1b_Ga=t").unwrap();
+            assert!(
+                first_text.contains("ABCD"),
+                "consecutive cells should coalesce without per-cell cursor moves: {first_text:?}"
+            );
+
+            // Mutate only raster pixels: Kitty should upload, place, and delete
+            // without repainting any unchanged placeholder text cells.
+            render.thing.canvas.set_pixel(0, 0, Rgb(10, 20, 30));
+            let animated = frame(&mut render);
+            let animated_str = std::str::from_utf8(&animated).unwrap();
+            let (anim_text, _) = animated_str.split_once("\x1b_Ga=t").unwrap();
+            assert!(
+                !anim_text.contains(' '),
+                "unchanged Kitty placeholders must not be repainted: {anim_text:?}"
+            );
+            let cmds = commands(&animated);
+            let t = cmds.iter().position(|c| c.starts_with("a=t,")).unwrap();
+            let p = cmds.iter().position(|c| c.starts_with("a=p,")).unwrap();
+            let d = cmds.iter().position(|c| c.starts_with("a=d,d=I,")).unwrap();
+            assert!(t < p && p < d, "{cmds:?}");
         }
     }
 }

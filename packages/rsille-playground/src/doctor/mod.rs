@@ -11,7 +11,7 @@ use crossterm::{
 };
 use rsille::{
     canvas::{Canvas, Encoding},
-    raster::{RasterCanvas, RasterOptions, Rgb},
+    raster::{RasterCanvas, RasterOptions, RasterScale, Rgb},
     render::{
         area::{Area, Size},
         buffer::Buffer,
@@ -192,7 +192,8 @@ pub fn probe_full(timeout: Duration) -> TerminalCaps {
 
     let mut has_kitty = false;
     let mut has_sixel = false;
-    let mut timed_out = false;
+    let mut kitty_timed_out = false;
+    let mut sixel_timed_out = false;
 
     match RasterBackend::Kitty.negotiate_inline(None, timeout) {
         Ok(session) => {
@@ -200,31 +201,30 @@ pub fn probe_full(timeout: Duration) -> TerminalCaps {
             caps.cell_pixels = Some(session.cell_pixels());
             caps.inline_session = Some(session);
         }
-        Err(err) if err.kind() == io::ErrorKind::TimedOut => timed_out = true,
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => kitty_timed_out = true,
         Err(_) => {}
     }
 
-    if !timed_out {
-        match RasterBackend::Sixel.negotiate_inline(None, timeout) {
-            Ok(session) => {
-                has_sixel = true;
-                if caps.cell_pixels.is_none() {
-                    caps.cell_pixels = Some(session.cell_pixels());
-                }
-                if caps.inline_session.is_none() {
-                    caps.inline_session = Some(session);
-                }
+    match RasterBackend::Sixel.negotiate_inline(None, timeout) {
+        Ok(session) => {
+            has_sixel = true;
+            if caps.cell_pixels.is_none() {
+                caps.cell_pixels = Some(session.cell_pixels());
             }
-            Err(err) if err.kind() == io::ErrorKind::TimedOut => timed_out = true,
-            Err(_) => {}
+            if caps.inline_session.is_none() {
+                caps.inline_session = Some(session);
+            }
         }
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => sixel_timed_out = true,
+        Err(_) => {}
     }
 
-    if !timed_out && caps.cell_pixels.is_none() {
+    if !(kitty_timed_out && sixel_timed_out) && caps.cell_pixels.is_none() {
         caps.cell_pixels = CellPixels::probe(timeout).ok();
     }
 
-    caps.raster = match (has_kitty, has_sixel, timed_out) {
+    let any_timed_out = kitty_timed_out || sixel_timed_out;
+    caps.raster = match (has_kitty, has_sixel, any_timed_out) {
         (true, true, _) => RasterSupport::Both,
         (true, false, _) => RasterSupport::Kitty,
         (false, true, _) => RasterSupport::Sixel,
@@ -350,7 +350,9 @@ pub(crate) fn sample_pattern(pattern: Pattern, u: f32, v: f32, time: f32) -> [u8
                 let lz = (time * 1.1).sin().abs() * 0.5 + 0.55;
                 let l_len = (lx * lx + ly * ly + lz * lz).sqrt();
                 let diff = ((nx * lx + ny * ly + nz * lz) / l_len).max(0.0);
-                let spec = diff.powf(12.0) * 0.75;
+                let d2 = diff * diff;
+                let d4 = d2 * d2;
+                let spec = d4 * d4 * d4 * 0.75;
                 let angle = v.atan2(u) + time * 0.85;
                 let hue = (angle / TAU).rem_euclid(1.0);
                 let base = hsv_to_rgb(hue, 0.78, 0.28 + 0.72 * diff);
@@ -517,8 +519,22 @@ impl DoctorApp {
         if !self.caps.raster.has_any() {
             return Ok(());
         }
-        let rw = (u32::from(inner_w) * u32::from(px.width)).clamp(16, 480);
-        let rh = (u32::from(inner_h) * u32::from(px.height)).clamp(16, 360);
+        let target_w = u32::from(inner_w) * u32::from(px.width);
+        let target_h = u32::from(inner_h) * u32::from(px.height);
+        const MAX_RASTER_SIDE: u32 = 360;
+        let (rw, rh) = if target_w.max(target_h) <= MAX_RASTER_SIDE {
+            (target_w.max(16), target_h.max(16))
+        } else if target_w >= target_h {
+            let rw = MAX_RASTER_SIDE;
+            let rh = ((u64::from(target_h) * u64::from(MAX_RASTER_SIDE)) / u64::from(target_w))
+                .max(16) as u32;
+            (rw, rh)
+        } else {
+            let rh = MAX_RASTER_SIDE;
+            let rw = ((u64::from(target_w) * u64::from(MAX_RASTER_SIDE)) / u64::from(target_h))
+                .max(16) as u32;
+            (rw, rh)
+        };
         let mut pixels = Vec::with_capacity((rw * rh) as usize);
         for y in 0..rh {
             let v = (y as f32 + 0.5) / rh as f32 * 2.0 - 1.0;
@@ -535,7 +551,12 @@ impl DoctorApp {
                 (inner_w, inner_h).into(),
             );
             let mut sub = parent.from_area(inner)?;
-            let _ = sub.raster(&rc, RasterOptions::default());
+            let options = RasterOptions {
+                scale: RasterScale::Stretch,
+                background: Rgb(9, 12, 20),
+                ..RasterOptions::default()
+            };
+            let _ = sub.raster(&rc, options);
         }
         Ok(())
     }
@@ -573,13 +594,14 @@ impl Update for DoctorApp {
 
     fn update(&mut self) -> Result<bool, DrawErr> {
         let now = Instant::now();
+        let first = self.last.is_none();
         if !self.paused {
             if let Some(last) = self.last {
                 self.time += now.duration_since(last).as_secs_f32().min(0.1);
             }
         }
         self.last = Some(now);
-        Ok(true)
+        Ok(first || !self.paused)
     }
 
     fn should_quit(&self) -> bool {

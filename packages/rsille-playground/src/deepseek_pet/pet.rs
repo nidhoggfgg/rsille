@@ -1105,7 +1105,7 @@ mod tests {
         }
         pet.hide(80, 24, &mut out);
         let commands = std::str::from_utf8(&out).unwrap();
-        assert!(commands.contains("z=2147483647,c=14,r=5,"));
+        assert!(commands.contains(&format!("z={},c=14,r=5,", kitty::PANEL_Z)));
         assert!(commands.is_ascii());
         let mut grid =
             rsille_overlay::vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
