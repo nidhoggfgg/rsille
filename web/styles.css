@@ -887,6 +887,234 @@ h1, h2, h3, h4, p {
   color: var(--ink-dim);
 }
 
+/* Overlay Promo Video Theater */
+.video-stage {
+  background: var(--bg-elev);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: var(--shadow), 0 0 0 1px rgba(107, 232, 196, 0.08);
+}
+
+.video-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.video-bar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-dim);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rec-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ff6b7d;
+  box-shadow: 0 0 8px rgba(255, 107, 125, 0.7);
+  flex: none;
+}
+
+.video-bar-pill {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--mint);
+  background: var(--mint-dim);
+  border: 1px solid rgba(107, 232, 196, 0.24);
+  border-radius: 999px;
+  padding: 2px 10px;
+}
+
+.video-viewport {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #06090f;
+  overflow: hidden;
+}
+
+.promo-video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  background: #06090f;
+}
+
+.video-play-btn {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  padding: 20px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  background: radial-gradient(circle at 50% 50%, rgba(8, 12, 17, 0.34), rgba(8, 12, 17, 0.14) 55%, rgba(8, 12, 17, 0.22));
+  color: var(--ink);
+  transition: opacity 0.22s ease, background 0.22s ease;
+}
+
+.video-play-btn:hover {
+  background: radial-gradient(circle at 50% 50%, rgba(8, 12, 17, 0.45), rgba(8, 12, 17, 0.18) 55%, rgba(8, 12, 17, 0.26));
+}
+
+.video-play-circle {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  padding-left: 4px;
+  font-size: 26px;
+  background: rgba(107, 232, 196, 0.94);
+  color: var(--mint-ink);
+  box-shadow: 0 0 0 8px rgba(107, 232, 196, 0.18), 0 14px 32px rgba(0, 0, 0, 0.55);
+  transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+
+.video-play-btn:hover .video-play-circle {
+  transform: scale(1.07);
+  background: var(--mint-bright);
+  box-shadow: 0 0 0 12px rgba(107, 232, 196, 0.24), 0 18px 38px rgba(0, 0, 0, 0.65);
+}
+
+.video-play-label {
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(8, 12, 17, 0.82);
+  border: 1px solid rgba(107, 232, 196, 0.35);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+}
+
+.video-viewport.is-started .video-play-btn {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.overlay-pillars {
+  margin-top: 20px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.pillar-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pillar-tag {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--mint);
+  letter-spacing: 0.04em;
+}
+
+.pillar-card h3 {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.pillar-card p {
+  font-size: 14px;
+  color: var(--ink-dim);
+  line-height: 1.65;
+}
+
+.pillar-card code {
+  color: var(--ink);
+  font-size: 12.5px;
+}
+
+/* Download Hero Video Card */
+.dl-video-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  transition: border-color 0.2s ease, transform 0.2s ease;
+}
+
+.dl-video-card:hover {
+  border-color: var(--mint);
+  color: var(--ink);
+  transform: translateY(-2px);
+}
+
+.dl-video-thumb {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: #06090f;
+  border: 1px solid var(--line);
+}
+
+.dl-video-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.25s ease;
+}
+
+.dl-video-card:hover .dl-video-thumb img {
+  transform: scale(1.02);
+}
+
+.dl-video-badge {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(8, 12, 17, 0.86);
+  border: 1px solid rgba(107, 232, 196, 0.45);
+  color: var(--mint);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
 /* Overlay Spotlight */
 .split-grid {
   display: grid;
@@ -1447,7 +1675,8 @@ h1, h2, h3, h4, p {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .dl-grid {
+  .dl-grid,
+  .overlay-pillars {
     grid-template-columns: minmax(0, 1fr);
   }
 }
@@ -1483,6 +1712,21 @@ h1, h2, h3, h4, p {
   .mini-gallery,
   .crate-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .video-bar-pill {
+    display: none;
+  }
+
+  .video-play-circle {
+    width: 56px;
+    height: 56px;
+    font-size: 20px;
+  }
+
+  .video-play-label {
+    font-size: 11.5px;
+    padding: 5px 12px;
   }
 
   .pet-float {

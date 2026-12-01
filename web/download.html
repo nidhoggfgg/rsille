@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="直接下载 rsille Playground 可执行文件（Linux、macOS、Windows），在终端体验 3D 方块沙盒、发条机械、浮窗 TUI、Live Shell HUD、鲸鱼宠物与函数绘图。">
+  <meta name="description" content="直接下载 rsille Playground 可执行文件（Linux、macOS、Windows），一行体验终端鲸鱼宠物、3D 方块沙盒、浮窗 TUI 工作台、发条机械、Live Shell HUD 与函数绘图。">
   <meta property="og:title" content="Download rsille Playground">
-  <meta property="og:description" content="Standalone rsille CLI binaries for Linux, macOS, and Windows — no Rust or Cargo required.">
+  <meta property="og:description" content="Standalone rsille CLI binaries for Linux, macOS, and Windows — 8 terminal experiences in one binary, no Rust required.">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="/media/lumen-desk.png">
+  <meta property="og:image" content="https://rsille.vercel.app/media/promo-cover-en.jpg">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -36,8 +36,15 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="/"><span data-i18n-zh>← 返回项目主页</span><span data-i18n-en>← Project Home</span></a>
+        <a href="/#overlay"><span data-i18n-zh>实机视频</span><span data-i18n-en>Live Demo</span></a>
         <a class="active" href="/download"><span data-i18n-zh>下载 Playground</span><span data-i18n-en>Download</span></a>
-        <a href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/README.md" target="_blank" rel="noopener">
+        <a
+          href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/README_cn.md"
+          data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/README_cn.md"
+          data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/README.md"
+          target="_blank"
+          rel="noopener"
+        >
           <span data-i18n-zh>使用指南 ↗</span><span data-i18n-en>Guide ↗</span>
         </a>
       </nav>
@@ -68,8 +75,8 @@
             <span data-i18n-en>Download rsille Playground</span>
           </h1>
           <p class="hero-lead">
-            <span data-i18n-zh>把 <strong>3D 方块沙盒</strong>、<strong>132 零件发条机械</strong>、<strong>可拖拽浮窗 TUI</strong>、<strong>Live Shell HUD</strong>、<strong>鲸鱼桌宠</strong>与<strong>2D/3D 函数绘图</strong>装进单个可执行文件。下载即可运行，无需安装 Rust 或 Cargo。</span>
-            <span data-i18n-en>A <strong>3D voxel sandbox</strong>, <strong>132-part clockwork engine</strong>, <strong>floating-window TUI</strong>, <strong>live shell HUD</strong>, <strong>whale pet</strong>, and <strong>2D/3D math plotter</strong> in one binary. Download and run — no Rust or Cargo needed.</span>
+            <span data-i18n-zh>把<strong>终端小鲸鱼宠物</strong>、<strong>3D 方块沙盒</strong>、<strong>浮窗 TUI 工作台</strong>、<strong>132 零件发条机械</strong>、<strong>Live Shell HUD</strong> 与<strong>2D/3D 函数绘图</strong>装进单个可执行文件。下载后直接运行 <code>rsille</code> 即可开启 8 合 1 展台，无需安装 Rust。</span>
+            <span data-i18n-en>A <strong>live-shell whale pet</strong>, <strong>3D voxel sandbox</strong>, <strong>floating-window TUI</strong>, <strong>132-part clockwork engine</strong>, <strong>live shell HUD</strong>, and <strong>2D/3D math plotter</strong> in one binary. Run <code>rsille</code> directly for the 8-in-1 launcher — no Rust required.</span>
           </p>
           <div class="cmd-bar">
             <div class="cmd-bar-text"><span class="prompt">$</span><code>cargo install rsille-playground --locked</code></div>
@@ -79,17 +86,21 @@
           </div>
         </div>
 
-        <div class="trio-stage">
-          <div class="trio-row">
-            <img src="/media/baby-deepseek.gif" width="140" height="112" alt="DeepSeek pixel character">
-            <img src="/media/baby-claude.gif" width="140" height="112" alt="Claude pixel character">
-            <img src="/media/baby-pet.gif" width="140" height="112" alt="Animated pixel character">
+        <a class="dl-video-card" href="/#overlay">
+          <div class="dl-video-thumb">
+            <img data-i18n-zh src="/media/promo-cover-zh.jpg" width="1280" height="720" alt="rsille 终端实机演示封面">
+            <img data-i18n-en src="/media/promo-cover-en.jpg" width="1280" height="720" alt="rsille real-terminal demo cover">
+            <span class="dl-video-badge">
+              <span aria-hidden="true">▶</span>
+              <span data-i18n-zh>观看 72 秒实机演示</span>
+              <span data-i18n-en>Watch 72s Live Demo</span>
+            </span>
           </div>
           <div class="trio-caption">
-            <span data-i18n-zh>内置八项体验：voxel · clockwork · desk · hud · pet · draw · jellyfish · doctor</span>
-            <span data-i18n-en>Eight modes inside: voxel · clockwork · desk · hud · pet · draw · jellyfish · doctor</span>
+            <span data-i18n-zh>内置八项体验：pet · voxel · desk · clockwork · hud · draw · jellyfish · doctor</span>
+            <span data-i18n-en>Eight modes inside: pet · voxel · desk · clockwork · hud · draw · jellyfish · doctor</span>
           </div>
-        </div>
+        </a>
       </div>
     </section>
 
@@ -98,46 +109,46 @@
         {{downloads}}
 
         <div style="margin-top: 36px;">
-          <div class="section-kicker">Included Commands</div>
+          <div class="section-kicker">Included Experiences</div>
           <div class="play-grid" style="margin-top: 12px; margin-bottom: 0;">
             <div class="play-card">
-              <span class="play-cmd">rsille voxel</span>
-              <p><span data-i18n-zh>第一人称 3D 方块沙盒，支持挖掘搭建、飞行与昼夜切换。</span><span data-i18n-en>First-person 3D block sandbox with mining, building, flight, and day/night.</span></p>
-              <div class="play-proto">Any True Color terminal</div>
+              <span class="play-cmd">rsille pet</span>
+              <p><span data-i18n-zh>浮在真实 shell（甚至 <code>nvim</code>）上方的互动小鲸鱼，随时按 <code>Ctrl+]</code> 退出。</span><span data-i18n-en>Interactive whale floating over your shell (even <code>nvim</code>). Press <code>Ctrl+]</code> to exit.</span></p>
+              <div class="play-proto">Kitty / Sixel</div>
             </div>
             <div class="play-card">
-              <span class="play-cmd">rsille clockwork</span>
-              <p><span data-i18n-zh>132 零件发条变形机械，支持磁力脉冲震散、爆炸视图与拖拽视角。</span><span data-i18n-en>132-part kinetic creatures with magnetic pulse scatter, explode view &amp; orbit.</span></p>
+              <span class="play-cmd">rsille voxel</span>
+              <p><span data-i18n-zh>第一人称 3D 方块沙盒，支持探索、挖掘搭建、自由飞行与昼夜切换。</span><span data-i18n-en>First-person 3D block sandbox with exploring, mining, building, flight, and day/night.</span></p>
               <div class="play-proto">Any True Color terminal</div>
             </div>
             <div class="play-card">
               <span class="play-cmd">rsille desk</span>
-              <p><span data-i18n-zh>桌面式 TUI 工作台，含可拖拽浮窗、Dock、动效、笔记与命令面板。</span><span data-i18n-en>Desktop TUI workspace with draggable floating windows, Dock, FX &amp; command palette.</span></p>
+              <p><span data-i18n-zh>桌面式 TUI 工作台，含可拖拽浮窗、Dock、实时 3D 画布、流光动效与命令面板。</span><span data-i18n-en>Desktop TUI workspace with draggable floating windows, Dock, live 3D canvas &amp; FX.</span></p>
+              <div class="play-proto">Any True Color terminal</div>
+            </div>
+            <div class="play-card">
+              <span class="play-cmd">rsille clockwork</span>
+              <p><span data-i18n-zh>132 零件发条变形机械，支持磁力脉冲震散、爆炸视图与拖拽旋转视角。</span><span data-i18n-en>132-part kinetic creatures with magnetic pulse scatter, explode view &amp; orbit camera.</span></p>
               <div class="play-proto">Any True Color terminal</div>
             </div>
             <div class="play-card">
               <span class="play-cmd">rsille hud</span>
-              <p><span data-i18n-zh>浮在真实 shell 上的实用工具栏：目录树 <code>cd here</code>、命令计时、待办与快捷宏。</span><span data-i18n-en>Live shell HUD with folder tree <code>cd here</code>, command timer, checklist &amp; macros.</span></p>
+              <p><span data-i18n-zh>浮在真实 shell 角落的实用工具栏：目录树 <code>cd here</code>、命令耗时、待办与快捷宏。</span><span data-i18n-en>Live shell HUD with folder tree <code>cd here</code>, command timer, checklist &amp; macros.</span></p>
               <div class="play-proto">Any terminal · Ctrl+] exit</div>
             </div>
             <div class="play-card">
-              <span class="play-cmd">rsille pet</span>
-              <p><span data-i18n-zh>浮在真实 shell（或 <code>vim</code>）上方的互动小鲸鱼，按 <code>Ctrl+]</code> 退出。</span><span data-i18n-en>Interactive whale floating over your shell (or <code>vim</code>). Press <code>Ctrl+]</code> to exit.</span></p>
-              <div class="play-proto">Kitty / Sixel</div>
-            </div>
-            <div class="play-card">
               <span class="play-cmd">rsille draw</span>
-              <p><span data-i18n-zh>内联 2D/3D 函数绘图 REPL，支持 <code>:grid</code> 多图布局。</span><span data-i18n-en>Inline 2D/3D math plotting REPL with <code>:grid</code> multi-panel layouts.</span></p>
+              <p><span data-i18n-zh>内联 2D/3D 数学函数绘图 REPL，支持 <code>:grid</code> 多图布局。</span><span data-i18n-en>Inline 2D/3D math plotting REPL with <code>:grid</code> multi-panel layouts.</span></p>
               <div class="play-proto">Kitty / Sixel</div>
             </div>
             <div class="play-card">
               <span class="play-cmd">rsille jellyfish</span>
-              <p><span data-i18n-zh>Unicode 半块字符渲染的深海水母水族箱，任意真彩色终端可用。</span><span data-i18n-en>Unicode Half-Block deep-sea jellyfish aquarium for any True Color terminal.</span></p>
+              <p><span data-i18n-zh>深海发光水母水族箱，在任意真彩色终端里流畅漂浮。</span><span data-i18n-en>Luminous deep-sea jellyfish aquarium for any True Color terminal.</span></p>
               <div class="play-proto">Any True Color terminal</div>
             </div>
             <div class="play-card">
               <span class="play-cmd">rsille doctor</span>
-              <p><span data-i18n-zh>终端图形能力探测 + Braille / HalfBlock / Quadrant / 原生像素同屏对比。</span><span data-i18n-en>Terminal capability probe + 4-backend live calibration lab (<code>--plain</code> supported).</span></p>
+              <p><span data-i18n-zh>一键查看终端图形支持情况，并同屏对比四种渲染模式的实时效果。</span><span data-i18n-en>Check terminal graphics capabilities and compare all 4 rendering backends live.</span></p>
               <div class="play-proto">Any terminal</div>
             </div>
           </div>
@@ -157,7 +168,7 @@
         <a href="/"><span data-i18n-zh>项目主页</span><span data-i18n-en>Home</span></a>
         <a href="https://github.com/nidhoggfgg/rsille" target="_blank" rel="noopener">GitHub</a>
         <a href="https://crates.io/crates/rsille-playground" target="_blank" rel="noopener">crates.io</a>
-        <a href="https://github.com/nidhoggfgg/rsille/releases?q=rsille-playground-v" target="_blank" rel="noopener">GitHub Releases</a>
+        <a href="https://github.com/nidhoggfgg/rsille/releases?q=rsille-playground" target="_blank" rel="noopener">GitHub Releases</a>
       </div>
     </div>
   </footer>

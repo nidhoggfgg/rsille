@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,16 +14,16 @@ const platforms = [
   {
     id: 'windows',
     title: 'Windows',
-    hintZh: '适用于 64 位 Intel / AMD 电脑（Windows 10 1809+）。',
-    hintEn: 'For 64-bit Intel / AMD PCs (Windows 10 1809+).',
-    tipZh: '推荐在 <code>Windows Terminal 1.22+</code>（原生支持 Sixel）运行。',
-    tipEn: 'Best in <code>Windows Terminal 1.22+</code> (built-in Sixel support).',
+    hintZh: '适用于 64 位 Windows 10 / 11 电脑。',
+    hintEn: 'For 64-bit Windows 10 / 11 PCs.',
+    tipZh: '推荐在 <code>Windows Terminal 1.22+</code> 中运行；直接运行打开 8 合 1 展台，也可用 <code>.\\rsille.exe pet -- powershell.exe -NoLogo</code> 直接养鲸鱼。',
+    tipEn: 'Best in <code>Windows Terminal 1.22+</code>. Run directly for the 8-in-1 launcher, or try <code>.\\rsille.exe pet -- powershell.exe -NoLogo</code>.',
     files: [
       {
         name: 'rsille.exe',
         labelZh: 'Windows x64',
         labelEn: 'Windows x64',
-        run: '.\\rsille.exe pet -- powershell.exe -NoLogo',
+        run: '.\\rsille.exe',
       },
     ],
   },
@@ -32,20 +32,20 @@ const platforms = [
     title: 'macOS',
     hintZh: '在“关于本机”中查看芯片类型（Apple Silicon / Intel）。',
     hintEn: 'Check chip type in About This Mac (Apple Silicon / Intel).',
-    tipZh: '若系统拦截未签名程序，可先运行 <code>xattr -d com.apple.quarantine ./rsille-macos-*</code>。',
-    tipEn: 'If Gatekeeper blocks the binary, run <code>xattr -d com.apple.quarantine ./rsille-macos-*</code>.',
+    tipZh: '若系统拦截未签名程序，先执行 <code>xattr -d com.apple.quarantine ./rsille-macos-*</code>。体验鲸鱼宠物推荐 <code>Kitty</code> / <code>Ghostty</code> / <code>WezTerm</code> / <code>iTerm2</code>。',
+    tipEn: 'If Gatekeeper blocks it, run <code>xattr -d com.apple.quarantine ./rsille-macos-*</code>. For the whale pet &amp; 3D plotter, try <code>Kitty</code>, <code>Ghostty</code>, <code>WezTerm</code>, or <code>iTerm2</code>.',
     files: [
       {
         name: 'rsille-macos-apple-silicon',
         labelZh: 'Apple 芯片版',
         labelEn: 'Apple Silicon',
-        run: 'chmod +x rsille-macos-apple-silicon\n./rsille-macos-apple-silicon pet',
+        run: 'chmod +x rsille-macos-apple-silicon\n./rsille-macos-apple-silicon',
       },
       {
         name: 'rsille-macos-intel',
         labelZh: 'Intel 芯片版',
         labelEn: 'Intel (x86_64)',
-        run: 'chmod +x rsille-macos-intel\n./rsille-macos-intel pet',
+        run: 'chmod +x rsille-macos-intel\n./rsille-macos-intel',
       },
     ],
   },
@@ -54,26 +54,30 @@ const platforms = [
     title: 'Linux / WSL',
     hintZh: '用 uname -m 查看架构（x86_64 或 aarch64）。',
     hintEn: 'Run uname -m to check architecture (x86_64 or aarch64).',
-    tipZh: '支持 Kitty / WezTerm / Foot / Ghostty 等图形终端；纯字符模式支持任意真彩色终端。',
-    tipEn: 'Works in Kitty / WezTerm / Foot / Ghostty; Unicode modes work in any True Color TTY.',
+    tipZh: '直接运行进入 8 合 1 互动展台；宠物与 3D 绘图推荐 <code>Kitty</code> / <code>Ghostty</code> / <code>WezTerm</code> / <code>Foot</code>，其余玩法支持任意真彩色终端。',
+    tipEn: 'Run directly for the 8-in-1 launcher. Pet &amp; 3D plots shine in <code>Kitty</code> / <code>Ghostty</code> / <code>WezTerm</code> / <code>Foot</code>; other modes work in any True Color terminal.',
     files: [
       {
         name: 'rsille-linux-x64',
         labelZh: 'Linux x86_64',
         labelEn: 'Linux x86_64',
-        run: 'chmod +x rsille-linux-x64\n./rsille-linux-x64 pet',
+        run: 'chmod +x rsille-linux-x64\n./rsille-linux-x64',
       },
       {
         name: 'rsille-linux-arm64',
         labelZh: 'Linux ARM64',
         labelEn: 'Linux ARM64 (aarch64)',
-        run: 'chmod +x rsille-linux-arm64\n./rsille-linux-arm64 pet',
+        run: 'chmod +x rsille-linux-arm64\n./rsille-linux-arm64',
       },
     ],
   },
 ];
 
 const mediaAssets = [
+  ['web/media/promo-zh.mp4', 'promo-zh.mp4'],
+  ['web/media/promo-en.mp4', 'promo-en.mp4'],
+  ['web/media/promo-cover-zh.jpg', 'promo-cover-zh.jpg'],
+  ['web/media/promo-cover-en.jpg', 'promo-cover-en.jpg'],
   ['examples/lumen/preview-desk.png', 'lumen-desk.png'],
   ['examples/pokemon-battle/preview.png', 'pokemon-battle.png'],
   ['examples/minecraft/preview.png', 'minecraft.png'],
@@ -82,9 +86,6 @@ const mediaAssets = [
   ['examples/clockwork/preview.png', 'clockwork-poster.png'],
   ['packages/rsille-playground/function-plotter/preview.gif', 'function-plotter.gif'],
   ['packages/rsille-playground/jellyfish/preview.gif', 'jellyfish.gif'],
-  ['examples/ai-babies/preview-deepseek.gif', 'baby-deepseek.gif'],
-  ['examples/ai-babies/preview-claude.gif', 'baby-claude.gif'],
-  ['examples/ai-babies/preview-pet.gif', 'baby-pet.gif'],
   ['packages/rsille-playground/deepseek-pet/assets/animations/whale/level.png', 'whale-level.png'],
   ['imgs/readme-counter-cn.gif', 'counter-cn.gif'],
   ['imgs/readme-counter-en.gif', 'counter-en.gif'],
@@ -164,6 +165,42 @@ async function mirror(version, stage) {
   await writeFile(join(dir, manifest), sums);
 }
 
+function parseLfsPointer(text) {
+  if (!text.startsWith('version https://git-lfs.github.com/spec/v1\n')) return null;
+  const oid = /^oid sha256:([a-f0-9]{64})$/m.exec(text)?.[1];
+  const size = /^size (\d+)$/m.exec(text)?.[1];
+  if (!oid || !size) return null;
+  return { oid, size: Number(size) };
+}
+
+async function copyMediaAsset(srcRel, destPath) {
+  const srcPath = join(root, srcRel);
+  const info = await stat(srcPath);
+  if (info.size <= 1024) {
+    const text = await readFile(srcPath, 'utf8');
+    const pointer = parseLfsPointer(text);
+    if (pointer) {
+      if (offline) {
+        throw new Error(`Git LFS pointer detected for ${srcRel}; run "git lfs pull" before building offline`);
+      }
+      const ref = process.env.VERCEL_GIT_COMMIT_SHA || 'main';
+      const url = `https://media.githubusercontent.com/media/${repo}/${ref}/${srcRel}`;
+      const data = Buffer.from(await (await get(url)).arrayBuffer());
+      if (data.length !== pointer.size) {
+        throw new Error(`LFS size mismatch for ${srcRel}: expected ${pointer.size}, got ${data.length}`);
+      }
+      const actualOid = createHash('sha256').update(data).digest('hex');
+      if (actualOid !== pointer.oid) {
+        throw new Error(`LFS checksum mismatch for ${srcRel}`);
+      }
+      await writeFile(destPath, data);
+      console.log(`Resolved Git LFS asset ${srcRel} (${data.length} bytes)`);
+      return;
+    }
+  }
+  await copyFile(srcPath, destPath);
+}
+
 function escapeAttr(str) {
   return str
     .replaceAll('&', '&amp;')
@@ -177,7 +214,7 @@ function downloadSection(version) {
     return `<div class="waiting-box">
       <h3><span data-i18n-zh>独立下载版本准备中</span><span data-i18n-en>Standalone binary release in progress</span></h3>
       <p><span data-i18n-zh>发布完成后，这里将直接提供经 SHA-256 校验的 Windows、macOS 和 Linux 可执行文件。</span><span data-i18n-en>Once published, SHA-256 verified executables for Windows, macOS, and Linux will be mirrored here.</span></p>
-      <a class="btn btn-secondary" href="https://github.com/${repo}/releases?q=rsille-playground-v" target="_blank" rel="noopener">
+      <a class="btn btn-secondary" href="https://github.com/${repo}/releases?q=rsille-playground" target="_blank" rel="noopener">
         <span data-i18n-zh>查看 GitHub Releases ↗</span><span data-i18n-en>View GitHub Releases ↗</span>
       </a>
     </div>`;
@@ -264,12 +301,12 @@ try {
     copyFile(join(source, 'favicon.svg'), join(stage, 'favicon.svg')),
   ]);
 
-  // Copy showcase & sprite media from the repository
+  // Copy showcase & promo media from the repository (resolving Git LFS pointers if needed)
   const mediaDir = join(stage, 'media');
   await mkdir(mediaDir, { recursive: true });
   await Promise.all(
     mediaAssets.map(([srcRel, destName]) =>
-      copyFile(join(root, srcRel), join(mediaDir, destName)),
+      copyMediaAsset(srcRel, join(mediaDir, destName)),
     ),
   );
 

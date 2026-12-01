@@ -2,26 +2,35 @@
 
 English · [中文](README_cn.md)
 
-Run `rsille` directly in an interactive terminal to open the inline showcase launcher (live 30 FPS previews, automatic terminal graphics protocol probing, and one-key launch into any experience). In a non-TTY or piped environment, it prints `--help`. You can also jump straight into any mode via its subcommand.
+[![rsille homepage](https://img.shields.io/badge/homepage-rsille.vercel.app-6be8c4.svg)](https://rsille.vercel.app/?lang=en)
+[![download](https://img.shields.io/badge/download-Linux%20%7C%20macOS%20%7C%20Windows-blue.svg)](https://rsille.vercel.app/download?lang=en)
 
-| Command | Experience | Terminal requirement |
+**Eight interactive terminal worlds in one standalone binary.**
+
+Run **`rsille`** with no arguments to open the live **30 FPS interactive showcase launcher** and jump into any mode with a single keystroke — or launch any experience directly by name.
+
+[![Real-terminal demo of rsille pet floating over shell and Neovim](../../web/media/promo-cover-en.jpg)](https://rsille.vercel.app/?lang=en#overlay)
+
+> ▶ **[Watch the 72-second real-terminal demo on rsille.vercel.app](https://rsille.vercel.app/?lang=en#overlay)**
+
+## Included experiences
+
+| Command | What happens in your terminal | Works in |
 | --- | --- | --- |
-| `rsille voxel` (alias `craft`) | First-person 3D voxel sandbox: explore terrain, cabins, and lakes; mine, build, fly, and toggle day/night. | Any True Color terminal |
-| `rsille clockwork` | 132 mechanical parts disassemble and reassemble into a walker, ornithopter, and mechanical flower, with magnetic scatter, exploded view, and drag-to-orbit camera. | Any True Color terminal |
-| `rsille desk` (alias `lumen`) | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live curves, visual effects, command palette, and multiple themes. | Any True Color terminal |
-| `rsille hud` | Practical HUD floating over your live shell: draggable directory tree (with one-click `cd here`), command duration/status badge, task checklist, and quick macros. | Any terminal (PTY / ConPTY) |
-| [`rsille pet`](deepseek-pet/README.md) | DeepSeek whale pet floating over your live shell (or programs such as `vim`), reacting to commands and mouse interaction. | Kitty / Sixel |
-| [`rsille draw`](function-plotter/README.md) | Inline 2D/3D function plotting REPL supporting polar curves, parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts. `draw` is an alias for `function-plotter`. | Kitty / Sixel |
-| [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium rendered smoothly inline with Unicode half-block characters. | Any True Color terminal |
-| `rsille doctor` | Probes terminal Kitty / Sixel / cell pixel capabilities and compares Braille, HalfBlock, Quadrant, and native pixel rendering side-by-side (`--plain` for plain-text output). | Any terminal |
-
-*The former `ai-babies` demo has moved to the standalone repository example [`examples/ai-babies`](../../examples/ai-babies/README.md) to keep the Playground distribution lightweight.*
+| [`rsille pet`](deepseek-pet/README.md) | Float an animated DeepSeek whale pet directly over your live shell (even over `nvim` / `vim` with zero flicker) — reacts to commands, chases treats, blows bubbles, and nibbles text. | Kitty / Sixel |
+| `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
+| `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
+| `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
+| `rsille hud` | Practical draggable HUD over your live shell: folder tree with one-click `cd here`, live command timer & exit badge, task checklist, and quick macros (`Ctrl+]` to exit). | Any terminal |
+| [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | Kitty / Sixel |
+| [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
+| `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
 
 ## Installation
 
 ### Download a binary (no Rust or Cargo required)
 
-Download the prebuilt executable for your platform directly from the **[rsille Download Page](https://rsille.vercel.app/download)** (all files are mirrored with SHA-256 verification), or open the latest `rsille-playground-v…` release on the [Playground Releases page](https://github.com/nidhoggfgg/rsille/releases?q=rsille-playground-v) and download the matching file under **Assets**. Prebuilt executables are provided for versions after `0.1.2`.
+Download the prebuilt executable for your platform from the **[rsille Download Page](https://rsille.vercel.app/download?lang=en)** (SHA-256 verified CDN mirror), or grab it from [GitHub Releases](https://github.com/nidhoggfgg/rsille/releases?q=rsille-playground):
 
 | OS | Architecture | Download file |
 | --- | --- | --- |
@@ -31,56 +40,63 @@ Download the prebuilt executable for your platform directly from the **[rsille D
 | macOS | Intel | `rsille-macos-intel` |
 | Windows | Intel / AMD 64-bit | `rsille.exe` |
 
-**Linux / macOS**: run `uname -m` to check your CPU architecture, then run the following commands in your download directory. The first line uses Linux x64 as an example; substitute the filename from the table above for other platforms.
+**Linux / macOS**: check your architecture with `uname -m`, then run in your download directory (example uses macOS Apple Silicon):
 
 ```sh
-mv rsille-linux-x64 rsille
+mv rsille-macos-apple-silicon rsille
 chmod +x rsille
-./rsille --help
+./rsille        # Open the 8-in-1 interactive launcher
+./rsille pet    # Or launch the live shell whale pet directly
 ```
 
-To run `rsille` from any directory, install it into your local binary directory:
+*(On macOS, if Gatekeeper blocks the unsigned binary, run `xattr -d com.apple.quarantine ./rsille` first. For `rsille pet` and `rsille draw`, Kitty, Ghostty, WezTerm, or iTerm2 are recommended.)*
+
+To run `rsille` from any directory:
 
 ```sh
 mkdir -p "$HOME/.local/bin"
 install -m 755 rsille "$HOME/.local/bin/rsille"
 ```
 
-If that directory is not yet in `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
+If `~/.local/bin` is not yet in `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile and open a new terminal.
 
-**Windows**: open PowerShell in the download directory and run `.\rsille.exe --help`. To run it from any directory, add the folder containing `rsille.exe` to your user `Path` and reopen the terminal. In Windows Terminal 1.22 or later, run `.\rsille.exe pet` to start the terminal pet.
+**Windows**: open PowerShell in **Windows Terminal 1.22+** (built-in Sixel support) and run:
+
+```powershell
+.\rsille.exe                                  # Open the 8-in-1 interactive launcher
+.\rsille.exe pet -- powershell.exe -NoLogo    # Launch the whale pet over PowerShell
+```
 
 ### Install with Cargo
 
 ```sh
 cargo install rsille-playground --locked
-rsille --help
+rsille
 ```
 
-## Run from source
+### Run from source
 
-Run the following commands from the repository root:
+From the repository root:
 
 ```sh
 cargo run -p rsille-playground
+cargo run -p rsille-playground -- pet
 cargo run -p rsille-playground -- draw
-cargo run -p rsille-playground -- pet --help
 ```
 
 To install directly from the current workspace, run `cargo install --path packages/rsille-playground`.
 
-## Releasing
+<details>
+<summary>Maintainer notes: Releasing &amp; Vercel site deployment</summary>
 
 `rsille-playground` is released independently. First verify that the `rsille` version it depends on is already published to crates.io, merge the package version bump and `releases/rsille-playground/<version>.md` into `main`, then tag that commit as `rsille-playground-v<version>` and push the tag. The release workflow builds executables for all platforms from the published crate, verifies `rsille --help` and `rsille draw --headless`, and attaches the binaries, license file, and `SHA256SUMS-rsille-playground` checksum manifest to the GitHub Release for that tag.
 
-### Vercel homepage and download page
+**Vercel homepage & download page**: Import this repository into Vercel with the repository root as the project root directory and `main` as the production branch (`vercel.json` configures the zero-framework static build). Once deployed, `/` serves the bilingual homepage and `/download` serves the direct Playground download page.
 
-Import this repository into Vercel with the repository root as the project root directory and `main` as the production branch. `vercel.json` is configured for a zero-framework static build. Once deployed, `/` serves the bilingual `rsille` project homepage (with download links) and `/download` serves the direct Playground download page. Either URL can be placed in the repository's Website field or shared with users.
+Create a deploy hook for `main` under **Settings → Git → Deploy Hooks** in Vercel and store it in GitHub Actions secret `PLAYGROUND_VERCEL_DEPLOY_HOOK`. Enabling **Git LFS** in Vercel project settings (and configuring a read-only `GITHUB_TOKEN`) is recommended; `web/build.mjs` also verifies and resolves any Git LFS media pointers automatically during non-offline builds.
 
-Create a deploy hook for `main` under **Settings → Git → Deploy Hooks** in the Vercel project, and store the full URL in the GitHub repository's Actions secret `PLAYGROUND_VERCEL_DEPLOY_HOOK`. After each stable Playground release completes, GitHub Actions triggers a rebuild. Configuring a read-only `GITHUB_TOKEN` environment variable in Vercel is also recommended to avoid anonymous GitHub API rate limits.
+To preview locally from the repository root, run `node web/build.mjs --offline` (Node.js 22+), then `python3 -m http.server --directory target/site` and open `http://localhost:8000/` and `http://localhost:8000/download/`.
 
-During the build, Vercel fetches the five executables and license from the latest stable Playground GitHub Release, verifies them against that release's SHA-256 manifest, and writes them into the static site so users download directly from Vercel. Before the first binary-bearing release exists, the page shows release status; any download or checksum failure aborts the build.
+</details>
 
-To preview locally from the repository root, run `node web/build.mjs` (Node.js 22 or newer; pass `--offline` for offline style debugging), then run `python3 -m http.server --directory target/site` and open `http://localhost:8000/` and `http://localhost:8000/download/`.
-
-[Project README](../../README.md)
+[← Back to rsille Project README](../../README.md)

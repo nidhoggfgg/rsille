@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="description" content="rsille 是跨 Linux、macOS 与 Windows 的 Rust 终端图形与 TUI 框架：Live Shell 悬浮层、Kitty/Sixel 像素画布、浮窗组件与 Unicode Canvas，并提供开箱即用的 rsille Playground 下载。">
+  <meta name="description" content="rsille 让终端真正活起来：直接浮在真实 shell 与 Neovim 上方的互动宠物和实用挂件、3D 方块世界、旋转数学曲面与浮窗 TUI 工作台，跨 Linux、macOS 与 Windows 开箱即玩。">
   <meta property="og:title" content="rsille — Make your terminal come alive">
-  <meta property="og:description" content="Float an animated pet or clickable widgets over your live shell, plot 3D math surfaces with Kitty & Sixel, and build animated Rust TUI workspaces.">
+  <meta property="og:description" content="Float an interactive pet or clickable HUD over your live shell — even over Neovim with zero flicker. Explore 3D voxels, 3D math plots, and floating-window TUI workspaces in one binary.">
   <meta property="og:type" content="website">
-  <meta property="og:image" content="/media/lumen-desk.png">
+  <meta property="og:image" content="https://rsille.vercel.app/media/promo-cover-en.jpg">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -37,9 +37,9 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#showcase"><span data-i18n-zh>能力展示</span><span data-i18n-en>Showcase</span></a>
-        <a href="#overlay"><span data-i18n-zh>Shell 叠加层</span><span data-i18n-en>Overlay</span></a>
+        <a href="#overlay"><span data-i18n-zh>实机视频</span><span data-i18n-en>Live Demo</span></a>
         <a href="#download"><span data-i18n-zh>直接下载</span><span data-i18n-en>Download</span></a>
-        <a href="#quickstart"><span data-i18n-zh>快速上手</span><span data-i18n-en>Quickstart</span></a>
+        <a href="#quickstart"><span data-i18n-zh>快速上手</span><span data-i18n-en>Build</span></a>
         <a href="/download"><span data-i18n-zh>下载页 ↗</span><span data-i18n-en>Downloads ↗</span></a>
       </nav>
       <div class="nav-actions">
@@ -66,20 +66,21 @@
             <span data-i18n-en>Make your terminal<br><span class="accent">come alive.</span></span>
           </h1>
           <p class="hero-lead">
-            <span data-i18n-zh>把会互动的终端宠物或可点击挂件<strong>直接浮在你正在用的 shell 上</strong>（甚至在 <code>vim</code> 里）；内联画出旋转的三维函数曲面；或用 Rust 构建带浮窗、特效与像素图形的现代 TUI 工作台。</span>
-            <span data-i18n-en>Float an animated pet or clickable widgets <strong>directly over your live shell</strong> (even over <code>vim</code>). Plot rotating 3D math surfaces inline with <strong>Kitty &amp; Sixel</strong>, or build animated TUI workspaces with floating windows and Unicode Canvas graphics.</span>
+            <span data-i18n-zh>在正在用的 shell 里直接养一只会互动的终端宠物——连打开 <code>Neovim</code> 也能<strong>零闪烁浮在最上层</strong>；还能在命令行里畅玩第一人称 3D 方块世界、旋转三维数学曲面，或打开带可拖拽浮窗的现代终端工作台。</span>
+            <span data-i18n-en>Float an interactive pet or clickable HUD <strong>directly over your live shell</strong> — even on top of <code>Neovim</code> with zero flicker. Explore a first-person 3D voxel world, spin 3D math surfaces, or run floating-window TUI workspaces right inside your terminal.</span>
           </p>
 
           <div class="hero-actions">
             <a class="btn btn-primary" href="#download">
-              <span data-i18n-zh>下载 Playground</span>
-              <span data-i18n-en>Download Playground</span>
+              <span data-i18n-zh>下载即玩</span>
+              <span data-i18n-en>Download &amp; Try</span>
               <span id="hero-os-label"></span>
               <span aria-hidden="true">↓</span>
             </a>
-            <a class="btn btn-secondary" href="#quickstart">
-              <span data-i18n-zh>Rust 快速上手</span>
-              <span data-i18n-en>Rust Quickstart</span>
+            <a class="btn btn-secondary" href="#overlay">
+              <span aria-hidden="true">▶</span>
+              <span data-i18n-zh>观看实机视频</span>
+              <span data-i18n-en>Watch Live Demo</span>
             </a>
           </div>
 
@@ -93,10 +94,16 @@
           <div class="hero-meta">
             <span>MIT License</span>
             <a href="/download"><span data-i18n-zh>独立下载页 →</span><span data-i18n-en>All downloads →</span></a>
+            <a href="#quickstart"><span data-i18n-zh>Rust 快速上手 →</span><span data-i18n-en>Rust Quickstart →</span></a>
             <a href="https://crates.io/crates/rsille" target="_blank" rel="noopener">crates.io ↗</a>
-            <a href="https://docs.rs/rsille" target="_blank" rel="noopener">docs.rs ↗</a>
-            <a href="https://github.com/nidhoggfgg/rsille/blob/main/examples/README.md" target="_blank" rel="noopener">
-              <span data-i18n-zh>示例目录 ↗</span><span data-i18n-en>Examples ↗</span>
+            <a
+              href="https://github.com/nidhoggfgg/rsille/blob/main/examples/README_cn.md"
+              data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/README_cn.md"
+              data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/README.md"
+              target="_blank"
+              rel="noopener"
+            >
+              <span data-i18n-zh>示例画廊 ↗</span><span data-i18n-en>Examples ↗</span>
             </a>
           </div>
         </div>
@@ -107,9 +114,9 @@
             <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
             <div class="term-tabs" role="tablist" aria-label="Terminal previews">
               <button type="button" class="term-tab is-active" role="tab" aria-selected="true" data-term-tab="pet">rsille pet</button>
+              <button type="button" class="term-tab" role="tab" aria-selected="false" data-term-tab="voxel">rsille voxel</button>
               <button type="button" class="term-tab" role="tab" aria-selected="false" data-term-tab="draw">rsille draw</button>
-              <button type="button" class="term-tab" role="tab" aria-selected="false" data-term-tab="jellyfish">jellyfish</button>
-              <button type="button" class="term-tab" role="tab" aria-selected="false" data-term-tab="lumen">lumen TUI</button>
+              <button type="button" class="term-tab" role="tab" aria-selected="false" data-term-tab="desk">rsille desk</button>
             </div>
           </div>
 
@@ -119,10 +126,10 @@
               <div class="shell-sim">
                 <div class="shell-lines">
                   <div class="shell-line"><span class="s-dir">~/rsille</span> <span class="s-git">main</span> $ rsille pet</div>
-                  <div class="shell-line"><span class="s-ok">●</span> <span class="s-dim">rsille-overlay attached · Kitty / Sixel · Ctrl+] to exit</span></div>
+                  <div class="shell-line"><span class="s-ok">●</span> <span class="s-dim">live shell overlay · Kitty / Sixel · Ctrl+] to exit</span></div>
                   <div id="shell-dynamic">
                     <div class="shell-line"><span class="s-dir">~/rsille</span> <span class="s-git">main</span> $ git status -s</div>
-                    <div class="shell-line"><span class="s-ok">M</span> <span class="s-dim">packages/rsille-overlay/src/session.rs</span></div>
+                    <div class="shell-line"><span class="s-ok">M</span> <span class="s-dim">README.md</span></div>
                   </div>
                   <div class="shell-line"><span class="s-dir">~/rsille</span> <span class="s-git">main</span> $<span class="cursor-blink" aria-hidden="true"></span></div>
                 </div>
@@ -141,16 +148,29 @@
                   <span class="sim-controls-label"><span data-i18n-zh>试试敲命令：</span><span data-i18n-en>Try command:</span></span>
                   <button type="button" class="sim-chip" data-sim-action="git">git push</button>
                   <button type="button" class="sim-chip" data-sim-action="cargo">cargo test</button>
-                  <button type="button" class="sim-chip" data-sim-action="vim">vim README.md</button>
+                  <button type="button" class="sim-chip" data-sim-action="nvim">nvim README.md</button>
                 </div>
               </div>
               <div class="term-caption">
-                <span class="tag">rsille-overlay</span>
-                <span><span data-i18n-zh>Unix PTY &amp; Windows ConPTY 实时透传</span><span data-i18n-en>Live Unix PTY &amp; Windows ConPTY passthrough</span></span>
+                <span class="tag">rsille pet</span>
+                <span><span data-i18n-zh>直接浮在真实 shell 上 · Neovim 里也能零闪烁互动</span><span data-i18n-en>Floats over your live shell · Zero-flicker over Neovim</span></span>
               </div>
             </div>
 
-            <!-- Tab 2: Function Plotter -->
+            <!-- Tab 2: First-person Voxel Sandbox -->
+            <div class="term-pane" data-term-pane="voxel" role="tabpanel">
+              <div class="term-media-pane">
+                <div class="term-media-wrap">
+                  <img data-src="/media/minecraft.png" alt="First-person 3D voxel world rendered inside a terminal">
+                </div>
+                <div class="term-caption">
+                  <span class="tag">rsille voxel</span>
+                  <span><span data-i18n-zh>第一人称 3D 方块沙盒 · 任意真彩色终端可玩</span><span data-i18n-en>First-person 3D voxel sandbox · Any True Color terminal</span></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- Tab 3: Function Plotter -->
             <div class="term-pane" data-term-pane="draw" role="tabpanel">
               <div class="term-media-pane">
                 <div class="term-media-wrap">
@@ -158,33 +178,20 @@
                 </div>
                 <div class="term-caption">
                   <span class="tag">rsille draw</span>
-                  <span><span data-i18n-zh>Kitty / Sixel · 2D/3D 函数绘图 REPL</span><span data-i18n-en>Kitty / Sixel · 2D/3D Math Plotter REPL</span></span>
+                  <span><span data-i18n-zh>Kitty / Sixel · 2D/3D 函数绘图与多图排版</span><span data-i18n-en>Kitty / Sixel · 2D/3D Math Plotter &amp; Multi-Panel Grid</span></span>
                 </div>
               </div>
             </div>
 
-            <!-- Tab 3: Jellyfish -->
-            <div class="term-pane" data-term-pane="jellyfish" role="tabpanel">
+            <!-- Tab 4: Floating-Window Desk -->
+            <div class="term-pane" data-term-pane="desk" role="tabpanel">
               <div class="term-media-pane">
                 <div class="term-media-wrap">
-                  <img data-src="/media/jellyfish.gif" alt="Luminous deep-sea jellyfish rendered with Unicode Half-Block cells">
+                  <img data-src="/media/lumen-desk.png" alt="rsille desk TUI workspace with 3D canvas and draggable floating windows">
                 </div>
                 <div class="term-caption">
-                  <span class="tag">rsille jellyfish</span>
-                  <span><span data-i18n-zh>Unicode 半块编码 · 任意真彩色终端可运行</span><span data-i18n-en>Unicode Half-Block · Any True Color terminal</span></span>
-                </div>
-              </div>
-            </div>
-
-            <!-- Tab 4: Lumen -->
-            <div class="term-pane" data-term-pane="lumen" role="tabpanel">
-              <div class="term-media-pane">
-                <div class="term-media-wrap">
-                  <img data-src="/media/lumen-desk.png" alt="Lumen TUI workspace with 3D Braille canvas and draggable floating windows">
-                </div>
-                <div class="term-caption">
-                  <span class="tag">examples/lumen</span>
-                  <span><span data-i18n-zh>可拖动浮窗 · Flex/Grid · 3D 盲文画布</span><span data-i18n-en>Floating windows · Flex/Grid · 3D Braille canvas</span></span>
+                  <span class="tag">rsille desk</span>
+                  <span><span data-i18n-zh>可拖拽缩放浮窗 · Dock · 实时三维画布与动效</span><span data-i18n-en>Draggable floating windows · Dock · Live 3D canvas &amp; FX</span></span>
                 </div>
               </div>
             </div>
@@ -204,11 +211,18 @@
               <span data-i18n-en>One terminal. Many possibilities.</span>
             </h2>
             <p class="section-desc">
-              <span data-i18n-zh>从像素级 Kitty / Sixel 曲线与公式，到带浮窗的桌面式 TUI 工作台，再到纯 Unicode 字符格驱动的连续动画与 3D 交互场景——全部基于同一套 Rust 运行时。</span>
-              <span data-i18n-en>From pixel-accurate Kitty &amp; Sixel curves and math formulas to desktop-style floating TUI workspaces and pure Unicode animated 3D scenes — all driven by one cohesive Rust runtime.</span>
+              <span data-i18n-zh>从像素级旋转曲面与数学公式，到带可拖拽浮窗的桌面式工作台，再到任意真彩色终端都能流畅运行的 3D 机械动画与对战场景——把原本只属于图形界面的体验带进命令行。</span>
+              <span data-i18n-en>From crisp rotating 3D plots and math formulas to floating-window desktop workspaces, kinetic 3D mechanical creatures, and interactive arenas — bringing rich visual experiences straight into the command line.</span>
             </p>
           </div>
-          <a class="btn btn-secondary" href="https://github.com/nidhoggfgg/rsille/blob/main/examples/README.md" target="_blank" rel="noopener">
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/examples/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/README.md"
+            target="_blank"
+            rel="noopener"
+          >
             <span data-i18n-zh>浏览全部示例 ↗</span>
             <span data-i18n-en>Full example gallery ↗</span>
           </a>
@@ -216,121 +230,177 @@
 
         <div class="showcase-grid">
           <article class="showcase-card">
-            <a class="showcase-media contain" href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/function-plotter/README_cn.md" target="_blank" rel="noopener">
+            <a
+              class="showcase-media contain"
+              href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/function-plotter/README_cn.md"
+              data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/function-plotter/README_cn.md"
+              data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/function-plotter/README.md"
+              target="_blank"
+              rel="noopener"
+            >
               <img src="/media/function-plotter.gif" loading="lazy" width="996" height="516" alt="Function Plotter: 3D surfaces, helix and trefoil knot">
             </a>
             <div class="showcase-body">
               <div class="showcase-meta">
                 <span>Kitty &amp; Sixel</span>
-                <span class="badge-violet">RasterCanvas</span>
+                <span class="badge-violet">Native Pixels</span>
               </div>
               <h3>
-                <span data-i18n-zh>像素级图形，不再受字符形状限制</span>
-                <span data-i18n-en>Pixel graphics beyond character shapes</span>
+                <span data-i18n-zh>像素级图形，打破字符格边界</span>
+                <span data-i18n-en>Crisp pixel graphics beyond character shapes</span>
               </h3>
               <p>
-                <span data-i18n-zh>RGB 像素画布通过 Kitty 或 Sixel 输出，支持布局、裁剪、滚动与不透明遮挡；将精细曲线、3D 绘图、图像与 Typst 数学公式自然嵌入界面。</span>
-                <span data-i18n-en>RGB pixel canvases output through Kitty or Sixel with layout, clipping, scrolling, and opaque coverage — embedding fine curves, 3D plots, images, and Typst math directly in your UI.</span>
+                <span data-i18n-zh>在终端里直接绘制丝滑的 2D 曲线、实时旋转的 3D 曲面、高清图像与数学公式，自然融入滚动与界面布局，不再受字符粗糙颗粒限制。</span>
+                <span data-i18n-en>Render razor-sharp 2D curves, rotating 3D surfaces, photos, and math formulas directly in the terminal — cleanly integrated with scrolling and UI layouts.</span>
               </p>
             </div>
           </article>
 
           <article class="showcase-card">
-            <a class="showcase-media" href="https://github.com/nidhoggfgg/rsille/blob/main/examples/lumen/README_cn.md" target="_blank" rel="noopener">
+            <a
+              class="showcase-media"
+              href="https://github.com/nidhoggfgg/rsille/blob/main/examples/lumen/README_cn.md"
+              data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/lumen/README_cn.md"
+              data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/lumen/README.md"
+              target="_blank"
+              rel="noopener"
+            >
               <img src="/media/lumen-desk.png" loading="lazy" width="1232" height="912" alt="Lumen workspace with 3D canvas, live signal curves, and draggable floating windows">
             </a>
             <div class="showcase-body">
               <div class="showcase-meta">
                 <span>Desktop-style TUI</span>
-                <span class="badge-violet">Flex / Grid</span>
+                <span class="badge-violet">Floating Windows</span>
               </div>
               <h3>
-                <span data-i18n-zh>桌面式布局，不必只有固定面板</span>
-                <span data-i18n-en>More than fixed terminal panels</span>
+                <span data-i18n-zh>像桌面软件一样自由的终端工作台</span>
+                <span data-i18n-en>Desktop-class floating workspaces in your terminal</span>
               </h3>
               <p>
-                <span data-i18n-zh>用 Flex / Grid 组合编辑器、表格、目录树与画布；支持可拖动、可缩放、可收起的浮窗，配合焦点管理与命令面板构建多区域工作台。</span>
-                <span data-i18n-en>Compose editors, tables, trees, and canvases with Flex/Grid layouts. Draggable, resizable, collapsible floating windows, focus management, and command palettes power multi-pane workspaces.</span>
+                <span data-i18n-zh>告别呆板的固定分栏：把可拖拽缩放的浮窗、Dock、实时 3D 画布、流光动效与命令面板装进终端，兼顾键鼠操作的顺滑手感。</span>
+                <span data-i18n-en>Go far beyond rigid split panes: drag and resize floating windows, dock panels, live 3D canvases, glowing animations, and command palettes with fluid mouse and keyboard control.</span>
               </p>
             </div>
           </article>
 
           <article class="showcase-card">
-            <a class="showcase-media contain" href="https://github.com/nidhoggfgg/rsille/blob/main/examples/clockwork/README_cn.md" target="_blank" rel="noopener">
+            <a
+              class="showcase-media contain"
+              href="https://github.com/nidhoggfgg/rsille/blob/main/examples/clockwork/README_cn.md"
+              data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/clockwork/README_cn.md"
+              data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/clockwork/README.md"
+              target="_blank"
+              rel="noopener"
+            >
               <img src="/media/clockwork.gif" loading="lazy" width="720" height="440" alt="Clockwork: 132 parts disassembling and assembling into mechanical creatures">
             </a>
             <div class="showcase-body">
               <div class="showcase-meta">
-                <span>Unicode Canvas</span>
-                <span class="badge-violet">Braille · HalfBlock · Quadrant</span>
+                <span>Unicode 3D Canvas</span>
+                <span class="badge-violet">Works Everywhere</span>
               </div>
               <h3>
-                <span data-i18n-zh>字符格也能承载流畅的动态场景</span>
-                <span data-i18n-en>Character cells carry continuous 3D motion</span>
+                <span data-i18n-zh>普通终端，也能流畅演活 3D 动画</span>
+                <span data-i18n-en>Fluid 3D animation in any True Color terminal</span>
               </h3>
               <p>
-                <span data-i18n-zh>盲文（2×4）、半块（1×2）与四分块（2×2）彩色采样编码，让任意真彩色终端都能流畅呈现程序化动画与三维投影场景。</span>
-                <span data-i18n-en>Braille (2×4), Half-Block (1×2), and Quadrant (2×2) color encodings bring procedural animation and projected 3D scenes to any True Color terminal.</span>
+                <span data-i18n-zh>无需特殊图形协议，仅凭彩色 Unicode 字符就能让 132 个黄铜与陶瓷机械零件在终端里丝滑拆解重组，随手拖拽旋转视角、发射磁力脉冲。</span>
+                <span data-i18n-en>No special image protocol needed: pure colored Unicode cells bring 132 kinetic brass and porcelain parts to life with smooth 3D assembly, magnetic scatter, and drag-to-orbit camera.</span>
               </p>
             </div>
           </article>
 
           <article class="showcase-card">
-            <a class="showcase-media" href="https://github.com/nidhoggfgg/rsille/blob/main/examples/pokemon-battle/README_cn.md" target="_blank" rel="noopener">
+            <a
+              class="showcase-media"
+              href="https://github.com/nidhoggfgg/rsille/blob/main/examples/pokemon-battle/README_cn.md"
+              data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/pokemon-battle/README_cn.md"
+              data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/pokemon-battle/README.md"
+              target="_blank"
+              rel="noopener"
+            >
               <img src="/media/pokemon-battle.png" loading="lazy" width="1440" height="900" alt="Pokémon Battle 3D arena with Pikachu, Blastoise, and native TUI move buttons">
             </a>
             <div class="showcase-body">
               <div class="showcase-meta">
-                <span>Unified Events</span>
+                <span>Canvas + Widgets</span>
                 <span class="badge-violet">Visual Effects</span>
               </div>
               <h3>
-                <span data-i18n-zh>图形与组件，共用同一套交互</span>
-                <span data-i18n-en>Canvas &amp; widgets share one event system</span>
+                <span data-i18n-zh>画面、特效与交互浑然一体</span>
+                <span data-i18n-en>Graphics, effects, and controls in one live scene</span>
               </h3>
               <p>
-                <span data-i18n-zh>画布不是界面里的孤岛：图形与按钮、状态条共用布局与指针坐标转换，还可直接叠加渐变、扫光、溶解、毛玻璃与过渡动画。</span>
-                <span data-i18n-en>A canvas is part of the interface: graphics, buttons, and status bars share layout and pointer transforms, plus gradients, light sweeps, dissolves, and frosted backdrops.</span>
+                <span data-i18n-zh>3D 舞台、招式按钮、渐变扫光、毛玻璃与状态栏无缝融合——既能做出精致的交互游戏，也能打造富有表现力的终端仪表盘。</span>
+                <span data-i18n-en>3D scenes, clickable buttons, light sweeps, frosted backdrops, and status HUDs blend seamlessly — powering interactive games and expressive terminal tools alike.</span>
               </p>
             </div>
           </article>
         </div>
 
         <p class="showcase-note">
-          <span data-i18n-zh>* Function Plotter 为离线 RGB 预览（不含 Sixel 量化与终端刷新行为）；其余预览由渲染后的终端字符格导出，Clockwork GIF 做了加速。</span>
-          <span data-i18n-en>* Function Plotter is an offline RGB preview (excluding Sixel quantization and terminal refresh); other previews are exported from rendered terminal cells; Clockwork is sped up.</span>
+          <span data-i18n-zh>* Function Plotter 为离线 RGB 预览；其余预览均直接导出自真实渲染画面（Clockwork GIF 做了加速）。</span>
+          <span data-i18n-en>* Function Plotter is an offline RGB preview; other previews are exported directly from rendered terminal frames (Clockwork GIF is sped up).</span>
         </p>
 
         <div class="mini-gallery">
-          <a class="mini-card" href="https://github.com/nidhoggfgg/rsille/blob/main/examples/minecraft/README.md" target="_blank" rel="noopener">
+          <a
+            class="mini-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/examples/minecraft/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/minecraft/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/minecraft/README.md"
+            target="_blank"
+            rel="noopener"
+          >
             <div class="mini-card-thumb"><img src="/media/minecraft.png" loading="lazy" width="1440" height="880" alt="First-person voxel sandbox"></div>
             <div class="mini-card-info">
-              <strong>Minecraft</strong>
-              <span data-i18n-zh>第一人称方块沙盒</span>
-              <span data-i18n-en>First-person voxel sandbox</span>
+              <strong>Voxel / Minecraft</strong>
+              <span data-i18n-zh>第一人称 3D 方块沙盒</span>
+              <span data-i18n-en>First-person 3D voxel sandbox</span>
             </div>
           </a>
-          <a class="mini-card" href="https://github.com/nidhoggfgg/rsille/blob/main/examples/orbit-files/README.md" target="_blank" rel="noopener">
+          <a
+            class="mini-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/examples/orbit-files/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/orbit-files/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/orbit-files/README.md"
+            target="_blank"
+            rel="noopener"
+          >
             <div class="mini-card-thumb"><img src="/media/orbit-files.png" loading="lazy" width="1232" height="872" alt="Orbit Files drag-and-drop file manager"></div>
             <div class="mini-card-info">
               <strong>Orbit Files</strong>
-              <span data-i18n-zh>支持拖放的文件管理器</span>
+              <span data-i18n-zh>支持鼠标拖放的文件管理器</span>
               <span data-i18n-en>Drag-and-drop file manager</span>
             </div>
           </a>
-          <a class="mini-card" href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/jellyfish/README.md" target="_blank" rel="noopener">
+          <a
+            class="mini-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/jellyfish/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/jellyfish/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-playground/jellyfish/README.md"
+            target="_blank"
+            rel="noopener"
+          >
             <div class="mini-card-thumb"><img src="/media/jellyfish.gif" loading="lazy" width="672" height="336" alt="Deep-sea jellyfish aquarium"></div>
             <div class="mini-card-info">
               <strong>Jellyfish</strong>
-              <span data-i18n-zh>半块字符深海发光水母</span>
-              <span data-i18n-en>Half-Block luminous aquarium</span>
+              <span data-i18n-zh>深海发光水母水族箱</span>
+              <span data-i18n-en>Luminous deep-sea aquarium</span>
             </div>
           </a>
-          <a class="mini-card" href="https://github.com/nidhoggfgg/rsille/blob/main/examples/tui-showcase/README.md" target="_blank" rel="noopener">
+          <a
+            class="mini-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/examples/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/examples/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/examples/README.md"
+            target="_blank"
+            rel="noopener"
+          >
             <div class="mini-card-thumb"><img src="/media/clockwork-poster.png" loading="lazy" width="1296" height="792" alt="More examples and seven-page widget showcase"></div>
             <div class="mini-card-info">
               <strong><span data-i18n-zh>更多示例 ↗</span><span data-i18n-en>More Examples ↗</span></strong>
-              <span data-i18n-zh>Folded Harbor · 七页组件展厅</span>
+              <span data-i18n-zh>视错觉解谜 · 七页组件展厅</span>
               <span data-i18n-en>Folded Harbor · 7-page showcase</span>
             </div>
           </a>
@@ -338,102 +408,113 @@
       </div>
     </section>
 
-    <!-- Live Shell Overlay -->
+    <!-- Live Shell Overlay: Real-Terminal Promo Video Showcase -->
     <section class="section" id="overlay">
-      <div class="container split-grid">
-        <div>
-          <div class="section-kicker">02 / rsille-overlay</div>
-          <h2>
-            <span data-i18n-zh>直接在你正在用的 shell 上作画</span>
-            <span data-i18n-en>Draw directly over your live shell</span>
-          </h2>
-          <p class="section-desc">
-            <span data-i18n-zh>大多数终端框架只能接管整个屏幕。<strong>rsille-overlay</strong> 在 Unix PTY 或原生 Windows ConPTY 中运行你原本的 shell，原样透传输出，把可交互组件或 Kitty / Sixel 图像直接浮在上方；移动或隐藏时，被遮挡的文字自动还原。</span>
-            <span data-i18n-en>Most terminal libraries take over the whole screen. <strong>rsille-overlay</strong> runs your real shell inside a Unix PTY or Windows ConPTY, passes output through untouched, and floats interactive widgets or Kitty/Sixel graphics right on top — cleanly restoring underlying text whenever an overlay moves or hides.</span>
-          </p>
-          <ul class="feature-list">
-            <li>
-              <div>
-                <strong><span data-i18n-zh>感知你的 shell 活动：</span><span data-i18n-en>Reacts to shell events:</span></strong>
-                <span data-i18n-zh> 为 <code>bash</code>、<code>fish</code>、<code>zsh</code> 提供会话级钩子，实时捕获 <code>Prompt</code> / <code>Edit</code> / <code>Exec</code> / <code>Done</code> / <code>Read</code>。</span>
-                <span data-i18n-en> Session hooks for <code>bash</code>, <code>fish</code>, and <code>zsh</code> emit <code>Prompt</code>, <code>Edit</code>, <code>Exec</code>, <code>Done</code>, and <code>Read</code>.</span>
-              </div>
-            </li>
-            <li>
-              <div>
-                <strong><span data-i18n-zh>可交互的浮动挂件：</span><span data-i18n-en>Interactive floating widgets:</span></strong>
-                <span data-i18n-zh> 复用全部 <code>rsille-tui</code> 组件，支持标题栏拖动、点击向 shell 发送命令（如浮动目录树一键 <code>cd</code>、待办清单、确认按钮）。</span>
-                <span data-i18n-en> Reuse regular <code>rsille-tui</code> widgets — drag panels, send commands back into the shell, auto-hide on fullscreen apps, or stay interactive over <code>vim</code> in Kitty.</span>
-              </div>
-            </li>
-            <li>
-              <div>
-                <strong><span data-i18n-zh>原生跨平台：</span><span data-i18n-en>Native Unix &amp; Windows:</span></strong>
-                <span data-i18n-zh> Linux / macOS / WSL 使用 PTY，Windows 10 (1809+) 使用原生 ConPTY。<code>rsille pet</code> 正是基于它构建。</span>
-                <span data-i18n-en> Unix PTYs on Linux/macOS/WSL and native ConPTY on Windows 10 (1809+). <code>rsille pet</code> itself is built on it.</span>
-              </div>
-            </li>
-          </ul>
-          <a class="btn btn-secondary" href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README_cn.md" target="_blank" rel="noopener">
-            <span data-i18n-zh>查看 rsille-overlay 文档 ↗</span>
-            <span data-i18n-en>Read rsille-overlay guide ↗</span>
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <div class="section-kicker">
+              <span data-i18n-zh>02 / Live Shell 叠加层 · 实机演示</span>
+              <span data-i18n-en>02 / Live Shell Overlay · Real Capture</span>
+            </div>
+            <h2>
+              <span data-i18n-zh>直接浮在你正在用的 shell 上，连 Neovim 也能零闪烁互动</span>
+              <span data-i18n-en>Float directly over your live shell — even inside Neovim</span>
+            </h2>
+            <p class="section-desc">
+              <span data-i18n-zh>不是系统桌宠悬浮窗，而是直接渲染在你真实终端里的互动层。一行 <code>rsille pet</code> 或 <code>rsille hud</code>，就能让像素小鲸鱼或实用工具栏浮在日常命令之上，游过的地方文字自动还原，完全不打断手头工作。</span>
+              <span data-i18n-en>Not a desktop overlay window — it renders right inside your real terminal. One command floats an animated whale pet or clickable HUD directly on top of your active shell, restoring covered text seamlessly so your workflow never skips a beat.</span>
+            </p>
+          </div>
+          <a
+            class="btn btn-secondary"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README.md"
+            target="_blank"
+            rel="noopener"
+          >
+            <span data-i18n-zh>了解 rsille-overlay ↗</span>
+            <span data-i18n-en>Explore rsille-overlay ↗</span>
           </a>
         </div>
 
-        <div class="code-box">
-          <div class="code-head">
-            <span>overlay_widget.rs · features = ["overlay"]</span>
-            <button type="button" class="copy-btn" data-copy="use rsille::overlay::{Anchor, Session, ShellEvent, WidgetOverlay};
-use rsille::tui::prelude::*;
+        <!-- Cinema-Grade Bilingual Video Player -->
+        <div class="video-stage">
+          <div class="video-bar">
+            <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <div class="video-bar-title">
+              <span class="rec-dot" aria-hidden="true"></span>
+              <span data-i18n-zh>实机演示 · 72s 完整介绍（$ rsille pet &amp; 全家桶）</span>
+              <span data-i18n-en>Real Terminal Capture · 72s Full Demo ($ rsille pet &amp; Playground)</span>
+            </div>
+            <span class="video-bar-pill">
+              <span data-i18n-zh>720p · 中文版</span>
+              <span data-i18n-en>720p · English</span>
+            </span>
+          </div>
 
-fn main() -> std::io::Result<()> {
-    let app = App::new(String::new())
-        .update(|last: &mut String, msg: Option<String>, _ctx| *last = msg.unwrap_or_default())
-        .view(|last: &String| {
-            row::<Option<String>>()
-                .child(label(last.clone()).width(20))
-                .child(button(&quot;×&quot;).on_click(|| None))
-        })
-        .build();
-
-    let overlay = WidgetOverlay::new(app, (24, 1))
-        .anchor(Anchor::TopRight)
-        .on_shell(|event| match event {
-            ShellEvent::Exec(line) => Some(Some(line.to_owned())),
-            _ => None,
-        });
-
-    Session::new().mouse(true).run(overlay)?;
-    Ok(())
-}">
-              <span data-i18n-zh>复制</span><span data-i18n-en>Copy</span>
+          <div class="video-viewport" id="promo-viewport">
+            <video
+              id="promo-video"
+              class="promo-video"
+              controls
+              playsinline
+              preload="metadata"
+              poster="/media/promo-cover-zh.jpg"
+              data-src-zh="/media/promo-zh.mp4"
+              data-src-en="/media/promo-en.mp4"
+              data-poster-zh="/media/promo-cover-zh.jpg"
+              data-poster-en="/media/promo-cover-en.jpg"
+            >
+              <source src="/media/promo-zh.mp4" type="video/mp4">
+            </video>
+            <button type="button" class="video-play-btn" id="promo-play-btn" aria-label="Play promo video">
+              <span class="video-play-circle" aria-hidden="true">▶</span>
+              <span class="video-play-label">
+                <span data-i18n-zh>播放 72 秒实机演示</span>
+                <span data-i18n-en>Play 72s Real-Terminal Demo</span>
+              </span>
             </button>
           </div>
-          <pre><code><span class="tok-kw">use</span> rsille::overlay::{<span class="tok-ty">Anchor</span>, <span class="tok-ty">Session</span>, <span class="tok-ty">ShellEvent</span>, <span class="tok-ty">WidgetOverlay</span>};
-<span class="tok-kw">use</span> rsille::tui::prelude::*;
+        </div>
 
-<span class="tok-kw">fn</span> <span class="tok-fn">main</span>() -> std::io::<span class="tok-ty">Result</span>&lt;()&gt; {
-    <span class="tok-kw">let</span> app = <span class="tok-ty">App</span>::<span class="tok-fn">new</span>(<span class="tok-ty">String</span>::<span class="tok-fn">new</span>())
-        .<span class="tok-fn">update</span>(|last: &amp;<span class="tok-kw">mut</span> <span class="tok-ty">String</span>, msg: <span class="tok-ty">Option</span>&lt;<span class="tok-ty">String</span>&gt;, _| {
-            *last = msg.<span class="tok-fn">unwrap_or_default</span>();
-        })
-        .<span class="tok-fn">view</span>(|last: &amp;<span class="tok-ty">String</span>| {
-            <span class="tok-fn">row</span>::&lt;<span class="tok-ty">Option</span>&lt;<span class="tok-ty">String</span>&gt;&gt;()
-                .<span class="tok-fn">child</span>(<span class="tok-fn">label</span>(last.<span class="tok-fn">clone</span>()).<span class="tok-fn">width</span>(<span class="tok-num">20</span>))
-                .<span class="tok-fn">child</span>(<span class="tok-fn">button</span>(<span class="tok-str">"×"</span>).<span class="tok-fn">on_click</span>(|| <span class="tok-ty">None</span>))
-        })
-        .<span class="tok-fn">build</span>();
+        <div class="overlay-pillars">
+          <div class="pillar-card">
+            <div class="pillar-tag">01 · Command Aware</div>
+            <h3>
+              <span data-i18n-zh>看懂你敲的命令，还会啃屏幕字符</span>
+              <span data-i18n-en>Reacts to your commands &amp; nibbles text</span>
+            </h3>
+            <p>
+              <span data-i18n-zh>输入 <code>git</code>、<code>cargo</code>、<code>npm</code> 时即时搭话互动，命令通过欢呼、报错受惊；肚子饿了还会游过去把新输出的字符一口吃掉，游开后原字无损复原。</span>
+              <span data-i18n-en>Chimes in as you type <code>git</code>, <code>cargo</code>, or <code>npm</code>, cheers on green tests, chases your cursor and treats, and even nibbles printed text — restoring every character as it swims away.</span>
+            </p>
+          </div>
 
-    <span class="tok-kw">let</span> overlay = <span class="tok-ty">WidgetOverlay</span>::<span class="tok-fn">new</span>(app, (<span class="tok-num">24</span>, <span class="tok-num">1</span>))
-        .<span class="tok-fn">anchor</span>(<span class="tok-ty">Anchor</span>::TopRight)
-        .<span class="tok-fn">on_shell</span>(|event| <span class="tok-kw">match</span> event {
-            <span class="tok-ty">ShellEvent</span>::Exec(line) => <span class="tok-ty">Some</span>(<span class="tok-ty">Some</span>(line.<span class="tok-fn">to_owned</span>())),
-            _ => <span class="tok-ty">None</span>,
-        });
+          <div class="pillar-card">
+            <div class="pillar-tag">02 · Zero Flicker</div>
+            <h3>
+              <span data-i18n-zh>打开 Neovim 写代码，照样丝滑悬浮</span>
+              <span data-i18n-en>Stays smooth right on top of Neovim</span>
+            </h3>
+            <p>
+              <span data-i18n-zh>哪怕切进 <code>vim</code> / <code>nvim</code> 这样高频刷新的全屏编辑器，小鲸鱼也能零闪烁浮在最上层继续游动、吹泡泡、互动，鼠标点正文仍直接操作编辑器。</span>
+              <span data-i18n-en>Even over fast-refreshing fullscreen apps like <code>vim</code> and <code>nvim</code>, the pet stays floating smoothly on top with zero flicker while clicks outside pass straight through to your editor.</span>
+            </p>
+          </div>
 
-    <span class="tok-ty">Session</span>::<span class="tok-fn">new</span>().<span class="tok-fn">mouse</span>(<span class="tok-kw">true</span>).<span class="tok-fn">run</span>(overlay)?;
-    <span class="tok-ty">Ok</span>(())
-}</code></pre>
+          <div class="pillar-card">
+            <div class="pillar-tag">03 · Practical HUD</div>
+            <h3>
+              <span data-i18n-zh>不止萌宠，还有实用终端挂件</span>
+              <span data-i18n-en>Not just a pet — practical shell HUDs too</span>
+            </h3>
+            <p>
+              <span data-i18n-zh>运行 <code>rsille hud</code> 即可在任意终端角落浮出一个可拖拽工具栏：目录树一键 <code>cd here</code>、实时命令耗时与退出状态、待办清单与快捷宏，随时 <code>Ctrl+]</code> 无痕退出。</span>
+              <span data-i18n-en>Run <code>rsille hud</code> in any terminal to float a draggable workspace bar: expandable folder tree with one-click <code>cd here</code>, live command timer, tasks, and quick macros. Press <code>Ctrl+]</code> anytime to exit.</span>
+            </p>
+          </div>
         </div>
       </div>
     </section>
@@ -445,12 +526,12 @@ fn main() -> std::io::Result<()> {
           <div>
             <div class="section-kicker">03 / Try in 10 seconds · Direct Download</div>
             <h2>
-              <span data-i18n-zh>下载 rsille Playground，无需安装 Rust</span>
-              <span data-i18n-en>Download rsille Playground — no Rust required</span>
+              <span data-i18n-zh>下载 rsille，一行解锁 8 种终端体验</span>
+              <span data-i18n-en>Download rsille — 8 terminal experiences in one binary</span>
             </h2>
             <p class="section-desc">
-              <span data-i18n-zh>单个可执行文件内置八种终端互动体验，直接运行 <code>rsille</code> 即可进入 30 FPS 内联展台。二进制由 GitHub Release 经 SHA-256 校验镜像至此站，下载后直接运行。</span>
-              <span data-i18n-en>One standalone executable bundles eight interactive terminal experiences with an interactive 30 FPS launcher. Binaries are SHA-256 verified from GitHub Releases and mirrored directly on Vercel CDN.</span>
+              <span data-i18n-zh>无需安装 Rust。下载单个可执行文件后直接运行 <code>rsille</code>，即可进入 30 FPS 内联互动展台，一键切换全部八种终端玩法。</span>
+              <span data-i18n-en>No Rust required. Download one standalone executable and run <code>rsille</code> to open the live 30 FPS showcase launcher and jump into all eight experiences with one key.</span>
             </p>
           </div>
           <a class="btn btn-secondary" href="/download">
@@ -461,68 +542,68 @@ fn main() -> std::io::Result<()> {
 
         <div class="play-grid">
           <div class="play-card">
-            <span class="play-cmd">rsille voxel</span>
+            <span class="play-cmd">rsille pet</span>
             <p>
-              <span data-i18n-zh>第一人称 3D 终端方块沙盒：探索草地、湖泊与木屋，挖掘搭建、飞行与昼夜切换。</span>
-              <span data-i18n-en>First-person 3D voxel sandbox in terminal cells: explore, mine, build, fly, and toggle day/night.</span>
+              <span data-i18n-zh>在你的 shell 或 <code>nvim</code> 上方养一只会游动、接话、追鼠标、吹泡泡、吃小鱼干的像素小鲸鱼。</span>
+              <span data-i18n-en>Float an interactive whale pet over your shell or <code>nvim</code> — reacts to commands, chases treats &amp; blows bubbles.</span>
             </p>
-            <div class="play-proto">Any True Color terminal</div>
+            <div class="play-proto">Kitty / Sixel · Ctrl+] exit</div>
           </div>
           <div class="play-card">
-            <span class="play-cmd">rsille clockwork</span>
+            <span class="play-cmd">rsille voxel</span>
             <p>
-              <span data-i18n-zh>132 个机械零件自动拆解重组为步行机、扑翼机与机械花，支持磁力脉冲震散与爆炸视图。</span>
-              <span data-i18n-en>132 mechanical parts assembling into a walker, ornithopter, and flower with magnetic pulses &amp; orbit camera.</span>
+              <span data-i18n-zh>第一人称 3D 终端方块沙盒：漫步草地、湖泊与木屋，挖掘搭建、自由飞行与切换昼夜。</span>
+              <span data-i18n-en>First-person 3D voxel sandbox in terminal cells: explore, mine, build, fly, and toggle day/night.</span>
             </p>
             <div class="play-proto">Any True Color terminal</div>
           </div>
           <div class="play-card">
             <span class="play-cmd">rsille desk</span>
             <p>
-              <span data-i18n-zh>桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、动态曲线、视觉扫光特效与命令面板。</span>
-              <span data-i18n-en>Desktop-style TUI workspace with draggable floating windows, Dock, live curves, visual FX, and themes.</span>
+              <span data-i18n-zh>桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、动态三维画布、流光特效、命令面板与多主题。</span>
+              <span data-i18n-en>Desktop-style TUI workspace with draggable floating windows, Dock, live 3D canvas, visual FX &amp; themes.</span>
+            </p>
+            <div class="play-proto">Any True Color terminal</div>
+          </div>
+          <div class="play-card">
+            <span class="play-cmd">rsille clockwork</span>
+            <p>
+              <span data-i18n-zh>132 个机械零件实时拆解重组为步行机、扑翼机与机械花，支持磁力脉冲震散与拖拽旋转视角。</span>
+              <span data-i18n-en>132 kinetic parts assembling into a walker, ornithopter, and flower with magnetic scatter &amp; orbit camera.</span>
             </p>
             <div class="play-proto">Any True Color terminal</div>
           </div>
           <div class="play-card">
             <span class="play-cmd">rsille hud</span>
             <p>
-              <span data-i18n-zh>浮在真实 shell 上方的实用工具栏：目录树一键 <code>cd here</code>、命令耗时状态、待办与快捷宏。</span>
+              <span data-i18n-zh>浮在真实 shell 角落的实用工具栏：目录树一键 <code>cd here</code>、命令耗时徽章、待办与快捷宏。</span>
               <span data-i18n-en>Draggable HUD over your live shell: folder tree with <code>cd here</code>, live command timer, tasks &amp; macros.</span>
             </p>
             <div class="play-proto">Any terminal · Ctrl+] exit</div>
           </div>
           <div class="play-card">
-            <span class="play-cmd">rsille pet</span>
-            <p>
-              <span data-i18n-zh>在你日常的 shell（或 <code>vim</code> 等任意程序）上方养一只会游动的小鲸鱼，响应命令输入、追鼠标、吹泡泡。</span>
-              <span data-i18n-en>Float a swimming whale pet over your live shell (or wrap <code>vim</code>). Reacts to commands, chases cursor, blows bubbles.</span>
-            </p>
-            <div class="play-proto">Kitty / Sixel · Ctrl+] exit</div>
-          </div>
-          <div class="play-card">
             <span class="play-cmd">rsille draw</span>
             <p>
-              <span data-i18n-zh>内联数学函数绘图 REPL：支持 2D 笛卡尔、极坐标、参数曲线、实时旋转的 3D 曲面与 <code>:grid</code> 多图排版。</span>
-              <span data-i18n-en>Inline math plotter REPL for 2D Cartesian, polar, parametric curves, rotating 3D surfaces, and <code>:grid</code> multi-panel layouts.</span>
+              <span data-i18n-zh>内联数学绘图 REPL：绘制 2D 曲线、极坐标、参数方程、实时旋转的 3D 曲面与 <code>:grid</code> 多图排版。</span>
+              <span data-i18n-en>Inline math plotter REPL for 2D curves, polar/parametric plots, rotating 3D surfaces &amp; <code>:grid</code> layouts.</span>
             </p>
             <div class="play-proto">Kitty / Sixel</div>
           </div>
           <div class="play-card">
             <span class="play-cmd">rsille jellyfish</span>
             <p>
-              <span data-i18n-zh>用 Unicode 半块字符渲染的深海发光水母水族箱，直接在任意真彩色终端流畅播放。</span>
-              <span data-i18n-en>A luminous deep-sea aquarium rendered smoothly inline with Unicode Half-Block cells in any True Color terminal.</span>
+              <span data-i18n-zh>深海发光水母水族箱，直接在任意真彩色终端里流畅漂浮，随时放空片刻。</span>
+              <span data-i18n-en>A luminous deep-sea jellyfish aquarium drifting smoothly inside any True Color terminal.</span>
             </p>
             <div class="play-proto">Any True Color terminal</div>
           </div>
           <div class="play-card">
             <span class="play-cmd">rsille doctor</span>
             <p>
-              <span data-i18n-zh>探测终端 Kitty / Sixel / 单元格像素能力，同屏四路对比 Braille、HalfBlock、Quadrant 与原生像素渲染。</span>
-              <span data-i18n-en>Probe Kitty, Sixel &amp; cell pixel metrics, then compare Braille, Half-Block, Quadrant, and native raster side-by-side.</span>
+              <span data-i18n-zh>一键体验并同屏对比 Braille、半块、四分块与原生像素渲染，快速查看当前终端的图形支持情况。</span>
+              <span data-i18n-en>Inspect your terminal's graphics support and compare all four rendering pipelines live side-by-side.</span>
             </p>
-            <div class="play-proto">Any terminal · --plain</div>
+            <div class="play-proto">Any terminal</div>
           </div>
         </div>
 
@@ -535,14 +616,14 @@ fn main() -> std::io::Result<()> {
       <div class="container">
         <div class="section-head">
           <div>
-            <div class="section-kicker">04 / Built for Rust Developers</div>
+            <div class="section-kicker">04 / Build With rsille</div>
             <h2>
-              <span data-i18n-zh>声明界面，不手写事件循环</span>
-              <span data-i18n-en>Describe the UI, not the event loop</span>
+              <span data-i18n-zh>想自己做一个？几行 Rust 就能开始</span>
+              <span data-i18n-en>Want to build your own? Start in 20 lines of Rust</span>
             </h2>
             <p class="section-desc">
-              <span data-i18n-zh><code>view</code> 描述组件，<code>update</code> 处理状态与消息；全屏、<code>Mode::Inline</code> 内联和 live shell 叠加层共用一套 API，并支持无 TTY 内存自动化测试。</span>
-              <span data-i18n-en><code>view</code> describes widgets, <code>update</code> handles state and messages. Fullscreen, <code>Mode::Inline</code>, and live shell overlays share one API — plus deterministic headless testing without a TTY.</span>
+              <span data-i18n-zh>同一套简洁的声明式 API，即可打造全屏工作台、内联动画小工具，或浮在真实 shell 上方的交互挂件。</span>
+              <span data-i18n-en>One expressive Rust API powers fullscreen workspaces, inline animated CLI tools, and interactive live-shell overlays.</span>
             </p>
           </div>
         </div>
@@ -551,11 +632,14 @@ fn main() -> std::io::Result<()> {
           <button type="button" class="qs-tab is-active" role="tab" aria-selected="true" data-qs-tab="inline">
             <span data-i18n-zh>带动画的内联应用</span><span data-i18n-en>Animated inline app</span>
           </button>
+          <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="overlay">
+            <span data-i18n-zh>Shell 悬浮挂件</span><span data-i18n-en>Live shell widget</span>
+          </button>
           <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="cargo">
             <span>Cargo.toml</span>
           </button>
           <button type="button" class="qs-tab" role="tab" aria-selected="false" data-qs-tab="skill">
-            <span data-i18n-zh>AI 编程助手 Skill</span><span data-i18n-en>AI Coding Agent Skill</span>
+            <span data-i18n-zh>AI 编程助手 Skill</span><span data-i18n-en>AI Agent Skill</span>
           </button>
         </div>
 
@@ -618,12 +702,12 @@ fn main() -> WidgetResult<()> {
           </div>
           <div class="qs-side-card">
             <h4>
-              <span data-i18n-zh>组合特效，不重写组件</span>
-              <span data-i18n-en>Compose effects without rewriting widgets</span>
+              <span data-i18n-zh>组合特效，随手做出高质感界面</span>
+              <span data-i18n-en>Layer effects onto any widget effortlessly</span>
             </h4>
             <p>
-              <span data-i18n-zh><code>visual(...)</code> 直接给任意字符组件叠加渐变、扫光、溶解与波浪动画，同时保留完整的焦点与键鼠交互。</span>
-              <span data-i18n-en><code>visual(...)</code> layers gradients, light sweeps, dissolves, and waves onto character widgets while preserving focus and pointer interaction.</span>
+              <span data-i18n-zh><code>visual(...)</code> 直接给任意按钮、面板叠加渐变、扫光、溶解与波浪动效，同时完整保留点击与键盘交互。</span>
+              <span data-i18n-en><code>visual(...)</code> layers gradients, light sweeps, dissolves, and waves onto any widget while keeping full keyboard and mouse interaction.</span>
             </p>
             <div class="counter-preview">
               <img data-i18n-zh src="/media/counter-cn.gif" loading="lazy" width="848" height="224" alt="渐变计数按钮的循环扫光预览">
@@ -632,7 +716,87 @@ fn main() -> WidgetResult<()> {
           </div>
         </div>
 
-        <!-- Panel 2: Cargo.toml -->
+        <!-- Panel 2: Live Shell Overlay Widget -->
+        <div class="qs-panel" data-qs-panel="overlay" role="tabpanel">
+          <div class="code-box">
+            <div class="code-head">
+              <span>overlay_widget.rs · features = ["overlay"]</span>
+              <button type="button" class="copy-btn" data-copy="use rsille::overlay::{Anchor, Session, ShellEvent, WidgetOverlay};
+use rsille::tui::prelude::*;
+
+fn main() -> std::io::Result<()> {
+    let app = App::new(String::new())
+        .update(|last: &mut String, msg: Option<String>, _ctx| *last = msg.unwrap_or_default())
+        .view(|last: &String| {
+            row::<Option<String>>()
+                .child(label(last.clone()).width(20))
+                .child(button(&quot;×&quot;).on_click(|| None))
+        })
+        .build();
+
+    let overlay = WidgetOverlay::new(app, (24, 1))
+        .anchor(Anchor::TopRight)
+        .on_shell(|event| match event {
+            ShellEvent::Exec(line) => Some(Some(line.to_owned())),
+            _ => None,
+        });
+
+    Session::new().mouse(true).run(overlay)?;
+    Ok(())
+}">
+                <span data-i18n-zh>复制</span><span data-i18n-en>Copy</span>
+              </button>
+            </div>
+            <pre><code><span class="tok-kw">use</span> rsille::overlay::{<span class="tok-ty">Anchor</span>, <span class="tok-ty">Session</span>, <span class="tok-ty">ShellEvent</span>, <span class="tok-ty">WidgetOverlay</span>};
+<span class="tok-kw">use</span> rsille::tui::prelude::*;
+
+<span class="tok-kw">fn</span> <span class="tok-fn">main</span>() -> std::io::<span class="tok-ty">Result</span>&lt;()&gt; {
+    <span class="tok-kw">let</span> app = <span class="tok-ty">App</span>::<span class="tok-fn">new</span>(<span class="tok-ty">String</span>::<span class="tok-fn">new</span>())
+        .<span class="tok-fn">update</span>(|last: &amp;<span class="tok-kw">mut</span> <span class="tok-ty">String</span>, msg: <span class="tok-ty">Option</span>&lt;<span class="tok-ty">String</span>&gt;, _| {
+            *last = msg.<span class="tok-fn">unwrap_or_default</span>();
+        })
+        .<span class="tok-fn">view</span>(|last: &amp;<span class="tok-ty">String</span>| {
+            <span class="tok-fn">row</span>::&lt;<span class="tok-ty">Option</span>&lt;<span class="tok-ty">String</span>&gt;&gt;()
+                .<span class="tok-fn">child</span>(<span class="tok-fn">label</span>(last.<span class="tok-fn">clone</span>()).<span class="tok-fn">width</span>(<span class="tok-num">20</span>))
+                .<span class="tok-fn">child</span>(<span class="tok-fn">button</span>(<span class="tok-str">"×"</span>).<span class="tok-fn">on_click</span>(|| <span class="tok-ty">None</span>))
+        })
+        .<span class="tok-fn">build</span>();
+
+    <span class="tok-kw">let</span> overlay = <span class="tok-ty">WidgetOverlay</span>::<span class="tok-fn">new</span>(app, (<span class="tok-num">24</span>, <span class="tok-num">1</span>))
+        .<span class="tok-fn">anchor</span>(<span class="tok-ty">Anchor</span>::TopRight)
+        .<span class="tok-fn">on_shell</span>(|event| <span class="tok-kw">match</span> event {
+            <span class="tok-ty">ShellEvent</span>::Exec(line) => <span class="tok-ty">Some</span>(<span class="tok-ty">Some</span>(line.<span class="tok-fn">to_owned</span>())),
+            _ => <span class="tok-ty">None</span>,
+        });
+
+    <span class="tok-ty">Session</span>::<span class="tok-fn">new</span>().<span class="tok-fn">mouse</span>(<span class="tok-kw">true</span>).<span class="tok-fn">run</span>(overlay)?;
+    <span class="tok-ty">Ok</span>(())
+}</code></pre>
+          </div>
+          <div class="qs-side-card">
+            <h4>
+              <span data-i18n-zh>把任意组件浮到 shell 角落</span>
+              <span data-i18n-en>Float any widget in the corner of your shell</span>
+            </h4>
+            <p>
+              <span data-i18n-zh>复用你熟悉的按钮、目录树、清单和画布，实时响应当前 shell 里执行的命令，随时按 <code>Ctrl+]</code> 干净退出。</span>
+              <span data-i18n-en>Reuse familiar buttons, trees, checklists, and canvases right over your live shell — reacting to commands in real time.</span>
+            </p>
+            <a
+              class="btn btn-secondary"
+              href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README_cn.md"
+              data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README_cn.md"
+              data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README.md"
+              target="_blank"
+              rel="noopener"
+            >
+              <span data-i18n-zh>查看 overlay 示例 ↗</span>
+              <span data-i18n-en>View overlay examples ↗</span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Panel 3: Cargo.toml -->
         <div class="qs-panel" data-qs-panel="cargo" role="tabpanel">
           <div class="code-box">
             <div class="code-head">
@@ -641,7 +805,7 @@ fn main() -> WidgetResult<()> {
 rsille = &quot;{{coreVersion}}&quot;
 # Optional: float widgets or graphics over a live shell
 # rsille = { version = &quot;{{coreVersion}}&quot;, features = [&quot;overlay&quot;] }
-# Text + Unicode Canvas only (no raster/Kitty/Sixel)
+# Text + Unicode Canvas only (no Kitty/Sixel pixel graphics)
 # rsille = { version = &quot;{{coreVersion}}&quot;, default-features = false }">
                 <span data-i18n-zh>复制</span><span data-i18n-en>Copy</span>
               </button>
@@ -649,26 +813,26 @@ rsille = &quot;{{coreVersion}}&quot;
             <pre><code>[dependencies]
 rsille = <span class="tok-str">"{{coreVersion}}"</span>
 
-<span class="tok-com"># Optional: live shell overlays (re-exports rsille-overlay)</span>
+<span class="tok-com"># Optional: float widgets &amp; graphics over a live shell</span>
 <span class="tok-com"># rsille = { version = "{{coreVersion}}", features = ["overlay"] }</span>
 
-<span class="tok-com"># Text + Unicode Canvas only (without Kitty/Sixel raster)</span>
+<span class="tok-com"># Lightweight build: TUI + Unicode Canvas only</span>
 <span class="tok-com"># rsille = { version = "{{coreVersion}}", default-features = false }</span></code></pre>
           </div>
           <div class="qs-side-card">
             <h4>
-              <span data-i18n-zh>按需开启能力</span>
-              <span data-i18n-en>Feature-gated &amp; modular</span>
+              <span data-i18n-zh>一套依赖，按需组合</span>
+              <span data-i18n-en>One crate, modular by design</span>
             </h4>
             <p>
-              <span data-i18n-zh>默认包含 TUI、Unicode Canvas 与 Kitty/Sixel 栅格输出；需要实时 shell 悬浮层开启 <code>overlay</code>，只需纯字符画布可关闭默认 features。</span>
-              <span data-i18n-en>Default features bundle TUI, Unicode Canvas, and Kitty/Sixel raster output. Enable <code>overlay</code> for live shell widgets, or disable defaults for a minimal text/Unicode build.</span>
+              <span data-i18n-zh>默认包含 TUI 组件、Unicode 画布与 Kitty/Sixel 像素图形；需要实时 shell 悬浮层只需开启 <code>overlay</code>。</span>
+              <span data-i18n-en>Includes TUI widgets, Unicode Canvas, and Kitty/Sixel pixel graphics out of the box. Enable <code>overlay</code> to float UI over a live shell.</span>
             </p>
             <a class="btn btn-secondary" href="https://docs.rs/rsille" target="_blank" rel="noopener">docs.rs/rsille ↗</a>
           </div>
         </div>
 
-        <!-- Panel 3: AI Skill -->
+        <!-- Panel 4: AI Skill -->
         <div class="qs-panel" data-qs-panel="skill" role="tabpanel">
           <div class="code-box">
             <div class="code-head">
@@ -681,12 +845,12 @@ rsille = <span class="tok-str">"{{coreVersion}}"</span>
           </div>
           <div class="qs-side-card">
             <h4>
-              <span data-i18n-zh>让 AI 编程助手直接掌握 v3 API</span>
-              <span data-i18n-en>Teach your coding agent the v3 API</span>
+              <span data-i18n-zh>让 AI 编程助手直接帮你写 rsille 应用</span>
+              <span data-i18n-en>Let your AI coding agent build with rsille</span>
             </h4>
             <p>
-              <span data-i18n-zh>涵盖组件与布局、后台任务、Canvas 图形、动画特效与无终端测试，附带完整组件索引与独立应用模板。</span>
-              <span data-i18n-en>Covers widgets, layouts, async tasks, Canvas graphics, animations, and headless tests — complete with a component catalog and starter template.</span>
+              <span data-i18n-zh>安装官方 skill，让 AI 直接掌握组件、布局、图形与动画写法，开箱附带组件目录与应用模板。</span>
+              <span data-i18n-en>Install the official skill so your agent knows rsille's widgets, layouts, canvas graphics, and animations — complete with a component catalog and starter template.</span>
             </p>
             <a class="btn btn-secondary" href="https://github.com/nidhoggfgg/rsille.skills/blob/main/rsille/SKILL.md" target="_blank" rel="noopener">SKILL.md ↗</a>
           </div>
@@ -696,35 +860,70 @@ rsille = <span class="tok-str">"{{coreVersion}}"</span>
         <div class="crate-grid">
           <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/blob/main/src/lib.rs" target="_blank" rel="noopener">
             <div class="crate-name">rsille <span>v{{coreVersion}}</span></div>
-            <p><span data-i18n-zh>聚合入口：统一重新导出 tui、render、canvas、raster 与可选 overlay。</span><span data-i18n-en>Umbrella crate re-exporting tui, render, canvas, raster, and optional overlay.</span></p>
+            <p><span data-i18n-zh>完整框架入口：集成 TUI 组件、Unicode 画布、像素图形与可选悬浮层。</span><span data-i18n-en>All-in-one framework combining TUI widgets, Unicode Canvas, pixel graphics, and overlays.</span></p>
           </a>
-          <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/tree/main/packages/rsille-tui" target="_blank" rel="noopener">
-            <div class="crate-name">rsille-tui <span>widget</span></div>
-            <p><span data-i18n-zh>状态化应用、Flex/Grid 布局、焦点、手势、特效与无终端测试运行时。</span><span data-i18n-en>Stateful apps, Flex/Grid layouts, focus, gestures, effects &amp; headless runtime.</span></p>
+          <a
+            class="crate-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-tui/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-tui/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-tui/README.md"
+            target="_blank"
+            rel="noopener"
+          >
+            <div class="crate-name">rsille-tui <span>widgets</span></div>
+            <p><span data-i18n-zh>桌面式浮窗、Flex/Grid 布局、键鼠交互与丰富视觉动效。</span><span data-i18n-en>Floating windows, Flex/Grid layouts, rich widgets, pointer gestures, and visual effects.</span></p>
           </a>
-          <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/tree/main/packages/rsille-render" target="_blank" rel="noopener">
-            <div class="crate-name">rsille-render <span>raster</span></div>
-            <p><span data-i18n-zh>终端 Buffer、带样式 Unicode 文本、Kitty/Sixel 栅格输出与事件循环。</span><span data-i18n-en>Terminal buffers, styled Unicode text, Kitty &amp; Sixel raster output, event loops.</span></p>
-          </a>
-          <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/tree/main/packages/rsille-canvas" target="_blank" rel="noopener">
+          <a
+            class="crate-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-canvas/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-canvas/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-canvas/README.md"
+            target="_blank"
+            rel="noopener"
+          >
             <div class="crate-name">rsille-canvas <span>2D/3D</span></div>
-            <p><span data-i18n-zh>盲文、半块与四分块彩色采样画布，适配任意真彩色终端。</span><span data-i18n-en>Braille, Half-Block, and Quadrant sampled color graphics for any True Color TTY.</span></p>
+            <p><span data-i18n-zh>盲文、半块与四分块彩色画布，让任意终端呈现 2D/3D 画面。</span><span data-i18n-en>Braille, Half-Block, and Quadrant color canvases for rich 2D/3D graphics in any terminal.</span></p>
           </a>
-          <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/tree/main/packages/rsille-overlay" target="_blank" rel="noopener">
-            <div class="crate-name">rsille-overlay <span>PTY</span></div>
-            <p><span data-i18n-zh>在 Unix PTY 与 Windows ConPTY 实时 shell 上浮动组件与图像。</span><span data-i18n-en>Float widgets and Kitty/Sixel graphics over live Unix PTY &amp; Windows ConPTY shells.</span></p>
+          <a
+            class="crate-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-overlay/README.md"
+            target="_blank"
+            rel="noopener"
+          >
+            <div class="crate-name">rsille-overlay <span>live shell</span></div>
+            <p><span data-i18n-zh>直接浮在真实 shell 与全屏程序上方的交互组件与透明图像层。</span><span data-i18n-en>Float interactive widgets and transparent graphics directly over your live shell and apps.</span></p>
           </a>
-          <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/tree/main/packages/rsille-typst" target="_blank" rel="noopener">
+          <a
+            class="crate-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-render/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-render/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-render/README.md"
+            target="_blank"
+            rel="noopener"
+          >
+            <div class="crate-name">rsille-render <span>pixels</span></div>
+            <p><span data-i18n-zh>高性能终端渲染引擎，内置 Kitty 与 Sixel 像素图形输出。</span><span data-i18n-en>Fast terminal rendering engine with native Kitty and Sixel pixel graphics support.</span></p>
+          </a>
+          <a
+            class="crate-card"
+            href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-typst/README_cn.md"
+            data-href-zh="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-typst/README_cn.md"
+            data-href-en="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-typst/README.md"
+            target="_blank"
+            rel="noopener"
+          >
             <div class="crate-name">rsille-typst <span>math</span></div>
-            <p><span data-i18n-zh>进程内将 Typst 数学公式直接渲染为 RasterCanvas。</span><span data-i18n-en>In-process Typst math formula rendering directly into RasterCanvas.</span></p>
+            <p><span data-i18n-zh>把 Typst 数学公式直接高清渲染进终端界面。</span><span data-i18n-en>Render crisp Typst mathematical formulas directly into your terminal UI.</span></p>
           </a>
-          <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/tree/main/packages/rsille-syntect" target="_blank" rel="noopener">
+          <a class="crate-card" href="https://github.com/nidhoggfgg/rsille/blob/main/packages/rsille-syntect/README.md" target="_blank" rel="noopener">
             <div class="crate-name">rsille-syntect <span>code</span></div>
-            <p><span data-i18n-zh>基于 Syntect 的 CodeViewer 语法高亮扩展。</span><span data-i18n-en>Syntax highlighting extension for CodeViewer powered by Syntect.</span></p>
+            <p><span data-i18n-zh>为终端代码查看器提供多语言语法高亮。</span><span data-i18n-en>Syntax highlighting for terminal code viewers across dozens of languages.</span></p>
           </a>
           <a class="crate-card" href="/download">
             <div class="crate-name">rsille-playground <span>CLI</span></div>
-            <p><span data-i18n-zh>独立命令行体验包，内置 voxel、clockwork、desk、hud、pet、draw、jellyfish 与 doctor。</span><span data-i18n-en>Standalone CLI bundling voxel, clockwork, desk, hud, pet, draw, jellyfish, and doctor.</span></p>
+            <p><span data-i18n-zh>开箱即玩的命令行体验包，一键体验全部八种终端玩法。</span><span data-i18n-en>Standalone executable bundling all eight interactive terminal experiences.</span></p>
           </a>
         </div>
       </div>

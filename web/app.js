@@ -1,5 +1,47 @@
 (() => {
   const doc = document.documentElement;
+  const promoVideo = document.getElementById('promo-video');
+  const promoViewport = document.getElementById('promo-viewport');
+  const promoPlayBtn = document.getElementById('promo-play-btn');
+
+  /* Sync bilingual promo video source & poster */
+  function syncPromoVideo(lang) {
+    if (!promoVideo) return;
+    const isEn = lang === 'en';
+    const nextSrc = promoVideo.dataset[isEn ? 'srcEn' : 'srcZh'];
+    const nextPoster = promoVideo.dataset[isEn ? 'posterEn' : 'posterZh'];
+    if (!nextSrc) return;
+
+    if (nextPoster && promoVideo.getAttribute('poster') !== nextPoster) {
+      promoVideo.setAttribute('poster', nextPoster);
+    }
+
+    const sourceEl = promoVideo.querySelector('source');
+    const currentSrc = sourceEl?.getAttribute('src') || promoVideo.getAttribute('src');
+    if (currentSrc === nextSrc) return;
+
+    const wasPlaying = !promoVideo.paused && !promoVideo.ended;
+    const savedTime = promoVideo.currentTime || 0;
+
+    if (sourceEl) {
+      sourceEl.setAttribute('src', nextSrc);
+    } else {
+      promoVideo.setAttribute('src', nextSrc);
+    }
+    promoVideo.load();
+
+    if (savedTime > 0 || wasPlaying) {
+      const restore = () => {
+        if (savedTime > 0 && Number.isFinite(promoVideo.duration)) {
+          promoVideo.currentTime = Math.min(savedTime, Math.max(0, promoVideo.duration - 0.1));
+        }
+        if (wasPlaying) {
+          promoVideo.play().catch(() => {});
+        }
+      };
+      promoVideo.addEventListener('loadedmetadata', restore, { once: true });
+    }
+  }
 
   /* 1. Bilingual language switcher */
   function setLang(lang, persist) {
@@ -14,6 +56,13 @@
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', String(active));
     });
+
+    document.querySelectorAll('a[data-href-zh][data-href-en]').forEach((link) => {
+      const targetHref = link.dataset[normalized === 'en' ? 'hrefEn' : 'hrefZh'];
+      if (targetHref) link.setAttribute('href', targetHref);
+    });
+
+    syncPromoVideo(normalized);
 
     if (persist) {
       try { localStorage.setItem('rsille-lang', normalized); } catch {}
@@ -30,6 +79,24 @@
   document.querySelectorAll('[data-lang-btn]').forEach((btn) => {
     btn.addEventListener('click', () => setLang(btn.dataset.langBtn, true));
   });
+
+  /* Promo video play overlay */
+  if (promoVideo && promoViewport && promoPlayBtn) {
+    promoPlayBtn.addEventListener('click', () => {
+      promoViewport.classList.add('is-started');
+      promoVideo.play().catch(() => {
+        promoViewport.classList.remove('is-started');
+      });
+    });
+
+    promoVideo.addEventListener('play', () => {
+      promoViewport.classList.add('is-started');
+    });
+
+    promoVideo.addEventListener('ended', () => {
+      promoViewport.classList.remove('is-started');
+    });
+  }
 
   /* 2. Platform auto-detection for download cards & Hero CTA */
   const ua = navigator.userAgent || '';
@@ -102,7 +169,7 @@
     });
   });
 
-  /* 5. Hero interactive terminal tabs (with lazy-loading for heavier GIFs) */
+  /* 5. Hero interactive terminal tabs (with lazy-loading for heavier media) */
   document.querySelectorAll('.term-tab').forEach((tab) => {
     tab.addEventListener('click', () => {
       const target = tab.dataset.termTab;
@@ -140,11 +207,11 @@
       zh: '全绿通过！奖励自己一条小鱼干。',
       en: 'All green! That earns a fresh fish treat.',
     },
-    vim: {
-      cmd: '$ rsille pet -- vim README.md',
-      out: 'overlay active · Kitty graphics stays interactive over vim',
-      zh: '就算进了 vim，我也能浮在上面接着游。',
-      en: 'Even inside vim, I keep swimming right on top.',
+    nvim: {
+      cmd: '$ rsille pet -- nvim README.md',
+      out: 'Neovim open · whale floats right on top with zero flicker',
+      zh: '就算打开 Neovim 写代码，我也能零闪烁浮在最上层！',
+      en: 'Even inside Neovim, I float right on top with zero flicker!',
     },
     pet: {
       cmd: '$ # clicked the whale pet',
