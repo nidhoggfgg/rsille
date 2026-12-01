@@ -75,18 +75,38 @@ impl Terminal {
     }
 
     fn pump(&mut self) {
+        const QUERIES: &[(&[u8], &[u8])] = &[
+            (b"\x1b[c", b"\x1b[?62;4c"),
+            (b"\x1b[0c", b"\x1b[?62;4c"),
+            (b"\x1b[6n", b"\x1b[1;1R"),
+            (b"\x1b]11;?\x1b\\", b"\x1b]11;rgb:0000/0000/0000\x1b\\"),
+            (b"\x1b[?u", b"\x1b[?0u"),
+            (b"\x1b[>0q", b"\x1bP>|xterm(390)\x1b\\"),
+        ];
         let mut buffer = [0; 8192];
         while let Ok(n @ 1..) = self.master.read(&mut buffer) {
             self.seen.extend_from_slice(&buffer[..n]);
             self.grid.process(&buffer[..n]);
         }
-        // Answer the startup graphics probe like a Sixel terminal (DA1 with 4).
-        if let Some(at) = self.seen.windows(3).position(|w| w == b"\x1b[c") {
-            self.seen.drain(..at + 3);
-            self.master.write_all(b"\x1b[?62;4c").unwrap();
+        // Answer graphics and shell capability probes like a Sixel terminal
+        // (DA1 with 4, CPR, OSC 11, Kitty keyboard query, XTVERSION).
+        let mut pos = 0;
+        let mut consumed = 0;
+        while pos < self.seen.len() {
+            if let Some((query, reply)) = QUERIES
+                .iter()
+                .find(|(q, _)| self.seen[pos..].starts_with(q))
+            {
+                self.master.write_all(reply).unwrap();
+                pos += query.len();
+                consumed = pos;
+            } else {
+                pos += 1;
+            }
         }
-        let keep = self.seen.len().saturating_sub(2);
-        self.seen.drain(..keep);
+        let max_tail = QUERIES.iter().map(|(q, _)| q.len() - 1).max().unwrap_or(0);
+        let drain_to = consumed.max(self.seen.len().saturating_sub(max_tail));
+        self.seen.drain(..drain_to);
     }
 
     /// Visible text without line breaks or spaces, so wrapped bubbles still match.
