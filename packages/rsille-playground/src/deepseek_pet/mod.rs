@@ -18,7 +18,9 @@ mod pursuit;
 mod session;
 
 mod features;
+mod lang;
 pub use features::Feature;
+pub use lang::{Language, LanguageOption};
 use std::collections::BTreeSet;
 
 #[derive(Clone, clap::Parser)]
@@ -29,6 +31,9 @@ pub struct Options {
     /// Graphics backend. Auto prefers Kitty and falls back to advertised Sixel.
     #[arg(long, default_value = "auto", value_name = "auto|kitty|sixel")]
     pub backend: rsille::render::RasterBackend,
+    /// Dialogue and menu language. Auto detects the terminal/system locale and falls back to English.
+    #[arg(long, value_enum, default_value = "auto", value_name = "auto|en|zh")]
+    pub lang: LanguageOption,
     /// Enable only the listed behaviors (comma-separated). An empty list keeps the idle pet.
     #[arg(long, value_enum, value_delimiter = ',', num_args = 0..=1)]
     pub features: Option<Vec<Feature>>,
@@ -48,6 +53,7 @@ impl Default for Options {
         Self {
             command: Vec::new(),
             backend: rsille::render::RasterBackend::Auto,
+            lang: LanguageOption::Auto,
             features: None,
             no_restore: false,
             alt_screen: false,
@@ -117,5 +123,23 @@ mod tests {
             Options::parse_from(["pet"]).enabled_features(),
             Options::default().enabled_features()
         );
+    }
+
+    #[test]
+    fn parses_lang_option_and_defaults_to_auto() {
+        assert_eq!(Options::parse_from(["pet"]).lang, LanguageOption::Auto);
+        assert_eq!(
+            Options::parse_from(["pet", "--lang", "en"]).lang,
+            LanguageOption::En
+        );
+        assert_eq!(
+            Options::parse_from(["pet", "--lang", "zh"]).lang,
+            LanguageOption::Zh
+        );
+        assert_eq!(
+            Options::parse_from(["pet", "--lang", "auto"]).lang,
+            LanguageOption::Auto
+        );
+        assert!(Options::try_parse_from(["pet", "--lang", "fr"]).is_err());
     }
 }

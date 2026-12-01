@@ -21,14 +21,14 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn spawn(args: &[&str], shell: &str, home: &std::path::Path) -> Self {
+    fn spawn(args: &[&str], shell: &str, home: &std::path::Path, extra_env: &[&str]) -> Self {
         let exe = CString::new(env!("CARGO_BIN_EXE_rsille")).unwrap();
         let args: Vec<_> = std::iter::once(exe.clone())
             .chain(args.iter().map(|a| CString::new(*a).unwrap()))
             .collect();
         let mut argv: Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
         argv.push(std::ptr::null());
-        let env = [
+        let env: Vec<_> = [
             format!("SHELL={shell}"),
             format!("HOME={}", home.display()),
             format!("XDG_CONFIG_HOME={}", home.display()),
@@ -36,7 +36,10 @@ impl Terminal {
             format!("PATH={}", std::env::var("PATH").unwrap()),
             "TERM=xterm-256color".into(),
         ]
-        .map(|v| CString::new(v).unwrap());
+        .into_iter()
+        .chain(extra_env.iter().map(|&v| v.to_owned()))
+        .map(|v| CString::new(v).unwrap())
+        .collect();
         let mut envp: Vec<_> = env.iter().map(|v| v.as_ptr()).collect();
         envp.push(std::ptr::null());
         let mut size = libc::winsize {
@@ -164,43 +167,74 @@ fn find(name: &str) -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
+struct ExpectedLines {
+    pwd_editing: &'static [&'static str],
+    pwd_done: &'static [&'static str],
+    missing: &'static [&'static str],
+}
+
+const ZH_LINES: ExpectedLines = ExpectedLines {
+    pwd_editing: &["游到哪儿了？", "看看咱们的位置？", "让我认认路"],
+    pwd_done: &["原来在这里", "记住这个路口啦", "位置找到了"],
+    missing: &[
+        "咦，这条命令游哪儿去了？",
+        "是不是少敲了一个字母？",
+        "我也没找到这条命令",
+        "再瞅瞅它叫什么？",
+        "这名字我没认出来",
+    ],
+};
+
+const EN_LINES: ExpectedLines = ExpectedLines {
+    pwd_editing: &[
+        "Where have we swum to?",
+        "Checking our location?",
+        "Let me get my bearings",
+    ],
+    pwd_done: &[
+        "Aha, right here!",
+        "Got this spot memorized",
+        "Found where we are!",
+    ],
+    missing: &[
+        "Where did that command swim?",
+        "Missing a letter, maybe?",
+        "I couldn't find that command",
+        "Double-check the spelling?",
+        "I don't recognize that name",
+    ],
+};
+
 /// Type a known command and a missing one, and read the pet's replies.
-fn talk(name: &str, configure: impl FnOnce(&std::path::Path)) {
+fn talk_with(
+    name: &str,
+    extra_args: &[&str],
+    extra_env: &[&str],
+    expected: &ExpectedLines,
+    configure: impl FnOnce(&std::path::Path),
+) {
     let Some(shell) = find(name) else {
         eprintln!("{name} not installed; skipping");
         return;
     };
     let home = tempfile::tempdir().unwrap();
     configure(home.path());
-    let mut term = Terminal::spawn(
-        &["pet", "--backend", "sixel", "--features", "speech"],
-        &shell,
-        home.path(),
-    );
+    let mut args = vec!["pet", "--backend", "sixel", "--features", "speech"];
+    args.extend_from_slice(extra_args);
+    let mut term = Terminal::spawn(&args, &shell, home.path(), extra_env);
     term.wait_for_any("a prompt", &["$"]);
     term.type_slowly(b"pwd");
-    term.wait_for_any(
-        "the editing line",
-        &["游到哪儿了？", "看看咱们的位置？", "让我认认路"],
-    );
+    term.wait_for_any("the editing line", expected.pwd_editing);
     term.type_slowly(b"\r");
-    term.wait_for_any(
-        "the result line",
-        &["原来在这里", "记住这个路口啦", "位置找到了"],
-    );
+    term.wait_for_any("the result line", expected.pwd_done);
     term.type_slowly(b"lxq\r");
-    term.wait_for_any(
-        "the missing-command line",
-        &[
-            "咦，这条命令游哪儿去了？",
-            "是不是少敲了一个字母？",
-            "我也没找到这条命令",
-            "再瞅瞅它叫什么？",
-            "这名字我没认出来",
-        ],
-    );
+    term.wait_for_any("the missing-command line", expected.missing);
     term.type_slowly(b"exit\r");
     assert_eq!(term.exit_status(), 0);
+}
+
+fn talk(name: &str, configure: impl FnOnce(&std::path::Path)) {
+    talk_with(name, &[], &["LANG=zh_CN.UTF-8"], &ZH_LINES, configure);
 }
 
 #[test]
@@ -227,4 +261,26 @@ fn the_pet_talks_about_zsh_commands_from_editing_to_their_result() {
     talk("zsh", |home| {
         std::fs::write(home.join(".zshrc"), "PROMPT='$ '\n").unwrap();
     });
+}
+
+#[test]
+fn the_pet_auto_detects_english_from_locale_and_respects_lang_flag() {
+    let configure_zsh = |home: &std::path::Path| {
+        std::fs::write(home.join(".zshrc"), "PROMPT='$ '\n").unwrap();
+    };
+    talk_with("zsh", &[], &["LANG=en_US.UTF-8"], &EN_LINES, configure_zsh);
+    talk_with(
+        "zsh",
+        &["--lang", "en"],
+        &["LANG=zh_CN.UTF-8"],
+        &EN_LINES,
+        configure_zsh,
+    );
+    talk_with(
+        "zsh",
+        &["--lang", "zh"],
+        &["LANG=en_US.UTF-8"],
+        &ZH_LINES,
+        configure_zsh,
+    );
 }

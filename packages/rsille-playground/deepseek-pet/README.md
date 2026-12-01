@@ -22,7 +22,7 @@ Kitty is negotiated automatically by default, or can be requested explicitly wit
 
 The Kitty backend renders the whale, dried fish, menu, and speech bubble as independent images. When a plugin uploads images in chunks, the pet waits for the upload to finish before redrawing. Sixel sessions hide the pet while a child program uses the alternate screen and restore it upon returning to the primary screen.
 
-In **bash, fish, or zsh**, the whale recognizes simple commands as you type them. Try typing `git`: as soon as you finish `t`, the whale may ask about checking your repository (built-in dialogue is in Chinese, e.g. *"要看看仓库吗？"*, and can be customized in any language via `--commands`). Keep typing ` push`, and it switches to a remote-related remark; adding ` origin main` won't interrupt you again. `cargo`, `go`, `npm`, `pnpm`, `yarn`, and `pip` have similar opening remarks. For example, typing `cargo test` prompts a remark about your project followed by cheering on your tests; pressing Enter makes it wait with you, waving a fin if tests pass or getting startled if they fail. bash and fish preview commands as you type at a fresh prompt; navigating history with arrow keys, tab-completing, or pasting text containing terminal control sequences confirms the command upon execution. zsh can also preview those edits whenever its line editor redraws. Continuing to add arguments to the same command category only triggers one prompt. The speech bubble moves along with the whale. Each line stays up for at least 1.5 seconds — if you finish typing a subcommand, press Enter, and it completes within that window, the next bubble jumps straight to the execution result. When no new message arrives, the bubble disappears after about three seconds. If the terminal is too narrow, the pet performs gestures without speech bubbles.
+In **bash, fish, or zsh**, the whale recognizes simple commands as you type them. Built-in dialogue, hints, and menus automatically follow your terminal or OS locale (English or Chinese, falling back to English; override with `--lang en` or `--lang zh`). Try typing `git`: as soon as you finish `t`, the whale may ask about checking your repository (e.g. *"Checking on the repo?"* in English or *"要看看仓库吗？"* in Chinese). Keep typing ` push`, and it switches to a remote-related remark; adding ` origin main` won't interrupt you again. `cargo`, `go`, `npm`, `pnpm`, `yarn`, and `pip` have similar opening remarks. For example, typing `cargo test` prompts a remark about your project followed by cheering on your tests; pressing Enter makes it wait with you, waving a fin if tests pass or getting startled if they fail. bash and fish preview commands as you type at a fresh prompt; navigating history with arrow keys, tab-completing, or pasting text containing terminal control sequences confirms the command upon execution. zsh can also preview those edits whenever its line editor redraws. Continuing to add arguments to the same command category only triggers one prompt. The speech bubble moves along with the whale. Each line stays up for at least 1.5 seconds — if you finish typing a subcommand, press Enter, and it completes within that window, the next bubble jumps straight to the execution result. When no new message arrives, the bubble disappears after about three seconds. If the terminal is too narrow, the pet performs gestures without speech bubbles.
 
 Try `ls -la`, `pwd`, `cd`, `rg`, `find`, `cat`, `mkdir`, `cp`, or `mv`. The whale also recognizes common Git operations (`git diff`, `git commit`, `git pull`), build and test commands (`cargo build`, `make`, `go test`, `pytest`), and dependency installers such as `npm install`. Each command group has three candidate lines apiece for editing, running, and completion, plus responses for failure and interruption. Lines are chosen at random while avoiding repeating the previous line from the same pool.
 
@@ -62,7 +62,7 @@ Omitting `--features` enables all behaviors by default. To enable only mouse int
 
 Kitty menus and speech bubbles use a built-in bitmap font (Unifont). Characters missing from the font or unsupported combining marks render as replacement glyphs.
 
-Built-in rules are bundled with the binary in [assets/commands.yaml](assets/commands.yaml). To add your own replies (or localize them into English), save a file such as `my-commands.yaml`:
+Built-in rules are bundled with the binary in [assets/commands_en.yaml](assets/commands_en.yaml) (English) and [assets/commands.yaml](assets/commands.yaml) (Chinese), selected automatically from your locale (or `--lang en|zh`). To add your own replies on top of the active language's built-in rules, save a file such as `my-commands.yaml`:
 
 ```yaml
 version: 1
@@ -102,11 +102,11 @@ At startup, the whale rests quietly in the bottom-right corner. Left undisturbed
 
 Mouse interaction is enabled by default. Moving the pointer near the whale lets you click or drag it comfortably. Moving the pointer farther away occasionally causes it to curl up in place and, half a second later, morph into a plump blue whale that swishes its tail and steers after the pointer. Even if the pointer stops, it keeps swimming until it catches up, morphs back into the whale girl, and hugs the pointer for about a second. Left-clicking its body makes it wave a fin with a pink heart floating overhead. In terminals that support it, hold Shift while dragging to select text.
 
-The first time you pet it, a brief hint appears (*"右键点我，一起玩"* — "Right-click me to play"). Right-clicking the whale's body while empty-handed opens its interaction menu beside it, and the whale pauses while you choose:
+The first time you pet it, a brief hint appears (*"Right-click me to play"* in English, or *"右键点我，一起玩"* in Chinese). Right-clicking the whale's body while empty-handed opens its interaction menu beside it, and the whale pauses while you choose:
 
-- **吹泡泡** (Blow bubbles): puffs its cheeks, raises a bubble wand, and blows a bubble that swells and floats upward.
-- **让它打个盹** (Take a nap): curls up and naps in place.
-- **喂小鱼干** (Feed dried fish): attaches a dried fish treat to your pointer; click anywhere to drop it, or drag and release.
+- **Feed dried fish** (*喂小鱼干*): attaches a dried fish treat to your pointer; click anywhere to drop it, or drag and release.
+- **Blow bubbles** (*吹泡泡*): puffs its cheeks, raises a bubble wand, and blows a bubble that swells and floats upward.
+- **Take a nap** (*让它打个盹*): curls up and naps in place.
 
 Clicking outside the menu simply dismisses it. While holding a treat, right-clicking anywhere puts the treat away first.
 

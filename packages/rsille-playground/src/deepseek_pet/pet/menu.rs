@@ -1,3 +1,4 @@
+use crate::deepseek_pet::Language;
 use rsille::render::{
     area::{Area, Size},
     chunk::Chunk,
@@ -17,23 +18,38 @@ pub(super) enum Action {
     Nap,
 }
 
-const ITEMS: &[(Action, &str)] = &[
+const ITEMS_EN: &[(Action, &str)] = &[
+    (Action::Feed, "Feed dried fish"),
+    (Action::Bubbles, "Blow bubbles"),
+    (Action::Nap, "Take a nap"),
+];
+
+const ITEMS_ZH: &[(Action, &str)] = &[
     (Action::Feed, "喂小鱼干"),
     (Action::Bubbles, "吹泡泡"),
     (Action::Nap, "让它打个盹"),
 ];
 
+fn items(lang: Language) -> &'static [(Action, &'static str)] {
+    match lang {
+        Language::En => ITEMS_EN,
+        Language::Zh => ITEMS_ZH,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Menu {
     pub(super) area: Area,
     tail: Option<(u16, u16, char)>,
+    lang: Language,
 }
 
 impl Menu {
-    pub(super) fn place(whale: Area, cols: u16, rows: u16) -> Option<Self> {
+    pub(super) fn place(whale: Area, cols: u16, rows: u16, lang: Language) -> Option<Self> {
+        let items = items(lang);
         let metrics = TextMetrics::default();
-        let width = ITEMS.iter().map(|(_, s)| metrics.width(s)).max()? as u16 + 4;
-        let height = ITEMS.len() as u16 + 2;
+        let width = items.iter().map(|(_, s)| metrics.width(s)).max()? as u16 + 4;
+        let height = items.len() as u16 + 2;
         let max_x = cols.checked_sub(1 + width)?; // Reserve the last column for autowrap.
         let max_y = rows.checked_sub(height)?;
         let right = whale.real_size().width;
@@ -71,7 +87,7 @@ impl Menu {
         } else {
             None
         };
-        Some(Self { area, tail })
+        Some(Self { area, tail, lang })
     }
 
     pub(super) fn action_at(self, col: u16, row: u16) -> Option<Action> {
@@ -81,7 +97,9 @@ impl Menu {
             return None;
         }
         let item = row.checked_sub(self.area.y() + 2)?;
-        ITEMS.get(usize::from(item)).map(|&(action, _)| action)
+        items(self.lang)
+            .get(usize::from(item))
+            .map(|&(action, _)| action)
     }
 
     pub(super) fn render(self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -104,7 +122,7 @@ impl Draw for Menu {
         if let Some((x, y, tip)) = self.tail {
             chunk.set_char(x, y, tip, outline)?;
         }
-        for (i, &(_, label)) in ITEMS.iter().enumerate() {
+        for (i, &(_, label)) in items(self.lang).iter().enumerate() {
             chunk.set_string(2, i as u16 + 1, label, text)?;
         }
         Ok(size)

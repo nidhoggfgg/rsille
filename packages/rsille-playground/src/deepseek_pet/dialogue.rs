@@ -1,4 +1,5 @@
 //! A session loads one catalogue for both shell hooks and bubble selection.
+use crate::deepseek_pet::Language;
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -71,15 +72,17 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    pub fn load(path: Option<&Path>) -> io::Result<Self> {
+    pub fn load(lang: Language, path: Option<&Path>) -> io::Result<Self> {
         let mut catalog = Self::default();
-        catalog
-            .extend(include_str!("../../deepseek-pet/assets/commands.yaml"))
-            .map_err(io::Error::other)?;
+        let builtin = match lang {
+            Language::En => include_str!("../../deepseek-pet/assets/commands_en.yaml"),
+            Language::Zh => include_str!("../../deepseek-pet/assets/commands.yaml"),
+        };
+        catalog.extend(builtin, lang).map_err(io::Error::other)?;
         if let Some(path) = path {
             let source = fs::read_to_string(path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
-            catalog.extend(&source).map_err(|e| {
+            catalog.extend(&source, lang).map_err(|e| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("{}: {e}", path.display()),
@@ -89,10 +92,13 @@ impl Catalog {
         Ok(catalog)
     }
 
-    fn extend(&mut self, source: &str) -> Result<(), String> {
+    fn extend(&mut self, source: &str, lang: Language) -> Result<(), String> {
         let pack: Pack = yaml_serde::from_str(source).map_err(|e| e.to_string())?;
         if pack.version != 1 {
-            return Err(format!("不支持的规则版本 {}", pack.version));
+            return Err(match lang {
+                Language::En => format!("unsupported rules version {}", pack.version),
+                Language::Zh => format!("不支持的规则版本 {}", pack.version),
+            });
         }
         for (name, lines, target) in [
             (
@@ -104,22 +110,32 @@ impl Catalog {
             ("interrupted", pack.interrupted, &mut self.interrupted),
         ] {
             if let Some(lines) = lines {
-                validate_lines(name, &lines)?;
+                validate_lines(name, &lines, lang)?;
                 *target = lines;
             }
         }
-        self.add_rules(pack.families.into_iter().map(Rule::Family))?;
-        self.add_rules(pack.groups.into_iter().map(Rule::Group))
+        self.add_rules(pack.families.into_iter().map(Rule::Family), lang)?;
+        self.add_rules(pack.groups.into_iter().map(Rule::Group), lang)
     }
 
-    fn add_rules(&mut self, rules: impl Iterator<Item = Rule>) -> Result<(), String> {
+    fn add_rules(
+        &mut self,
+        rules: impl Iterator<Item = Rule>,
+        lang: Language,
+    ) -> Result<(), String> {
         let mut seen = HashSet::new();
         for rule in rules {
             let (names, index) = match &rule {
                 Rule::Family(f) => {
-                    validate_lines(&format!("{:?}.editing", f.commands), &f.editing)?;
+                    validate_lines(&format!("{:?}.editing", f.commands), &f.editing, lang)?;
                     if f.commands.iter().any(|name| name.contains(' ')) {
-                        return Err(format!("families 只接受单词工具名：{:?}", f.commands));
+                        return Err(match lang {
+                            Language::En => format!(
+                                "families only accept single-word command names: {:?}",
+                                f.commands
+                            ),
+                            Language::Zh => format!("families 只接受单词工具名：{:?}", f.commands),
+                        });
                     }
                     (&f.commands, &mut self.families)
                 }
@@ -129,20 +145,29 @@ impl Catalog {
                         ("running", &g.running),
                         ("done", &g.done),
                     ] {
-                        validate_lines(&format!("{:?}.{phase}", g.commands), lines)?;
+                        validate_lines(&format!("{:?}.{phase}", g.commands), lines, lang)?;
                     }
                     (&g.commands, &mut self.commands)
                 }
             };
             if names.is_empty() {
-                return Err("commands 至少需要一个匹配项".into());
+                return Err(match lang {
+                    Language::En => "commands must contain at least one pattern".into(),
+                    Language::Zh => "commands 至少需要一个匹配项".into(),
+                });
             }
             for name in names {
                 if !valid_pattern(name) {
-                    return Err(format!("无效的命令匹配项 {name:?}"));
+                    return Err(match lang {
+                        Language::En => format!("invalid command pattern {name:?}"),
+                        Language::Zh => format!("无效的命令匹配项 {name:?}"),
+                    });
                 }
                 if !seen.insert(name.clone()) {
-                    return Err(format!("规则文件中有重复匹配项 {name:?}"));
+                    return Err(match lang {
+                        Language::En => format!("duplicate command pattern {name:?}"),
+                        Language::Zh => format!("规则文件中有重复匹配项 {name:?}"),
+                    });
                 }
                 index.insert(name.clone(), self.rules.len() + 1);
             }
@@ -233,16 +258,21 @@ fn valid_pattern(name: &str) -> bool {
     })
 }
 
-fn validate_lines(field: &str, lines: &[String]) -> Result<(), String> {
+fn validate_lines(field: &str, lines: &[String], lang: Language) -> Result<(), String> {
     let mut seen = HashSet::new();
     if lines.is_empty()
         || lines.iter().any(|line| {
             line.trim().is_empty() || line.chars().any(char::is_control) || !seen.insert(line)
         })
     {
-        return Err(format!(
-            "{field} 需要至少一句台词，每句须非空、无控制字符且不重复"
-        ));
+        return Err(match lang {
+            Language::En => format!(
+                "{field} must contain at least one unique, non-empty line without control characters"
+            ),
+            Language::Zh => {
+                format!("{field} 需要至少一句台词，每句须非空、无控制字符且不重复")
+            }
+        });
     }
     Ok(())
 }
@@ -291,7 +321,7 @@ groups:
 "#,
         )
         .unwrap();
-        let catalog = Catalog::load(Some(file.path())).unwrap();
+        let catalog = Catalog::load(Language::Zh, Some(file.path())).unwrap();
         let mut dialogue = Dialogue::default();
         for (line, phase, expected) in [
             ("task", b'e', "开工"),
@@ -310,70 +340,146 @@ groups:
 
     #[test]
     fn classifies_command_lines_like_the_shell_hooks_did() {
-        let catalog = Catalog::load(None).unwrap();
-        let status = catalog.commands["git status"];
-        let git = catalog.families["git"];
-        assert_eq!(catalog.running("  git \t status   -s "), Some(status));
-        assert_eq!(catalog.running("git statusx"), Some(0));
-        assert_eq!(catalog.running("frobnicate --now"), Some(0));
-        assert_eq!(catalog.running(""), Some(0));
-        for compound in [
-            "git status | cat",
-            "ls; pwd",
-            "a && b",
-            "echo `x`",
-            "a\nb",
-            "cat < f",
-        ] {
-            assert_eq!(catalog.running(compound), None, "{compound}");
-            assert_eq!(catalog.editing_line(compound), None, "{compound}");
+        for lang in [Language::En, Language::Zh] {
+            let catalog = Catalog::load(lang, None).unwrap();
+            let status = catalog.commands["git status"];
+            let git = catalog.families["git"];
+            assert_eq!(catalog.running("  git \t status   -s "), Some(status));
+            assert_eq!(catalog.running("git statusx"), Some(0));
+            assert_eq!(catalog.running("frobnicate --now"), Some(0));
+            assert_eq!(catalog.running(""), Some(0));
+            for compound in [
+                "git status | cat",
+                "ls; pwd",
+                "a && b",
+                "echo `x`",
+                "a\nb",
+                "cat < f",
+            ] {
+                assert_eq!(catalog.running(compound), None, "{compound}");
+                assert_eq!(catalog.editing_line(compound), None, "{compound}");
+            }
+            assert_eq!(catalog.running(&"x".repeat(4097)), None);
+            assert_eq!(catalog.editing_line("git  sta"), Some(git));
+            assert_eq!(catalog.editing_line("git status "), Some(status));
+            assert_eq!(catalog.editing_line("frobnicate"), None);
+            assert_eq!(catalog.editing_line(""), None);
         }
-        assert_eq!(catalog.running(&"x".repeat(4097)), None);
-        assert_eq!(catalog.editing_line("git  sta"), Some(git));
-        assert_eq!(catalog.editing_line("git status "), Some(status));
-        assert_eq!(catalog.editing_line("frobnicate"), None);
-        assert_eq!(catalog.editing_line(""), None);
     }
 
     #[test]
     fn multi_line_pools_remember_their_last_reply() {
-        let catalog = Catalog::load(None).unwrap();
-        let mut dialogue = Dialogue::default();
-        for phase in [b'e', b'r', b'+', b'-', b'i'] {
-            let mut previous = None;
-            for turn in 0..12 {
-                let id = if matches!(phase, b'-' | b'i') && turn % 2 == 0 {
-                    catalog.commands["ls"]
-                } else {
-                    catalog.commands["pwd"]
-                };
-                let line = dialogue.choose(catalog.event(phase, id).unwrap());
-                assert_ne!(Some(line), previous);
-                previous = Some(line);
+        for lang in [Language::En, Language::Zh] {
+            let catalog = Catalog::load(lang, None).unwrap();
+            let mut dialogue = Dialogue::default();
+            for phase in [b'e', b'r', b'+', b'-', b'i'] {
+                let mut previous = None;
+                for turn in 0..12 {
+                    let id = if matches!(phase, b'-' | b'i') && turn % 2 == 0 {
+                        catalog.commands["ls"]
+                    } else {
+                        catalog.commands["pwd"]
+                    };
+                    let line = dialogue.choose(catalog.event(phase, id).unwrap());
+                    assert_ne!(Some(line), previous);
+                    previous = Some(line);
+                }
+            }
+            let missing = dialogue.choose(catalog.event(b'n', 0).unwrap());
+            assert!(catalog.command_not_found.iter().any(|line| line == missing));
+            assert_ne!(dialogue.choose(catalog.event(b'n', 0).unwrap()), missing);
+            assert!(catalog.event(b'+', 0).is_none());
+        }
+    }
+
+    #[test]
+    fn english_and_chinese_catalogs_match_patterns_and_fit_unifont_bubbles() {
+        let en = Catalog::load(Language::En, None).unwrap();
+        let zh = Catalog::load(Language::Zh, None).unwrap();
+        assert_eq!(
+            en.families.keys().collect::<Vec<_>>(),
+            zh.families.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            en.commands.keys().collect::<Vec<_>>(),
+            zh.commands.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(en.command_not_found.len(), zh.command_not_found.len());
+        assert_eq!(en.failed.len(), zh.failed.len());
+        assert_eq!(en.interrupted.len(), zh.interrupted.len());
+
+        let metrics = rsille::render::text::TextMetrics::default();
+        let check_line = |line: &str, ascii_only: bool| {
+            if ascii_only {
+                assert!(
+                    line.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
+                    "expected printable ASCII in English dialogue: {line:?}"
+                );
+            }
+            assert!(
+                metrics.width(line) <= 36,
+                "dialogue line too wide for compact bubbles ({} cols): {line:?}",
+                metrics.width(line)
+            );
+            for ch in line.chars().filter(|&c| c != ' ') {
+                assert!(
+                    unifont::get_glyph(ch).is_some(),
+                    "missing Unifont glyph {ch:?} in {line:?}"
+                );
+            }
+        };
+
+        for (catalog, ascii_only) in [(&en, true), (&zh, false)] {
+            for line in catalog
+                .command_not_found
+                .iter()
+                .chain(&catalog.failed)
+                .chain(&catalog.interrupted)
+            {
+                check_line(line, ascii_only);
+            }
+            for rule in &catalog.rules {
+                match rule {
+                    Rule::Family(f) => {
+                        for line in &f.editing {
+                            check_line(line, ascii_only);
+                        }
+                    }
+                    Rule::Group(g) => {
+                        for line in g.editing.iter().chain(&g.running).chain(&g.done) {
+                            check_line(line, ascii_only);
+                        }
+                    }
+                }
             }
         }
-        let missing = dialogue.choose(catalog.event(b'n', 0).unwrap());
-        assert!(catalog.command_not_found.iter().any(|line| line == missing));
-        assert_ne!(dialogue.choose(catalog.event(b'n', 0).unwrap()), missing);
-        assert!(catalog.event(b'+', 0).is_none());
     }
 
     #[test]
     fn rejects_invalid_imports_with_the_source_path() {
         let file = tempfile::NamedTempFile::new().unwrap();
-        for content in [
-            "version: 2",
-            "version: 1\ngropus: []",
-            "version: 1\nfailed: []",
-            "version: 1\nfailed: [same, same]",
-            "version: 1\nfailed: [\"line\\nbreak\"]",
-            "version: 1\nfamilies: [{commands: ['a*b'], editing: [hi]}]",
-            "version: 1\nfamilies: [{commands: [git, git], editing: [hi]}]",
+        for (lang, version_err) in [
+            (Language::En, "unsupported rules version"),
+            (Language::Zh, "不支持的规则版本"),
         ] {
-            fs::write(file.path(), content).unwrap();
-            let error = Catalog::load(Some(file.path())).err().expect(content);
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-            assert!(error.to_string().contains(file.path().to_str().unwrap()));
+            for content in [
+                "version: 2",
+                "version: 1\ngropus: []",
+                "version: 1\nfailed: []",
+                "version: 1\nfailed: [same, same]",
+                "version: 1\nfailed: [\"line\\nbreak\"]",
+                "version: 1\nfamilies: [{commands: ['a*b'], editing: [hi]}]",
+                "version: 1\nfamilies: [{commands: [git, git], editing: [hi]}]",
+            ] {
+                fs::write(file.path(), content).unwrap();
+                let error = Catalog::load(lang, Some(file.path())).err().expect(content);
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                let message = error.to_string();
+                assert!(message.contains(file.path().to_str().unwrap()));
+                if content == "version: 2" {
+                    assert!(message.contains(version_err), "{message}");
+                }
+            }
         }
     }
 }

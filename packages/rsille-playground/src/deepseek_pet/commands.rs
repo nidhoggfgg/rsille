@@ -249,12 +249,13 @@ fn is_two_numbers(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::TypedPreview;
+    use crate::deepseek_pet::Language;
 
     #[test]
     fn preview_recovers_a_more_specific_option_after_backspace() {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), "version: 1\ngroups: [{commands: [git status -s], editing: [short], running: [run], done: [done]}]").unwrap();
-        let catalog = super::Catalog::load(Some(file.path())).unwrap();
+        let catalog = super::Catalog::load(Language::En, Some(file.path())).unwrap();
         let mut preview = TypedPreview::default();
         preview.prompt();
         let events: Vec<_> = b"git   status   -sx\x7f  src"
@@ -271,7 +272,7 @@ mod tests {
 
     #[test]
     fn preview_only_matches_at_a_fresh_prompt() {
-        let catalog = super::Catalog::load(None).unwrap();
+        let catalog = super::Catalog::load(Language::En, None).unwrap();
         let add = catalog.editing("git add").unwrap();
         let install = catalog.editing("npm install").unwrap();
         let packages = catalog.editing("npm").unwrap();
@@ -318,7 +319,7 @@ mod tests {
 
     #[test]
     fn preview_skips_terminal_query_responses_without_ending() {
-        let catalog = super::Catalog::load(None).unwrap();
+        let catalog = super::Catalog::load(Language::En, None).unwrap();
         let git = catalog.editing("git").unwrap();
         let status = catalog.editing("git status").unwrap();
         let pwd = catalog.editing("pwd").unwrap();
@@ -369,7 +370,7 @@ mod tests {
 
     #[test]
     fn preview_still_ends_on_user_escape_sequences() {
-        let catalog = super::Catalog::load(None).unwrap();
+        let catalog = super::Catalog::load(Language::En, None).unwrap();
         let git = catalog.editing("git").unwrap();
         let mut preview = TypedPreview::default();
         let events = |p: &mut TypedPreview, bytes: &[u8]| {

@@ -10,6 +10,7 @@ readme = "README.md"
 include = [
     "/Cargo.toml", "/README.md", "/build.rs", "/src/**", "/tests/**",
     "/deepseek-pet/assets/animations/**", "/deepseek-pet/assets/commands.yaml",
+    "/deepseek-pet/assets/commands_en.yaml",
 ]
 
 [[bin]]

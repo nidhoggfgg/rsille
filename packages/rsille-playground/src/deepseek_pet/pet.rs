@@ -9,7 +9,7 @@ mod speech;
 use crate::deepseek_pet::{
     animation::{self, SIDE},
     food::{Treat, TreatState},
-    Feature,
+    Feature, Language,
 };
 use behavior::{Life, Mood};
 use fish::{FishBite, FishIcon};
@@ -30,6 +30,13 @@ use std::{
 pub(super) const FRAMES_PER_TICK: u64 = 3;
 const MAX_SIDE: usize = 192;
 const FISH_FRAME_INTERVAL: Duration = Duration::from_nanos(1_000_000_000u64.div_ceil(30));
+
+fn right_click_hint(lang: Language) -> &'static str {
+    match lang {
+        Language::En => "Right-click me to play",
+        Language::Zh => "右键点我，一起玩",
+    }
+}
 
 /// Return (column, row, SGR-colored text) runs for a cleared viewport.
 /// Transparent cells and the rightmost column are never painted.
@@ -235,6 +242,7 @@ pub struct Pet<'a> {
     pub(crate) screen: Option<rsille_overlay::screen::Screen>,
     catalog: &'a crate::deepseek_pet::dialogue::Catalog,
     features: BTreeSet<Feature>,
+    lang: Language,
     speech: Option<Speech<'a>>,
     bubble: Option<Bubble<'a>>,
     fish_icon: Option<FishIcon>,
@@ -258,11 +266,12 @@ impl Default for Pet<'static> {
     fn default() -> Self {
         static CATALOG: std::sync::LazyLock<crate::deepseek_pet::dialogue::Catalog> =
             std::sync::LazyLock::new(|| {
-                crate::deepseek_pet::dialogue::Catalog::load(None).unwrap()
+                crate::deepseek_pet::dialogue::Catalog::load(Language::Zh, None).unwrap()
             });
         Self::new(
             &CATALOG,
             crate::deepseek_pet::Options::default().enabled_features(),
+            Language::Zh,
         )
     }
 }
@@ -271,6 +280,7 @@ impl<'a> Pet<'a> {
     pub fn new(
         catalog: &'a crate::deepseek_pet::dialogue::Catalog,
         features: BTreeSet<Feature>,
+        lang: Language,
     ) -> Self {
         use std::hash::BuildHasher;
         let choice = std::collections::hash_map::RandomState::new().hash_one(()) as u32;
@@ -282,6 +292,7 @@ impl<'a> Pet<'a> {
             catalog,
             speech: features.contains(&Feature::Speech).then(Speech::default),
             features,
+            lang,
             bubble: None,
             fish_icon: None,
             fish_cell: None,
@@ -689,7 +700,7 @@ impl<'a> Pet<'a> {
         let whale = Area::new((col - 1, row - 1).into(), visible_size);
         let menu = self
             .menu_open
-            .then(|| Menu::place(whale, cols, rows))
+            .then(|| Menu::place(whale, cols, rows, self.lang))
             .flatten();
         self.menu_open = menu.is_some();
         if self.painted_menu != menu {
@@ -702,7 +713,14 @@ impl<'a> Pet<'a> {
         let bubble = if self.menu_open {
             None
         } else if self.hint_until.is_some_and(|until| Instant::now() < until) {
-            Bubble::place("右键点我，一起玩", col, row, bubble_size, cols, rows)
+            Bubble::place(
+                right_click_hint(self.lang),
+                col,
+                row,
+                bubble_size,
+                cols,
+                rows,
+            )
         } else {
             self.speech
                 .as_mut()
@@ -889,7 +907,7 @@ mod tests {
         let kitty = KittySprites::new().unwrap();
         let catalog = Default::default();
         for backend in [None, Some(&kitty)] {
-            let mut pet = Pet::new(&catalog, [Feature::Roam].into());
+            let mut pet = Pet::new(&catalog, [Feature::Roam].into(), Language::En);
             pet.kitty = backend;
             pet.life.mood = Mood::Swim;
             let mut out = Vec::new();
@@ -924,7 +942,7 @@ mod tests {
         let kitty = KittySprites::new().unwrap();
         let catalog = Default::default();
         for backend in [None, Some(&kitty)] {
-            let mut pet = Pet::new(&catalog, [Feature::Roam].into());
+            let mut pet = Pet::new(&catalog, [Feature::Roam].into(), Language::En);
             pet.kitty = backend;
             pet.life.mood = Mood::Swim;
             let mut heights = Vec::new();
@@ -1007,7 +1025,7 @@ mod tests {
                 } else {
                     BTreeSet::new()
                 };
-                let mut pet = Pet::new(&catalog, features);
+                let mut pet = Pet::new(&catalog, features, Language::En);
                 pet.kitty = backend;
                 pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
                 let origin = pet.last_frame.as_ref().unwrap().origin;
@@ -1031,7 +1049,7 @@ mod tests {
     fn dragging_a_fixed_overlay_releases_the_covered_text() {
         let kitty = KittySprites::new().unwrap();
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
-        let mut pet = Pet::new(&catalog, [Feature::Mouse].into());
+        let mut pet = Pet::new(&catalog, [Feature::Mouse].into(), Language::En);
         pet.kitty = Some(&kitty);
         pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
         let (col, row) = pet.last_frame.as_ref().unwrap().origin;
@@ -1055,7 +1073,7 @@ mod tests {
     fn kitty_pet_and_treat_use_independent_images_and_hide_without_erasing_text() {
         let kitty = KittySprites::new().unwrap();
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
-        let mut pet = Pet::new(&catalog, [Feature::Mouse].into());
+        let mut pet = Pet::new(&catalog, [Feature::Mouse].into(), Language::En);
         pet.kitty = Some(&kitty);
         let mut bytes = Vec::new();
         pet.draw(0, 80, 24, 10, 20, &mut bytes).unwrap();
@@ -1078,43 +1096,48 @@ mod tests {
     #[test]
     fn kitty_panels_capture_menu_actions_and_leave_the_child_grid_intact() {
         let kitty = KittySprites::new().unwrap();
-        let catalog = crate::deepseek_pet::dialogue::Catalog::load(None).unwrap();
-        let mut pet = Pet::new(&catalog, [Feature::Mouse, Feature::Speech].into());
-        pet.kitty = Some(&kitty);
-        let mut out = Vec::new();
-        pet.notice_command(b'+', catalog.commands["ls"]);
-        pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
-        assert!(pet.bubble.is_some());
-        let (x, y) = pet
-            .previous
-            .as_ref()
-            .map(|w| (w.col + 6, w.row + 3))
-            .unwrap();
-        for (item, mood) in [(1, Mood::Bubbles), (2, Mood::Nap)] {
-            assert!(pet.captures_press(MouseKind::RightPress, (x, y), None));
-            pet.mouse_event(MouseKind::RightPress, x, y);
+        for (lang, expected_cols) in [(Language::Zh, 14), (Language::En, 19)] {
+            let catalog = crate::deepseek_pet::dialogue::Catalog::load(lang, None).unwrap();
+            let mut pet = Pet::new(&catalog, [Feature::Mouse, Feature::Speech].into(), lang);
+            pet.kitty = Some(&kitty);
+            let mut out = Vec::new();
+            pet.notice_command(b'+', catalog.commands["ls"]);
             pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
-            let area = pet.painted_menu.unwrap().area;
-            let cell = (area.x() + 3, area.y() + 2 + item);
-            assert!(pet.captures_press(MouseKind::LeftPress, cell, None));
-            assert!(!pet.captures_press(MouseKind::LeftPress, (1, 1), None));
-            pet.mouse_event(MouseKind::LeftPress, cell.0, cell.1);
-            assert_eq!(pet.life.mood, mood);
-            assert!(!pet.captures_press(MouseKind::LeftPress, cell, None));
-            pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
+            assert!(pet.bubble.is_some());
+            let (x, y) = pet
+                .previous
+                .as_ref()
+                .map(|w| (w.col + 6, w.row + 3))
+                .unwrap();
+            for (item, mood) in [(1, Mood::Bubbles), (2, Mood::Nap)] {
+                assert!(pet.captures_press(MouseKind::RightPress, (x, y), None));
+                pet.mouse_event(MouseKind::RightPress, x, y);
+                pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
+                let area = pet.painted_menu.unwrap().area;
+                let cell = (area.x() + 3, area.y() + 2 + item);
+                assert!(pet.captures_press(MouseKind::LeftPress, cell, None));
+                assert!(!pet.captures_press(MouseKind::LeftPress, (1, 1), None));
+                pet.mouse_event(MouseKind::LeftPress, cell.0, cell.1);
+                assert_eq!(pet.life.mood, mood);
+                assert!(!pet.captures_press(MouseKind::LeftPress, cell, None));
+                pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
+            }
+            pet.hide(80, 24, &mut out);
+            let commands = std::str::from_utf8(&out).unwrap();
+            assert!(commands.contains(&format!("z={},c={expected_cols},r=5,", kitty::PANEL_Z)));
+            assert!(commands.is_ascii());
+            let mut grid = rsille_overlay::vt100::Parser::new(
+                24.try_into().unwrap(),
+                80.try_into().unwrap(),
+                0,
+            );
+            for row in 1..=24 {
+                grid.process(format!("\x1b[{row};1H{}", "v".repeat(79)).as_bytes());
+            }
+            let before = grid.screen().contents();
+            grid.process(&out);
+            assert_eq!(grid.screen().contents(), before);
         }
-        pet.hide(80, 24, &mut out);
-        let commands = std::str::from_utf8(&out).unwrap();
-        assert!(commands.contains(&format!("z={},c=14,r=5,", kitty::PANEL_Z)));
-        assert!(commands.is_ascii());
-        let mut grid =
-            rsille_overlay::vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
-        for row in 1..=24 {
-            grid.process(format!("\x1b[{row};1H{}", "v".repeat(79)).as_bytes());
-        }
-        let before = grid.screen().contents();
-        grid.process(&out);
-        assert_eq!(grid.screen().contents(), before);
     }
 
     #[test]
@@ -1122,7 +1145,7 @@ mod tests {
         let kitty = KittySprites::new().unwrap();
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
         for backend in [None, Some(&kitty)] {
-            let mut pet = Pet::new(&catalog, [Feature::Forage].into());
+            let mut pet = Pet::new(&catalog, [Feature::Forage].into(), Language::En);
             pet.kitty = backend;
             pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
             pet.life.foraging.as_mut().unwrap().hunger = 100;
@@ -1156,8 +1179,12 @@ mod tests {
 
     #[test]
     fn moving_and_hiding_the_pet_and_bubble_restores_shell_text() {
-        let catalog = crate::deepseek_pet::dialogue::Catalog::load(None).unwrap();
-        let mut pet = Pet::new(&catalog, [Feature::Speech, Feature::Roam].into());
+        let catalog = crate::deepseek_pet::dialogue::Catalog::load(Language::Zh, None).unwrap();
+        let mut pet = Pet::new(
+            &catalog,
+            [Feature::Speech, Feature::Roam].into(),
+            Language::Zh,
+        );
         let backing = rsille_overlay::screen::Screen::new(24, 80, (1, 1)).unwrap();
         pet.screen = Some(backing);
         let mut visible =
@@ -1205,7 +1232,7 @@ mod tests {
         let mut samples = [Vec::new(), Vec::new()];
         for first in [false, true, false, true, false] {
             for restore in [first, !first] {
-                let mut pet = Pet::new(&catalog, [Feature::Roam].into());
+                let mut pet = Pet::new(&catalog, [Feature::Roam].into(), Language::En);
                 pet.life.choice = 0;
                 if restore {
                     let mut screen = rsille_overlay::screen::Screen::new(40, 120, (1, 1)).unwrap();
@@ -1234,8 +1261,12 @@ mod tests {
 
     #[test]
     fn speech_and_mouse_work_together_at_a_fixed_position() {
-        let catalog = crate::deepseek_pet::dialogue::Catalog::load(None).unwrap();
-        let mut pet = Pet::new(&catalog, [Feature::Speech, Feature::Mouse].into());
+        let catalog = crate::deepseek_pet::dialogue::Catalog::load(Language::En, None).unwrap();
+        let mut pet = Pet::new(
+            &catalog,
+            [Feature::Speech, Feature::Mouse].into(),
+            Language::En,
+        );
         let mut out = Vec::new();
         pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
         let (col, row) = pet.last_frame.as_ref().unwrap().origin;
@@ -1302,7 +1333,7 @@ mod tests {
         let kitty = KittySprites::new().unwrap();
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
         for backend in [Some(&kitty), None] {
-            let mut pet = Pet::new(&catalog, [Feature::Mouse].into());
+            let mut pet = Pet::new(&catalog, [Feature::Mouse].into(), Language::En);
             pet.kitty = backend;
             pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
             choose_fish(&mut pet, 0);
@@ -1355,85 +1386,103 @@ mod tests {
     #[test]
     fn menu_actions_play_and_carry_or_cancel_a_treat() {
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
-        let mut pet = Pet::new(&catalog, [Feature::Mouse].into());
-        pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-        let (col, row) = pet.last_frame.as_ref().unwrap().origin;
-        let body = (col + 6, row + 3);
-        pet.mouse_event(MouseKind::LeftPress, body.0, body.1);
-        pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-        assert_eq!(pet.bubble.unwrap().text, "右键点我，一起玩");
-        pet.hint_until = Some(Instant::now());
-        pet.mouse_event(MouseKind::LeftPress, body.0, body.1);
-        pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-        assert!(pet.bubble.is_none());
+        for (lang, expected_hint) in [
+            (Language::Zh, "右键点我，一起玩"),
+            (Language::En, "Right-click me to play"),
+        ] {
+            let mut pet = Pet::new(&catalog, [Feature::Mouse].into(), lang);
+            pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+            let (col, row) = pet.last_frame.as_ref().unwrap().origin;
+            let body = (col + 6, row + 3);
+            pet.mouse_event(MouseKind::LeftPress, body.0, body.1);
+            pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+            assert_eq!(pet.bubble.unwrap().text, expected_hint);
+            pet.hint_until = Some(Instant::now());
+            pet.mouse_event(MouseKind::LeftPress, body.0, body.1);
+            pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+            assert!(pet.bubble.is_none());
 
-        for (offset, mood) in [(1, Mood::Bubbles), (2, Mood::Nap)] {
-            let menu = open_menu(&mut pet, 1);
-            pet.mouse_event(MouseKind::LeftPress, menu.x() + 3, menu.y() + 2 + offset);
-            pet.draw(1, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-            assert_eq!(pet.life.mood, mood);
-            assert!(pet.painted_menu.is_none() && pet.life.treat.is_none());
-        }
+            for (offset, mood) in [(1, Mood::Bubbles), (2, Mood::Nap)] {
+                let menu = open_menu(&mut pet, 1);
+                pet.mouse_event(MouseKind::LeftPress, menu.x() + 3, menu.y() + 2 + offset);
+                pet.draw(1, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+                assert_eq!(pet.life.mood, mood);
+                assert!(pet.painted_menu.is_none() && pet.life.treat.is_none());
+            }
 
-        pet.draw(60, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-        for cancel in [true, false] {
-            choose_fish(&mut pet, 61);
-            pet.mouse_event(MouseKind::Motion, 2, 2);
-            pet.draw(61, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-            assert!(pet.fish_icon.unwrap().contains(2, 2));
-            assert!(pet.life.treat.unwrap().state == TreatState::Carried);
-            if cancel {
-                pet.mouse_event(MouseKind::RightPress, 2, 2);
-                assert!(pet.life.treat.is_none() && !pet.menu_open);
-            } else {
-                pet.mouse_event(MouseKind::Motion, body.0, body.1);
-                pet.draw(62, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-                assert_eq!(pet.life.mood, Mood::EatFish);
-                assert!(pet.life.treat.is_none() && pet.fish_icon.is_none());
+            pet.draw(60, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+            for cancel in [true, false] {
+                choose_fish(&mut pet, 61);
+                pet.mouse_event(MouseKind::Motion, 2, 2);
+                pet.draw(61, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+                assert!(pet.fish_icon.unwrap().contains(2, 2));
+                assert!(pet.life.treat.unwrap().state == TreatState::Carried);
+                if cancel {
+                    pet.mouse_event(MouseKind::RightPress, 2, 2);
+                    assert!(pet.life.treat.is_none() && !pet.menu_open);
+                } else {
+                    pet.mouse_event(MouseKind::Motion, body.0, body.1);
+                    pet.draw(62, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+                    assert_eq!(pet.life.mood, Mood::EatFish);
+                    assert!(pet.life.treat.is_none() && pet.fish_icon.is_none());
+                }
             }
         }
     }
 
     #[test]
     fn menu_restores_text_and_releases_the_whale_if_resized_too_small() {
-        let mut pet = Pet::default();
-        pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
-        let area = open_menu(&mut pet, 0);
-        let (x, y) = (area.x() + 1, area.y() + 2);
-        let shell = format!("\x1b[{y};{x}H\x1b[32;45m鲸鱼在这里");
-        pet.screen = rsille_overlay::screen::Screen::new(24, 80, (1, 1));
-        pet.screen.as_mut().unwrap().feed(shell.as_bytes());
-        let mut visible =
-            rsille_overlay::vt100::Parser::new(24.try_into().unwrap(), 80.try_into().unwrap(), 0);
-        visible.process(shell.as_bytes());
-        let expected = visible.screen().clone();
-        pet.invalidate();
-        let mut out = Vec::new();
-        pet.draw(1, 80, 24, 10, 20, &mut out).unwrap();
-        visible.process(&out);
-        assert!(visible.screen().contents().contains("喂小鱼干"));
-        for row in area.y()..area.real_size().height {
-            for col in area.x()..area.real_size().width {
-                let cell = visible.screen().cell(row, col).unwrap();
-                assert_eq!(cell.bgcolor(), rsille_overlay::vt100::Color::Default);
+        let catalog = crate::deepseek_pet::dialogue::Catalog::default();
+        for (lang, expected_label) in [
+            (Language::Zh, "喂小鱼干"),
+            (Language::En, "Feed dried fish"),
+        ] {
+            let mut pet = Pet::new(
+                &catalog,
+                crate::deepseek_pet::Options::default().enabled_features(),
+                lang,
+            );
+            pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+            let area = open_menu(&mut pet, 0);
+            let (x, y) = (area.x() + 1, area.y() + 2);
+            let shell = format!("\x1b[{y};{x}H\x1b[32;45m鲸鱼在这里");
+            pet.screen = rsille_overlay::screen::Screen::new(24, 80, (1, 1));
+            pet.screen.as_mut().unwrap().feed(shell.as_bytes());
+            let mut visible = rsille_overlay::vt100::Parser::new(
+                24.try_into().unwrap(),
+                80.try_into().unwrap(),
+                0,
+            );
+            visible.process(shell.as_bytes());
+            let expected = visible.screen().clone();
+            pet.invalidate();
+            let mut out = Vec::new();
+            pet.draw(1, 80, 24, 10, 20, &mut out).unwrap();
+            visible.process(&out);
+            assert!(visible.screen().contents().contains(expected_label));
+            for row in area.y()..area.real_size().height {
+                for col in area.x()..area.real_size().width {
+                    let cell = visible.screen().cell(row, col).unwrap();
+                    assert_eq!(cell.bgcolor(), rsille_overlay::vt100::Color::Default);
+                }
             }
+            let label = visible.screen().cell(y - 1, area.x() + 2).unwrap();
+            assert_eq!(label.fgcolor(), rsille_overlay::vt100::Color::Default);
+            out.clear();
+            pet.hide(80, 24, &mut out);
+            visible.process(&out);
+            for col in area.x()..area.real_size().width {
+                assert_eq!(visible.screen().cell(y - 1, col), expected.cell(y - 1, col));
+            }
+            pet.draw(2, 8, 3, 10, 20, &mut Vec::new()).unwrap();
+            assert!(!pet.menu_open && pet.painted_menu.is_none());
         }
-        let label = visible.screen().cell(y - 1, area.x() + 2).unwrap();
-        assert_eq!(label.fgcolor(), rsille_overlay::vt100::Color::Default);
-        out.clear();
-        pet.hide(80, 24, &mut out);
-        visible.process(&out);
-        for col in area.x()..area.real_size().width {
-            assert_eq!(visible.screen().cell(y - 1, col), expected.cell(y - 1, col));
-        }
-        pet.draw(2, 8, 3, 10, 20, &mut Vec::new()).unwrap();
-        assert!(!pet.menu_open && pet.painted_menu.is_none());
     }
 
     #[test]
     fn command_gestures_work_without_speech_mouse_or_roaming() {
-        let catalog = crate::deepseek_pet::dialogue::Catalog::load(None).unwrap();
-        let mut pet = Pet::new(&catalog, [Feature::CommandReactions].into());
+        let catalog = crate::deepseek_pet::dialogue::Catalog::load(Language::En, None).unwrap();
+        let mut pet = Pet::new(&catalog, [Feature::CommandReactions].into(), Language::En);
         let mut out = Vec::new();
         pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
         let (col, row) = pet.last_frame.as_ref().unwrap().origin;
@@ -1449,7 +1498,7 @@ mod tests {
     #[test]
     fn anchored_foraging_only_eats_characters_within_reach() {
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
-        let mut pet = Pet::new(&catalog, [Feature::Forage].into());
+        let mut pet = Pet::new(&catalog, [Feature::Forage].into(), Language::En);
         pet.notice_food(1, 1);
         pet.life.update(0, 10, 5, 4, 3);
         assert_eq!(pet.life.update(60, 10, 5, 4, 3), None);
@@ -1525,7 +1574,7 @@ mod tests {
     #[test]
     fn fixed_whale_can_be_hand_fed_and_distant_treats_can_be_retrieved() {
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
-        let mut pet = Pet::new(&catalog, [Feature::Mouse].into());
+        let mut pet = Pet::new(&catalog, [Feature::Mouse].into(), Language::En);
         let mut out = Vec::new();
         pet.draw(0, 80, 24, 10, 20, &mut out).unwrap();
         let origin = pet.last_frame.as_ref().unwrap().origin;
@@ -1888,8 +1937,12 @@ mod tests {
     #[test]
     fn kitty_invalidate_placements_replaces_whale_panel_and_fish_without_reuploading() {
         let kitty = KittySprites::new().unwrap();
-        let catalog = crate::deepseek_pet::dialogue::Catalog::load(None).unwrap();
-        let mut pet = Pet::new(&catalog, [Feature::Mouse, Feature::Speech].into());
+        let catalog = crate::deepseek_pet::dialogue::Catalog::load(Language::En, None).unwrap();
+        let mut pet = Pet::new(
+            &catalog,
+            [Feature::Mouse, Feature::Speech].into(),
+            Language::En,
+        );
         pet.kitty = Some(&kitty);
         pet.notice_command(b'+', catalog.commands["ls"]);
         pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();

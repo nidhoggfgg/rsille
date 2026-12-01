@@ -4,7 +4,7 @@ use crate::deepseek_pet::{
     dialogue::Catalog,
     food::Food,
     pet::{KittySprites, Pet, FRAMES_PER_TICK},
-    Feature,
+    Feature, Language,
 };
 use rsille::render::raster_output::InlineRasterSession;
 use rsille_overlay::{
@@ -19,13 +19,18 @@ const FRAME_RATE: u64 = 10 * FRAMES_PER_TICK;
 
 /// Exit status of a direct command, otherwise 0.
 pub fn run(options: crate::deepseek_pet::Options) -> io::Result<i32> {
+    let lang = options.lang.resolve();
     let direct = !options.command.is_empty();
     if options
         .command
         .first()
         .is_some_and(|program| program.is_empty())
     {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "程序路径为空"));
+        let msg = match lang {
+            Language::En => "program path is empty",
+            Language::Zh => "程序路径为空",
+        };
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, msg));
     }
     let features = options.enabled_features();
     let command_events = !direct
@@ -33,7 +38,7 @@ pub fn run(options: crate::deepseek_pet::Options) -> io::Result<i32> {
     let forage = features.contains(&Feature::Forage);
     let capture_mouse = features.contains(&Feature::Mouse);
     let catalog = if command_events || options.commands.is_some() {
-        Catalog::load(options.commands.as_deref())?
+        Catalog::load(lang, options.commands.as_deref())?
     } else {
         Default::default()
     };
@@ -41,17 +46,22 @@ pub fn run(options: crate::deepseek_pet::Options) -> io::Result<i32> {
         .backend
         .negotiate_inline(None, Duration::from_millis(500))
         .map_err(|e| {
-            io::Error::new(
-                e.kind(),
-                format!("无法确认终端图形协议或字符格像素尺寸，未启动子进程：{e}"),
-            )
+            let msg = match lang {
+                Language::En => format!(
+                    "failed to detect terminal graphics protocol or cell pixel size; child process not started: {e}"
+                ),
+                Language::Zh => {
+                    format!("无法确认终端图形协议或字符格像素尺寸，未启动子进程：{e}")
+                }
+            };
+            io::Error::new(e.kind(), msg)
         })?;
     let kitty = if matches!(raster, InlineRasterSession::Kitty(_)) {
         Some(KittySprites::new()?)
     } else {
         None
     };
-    let mut pet = Pet::new(&catalog, features);
+    let mut pet = Pet::new(&catalog, features, lang);
     pet.kitty = kitty.as_ref();
     let mut overlay = PetOverlay::new(pet, &catalog, forage);
     let mut session = Session::new()
