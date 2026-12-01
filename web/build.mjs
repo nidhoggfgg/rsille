@@ -116,16 +116,61 @@ function githubHeaders(isApi) {
 }
 
 async function get(url, isApi = false) {
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        headers: githubHeaders(isApi),
+        signal: AbortSignal.timeout(90000),
+      });
+      if (response.ok) return response;
+      lastErr = new Error(`HTTP ${response.status} fetching ${url}`);
+      if (response.status < 500 && response.status !== 429) throw lastErr;
+    } catch (err) {
+      lastErr = err;
+      if (err?.message?.startsWith('HTTP 4') && !err.message.startsWith('HTTP 429')) throw err;
+    }
+    if (attempt < 3) await new Promise((r) => setTimeout(r, attempt * 1000));
+  }
+  throw lastErr;
+}
+
+async function fetchManifestIfPublished(version) {
+  if (!version || compareSemver(version, '0.1.2') <= 0) return null;
+  const url = `https://github.com/${repo}/releases/download/rsille-playground-v${version}/${manifest}`;
   const response = await fetch(url, {
-    headers: githubHeaders(isApi),
-    signal: AbortSignal.timeout(90000),
+    headers: githubHeaders(false),
+    signal: AbortSignal.timeout(30000),
   });
+  if (response.status === 404) return null;
   if (!response.ok) throw new Error(`HTTP ${response.status} fetching ${url}`);
-  return response;
+  return response.text();
 }
 
 // Companion releases share a repository with several independently versioned crates.
-async function latestBinaryRelease() {
+// Probe github.com directly first so Vercel builds never break on unauthenticated
+// api.github.com rate limits (60 req/hr per shared NAT IP).
+async function latestBinaryRelease(preferredVersion) {
+  const preferredSums = await fetchManifestIfPublished(preferredVersion);
+  if (preferredSums !== null) {
+    return { version: preferredVersion, sums: preferredSums };
+  }
+
+  try {
+    const atom = await (await get(`https://github.com/${repo}/releases.atom`)).text();
+    const candidates = new Set();
+    for (const match of atom.matchAll(/releases\/tag\/rsille-playground-v(\d+\.\d+\.\d+)/g)) {
+      if (compareSemver(match[1], '0.1.2') > 0) candidates.add(match[1]);
+    }
+    const sorted = [...candidates].sort((a, b) => compareSemver(b, a));
+    for (const version of sorted) {
+      const sums = await fetchManifestIfPublished(version);
+      if (sums !== null) return { version, sums };
+    }
+  } catch (err) {
+    console.warn(`Atom release lookup failed, falling back to GitHub API: ${err.message}`);
+  }
+
   let latest;
   for (let page = 1; ; page++) {
     const response = await get(`https://api.github.com/repos/${repo}/releases?per_page=100&page=${page}`, true);
@@ -138,15 +183,18 @@ async function latestBinaryRelease() {
       if (compareSemver(version, '0.1.2') <= 0) continue;
       if (!latest || compareSemver(version, latest) > 0) latest = version;
     }
-    if (releases.length < 100) return latest;
+    if (releases.length < 100) {
+      if (!latest) return null;
+      const sums = await (await get(`https://github.com/${repo}/releases/download/rsille-playground-v${latest}/${manifest}`)).text();
+      return { version: latest, sums };
+    }
   }
 }
 
-async function mirror(version, stage) {
+async function mirror(version, sums, stage) {
   const base = `https://github.com/${repo}/releases/download/rsille-playground-v${version}`;
   const dir = join(stage, 'files', version);
   await mkdir(dir, { recursive: true });
-  const sums = await (await get(`${base}/${manifest}`)).text();
   const checksums = new Map();
   for (const line of sums.trimEnd().split('\n')) {
     const entry = /^([a-f0-9]{64})  ([\w.-]+)$/.exec(line);
@@ -283,15 +331,17 @@ function renderTemplate(html, vars) {
 }
 
 const coreVersion = await readCargoVersion('Cargo.toml');
-const playgroundVersion = offline
-  ? await readCargoVersion('packages/rsille-playground/Cargo.toml')
-  : await latestBinaryRelease();
+const manifestPlaygroundVersion = await readCargoVersion('packages/rsille-playground/Cargo.toml');
+const releaseInfo = offline
+  ? { version: manifestPlaygroundVersion, sums: null }
+  : await latestBinaryRelease(manifestPlaygroundVersion);
+const playgroundVersion = releaseInfo?.version;
 
 await mkdir(join(root, 'target'), { recursive: true });
 const stage = await mkdtemp(join(root, 'target/site-stage-'));
 try {
-  if (playgroundVersion && !offline) {
-    await mirror(playgroundVersion, stage);
+  if (releaseInfo && !offline) {
+    await mirror(releaseInfo.version, releaseInfo.sums, stage);
   }
 
   // Copy static site assets
