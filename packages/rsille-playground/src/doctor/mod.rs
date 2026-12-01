@@ -303,6 +303,16 @@ pub fn terminal_notes(caps: &TerminalCaps) -> Vec<String> {
                     .to_owned(),
             );
         }
+        if caps.raster.has_sixel() {
+            let advice = if caps.raster.has_kitty() {
+                "use Kitty (--backend kitty / auto) for transparent overlays"
+            } else {
+                "transparent Sixel overlays cannot blend with the terminal background on iTerm2"
+            };
+            notes.push(format!(
+                "iTerm2's Sixel decoder ignores P2=1 transparency and fills unset pixels with opaque white, leaving white boxes and hollow trails in transparent overlays like rsille pet --backend sixel; {advice}."
+            ));
+        }
     } else if caps.terminal_name == "WezTerm" && caps.raster == RasterSupport::Both {
         notes.push(
             "WezTerm advertises both Kitty and Sixel; press 'b' or run --backend kitty|sixel to compare."
@@ -1006,7 +1016,17 @@ impl Draw for DoctorApp {
         // Bottom readiness / terminal notes bar
         let foot_y = size.height - 1;
         let notes = terminal_notes(&self.caps);
-        let (foot_text, foot_color) = if let Some(first) = notes.first() {
+        let featured_note = if self.caps.quirks.ambiguous_width != AmbiguousWidth::Wide
+            && matches!(self.active_session, Some(InlineRasterSession::Sixel(_)))
+        {
+            notes
+                .iter()
+                .find(|note| note.contains("Sixel decoder"))
+                .or_else(|| notes.first())
+        } else {
+            notes.first()
+        };
+        let (foot_text, foot_color) = if let Some(first) = featured_note {
             let suffix = if notes.len() > 1 {
                 "  (--plain for all notes)"
             } else {
@@ -1261,6 +1281,29 @@ mod tests {
         assert!(report.contains("Terminal Notes:"));
         assert!(report.contains("iTerm2"));
         assert!(report.contains("--backend sixel"));
+        assert!(report.contains("ignores P2=1 transparency"));
+        assert!(report.contains("rsille pet --backend sixel"));
+        assert!(report.contains("--backend kitty"));
+
+        let iterm_sixel_only = TerminalCaps {
+            terminal_name: "iTerm.app".to_owned(),
+            raster: RasterSupport::Sixel,
+            ..TerminalCaps::default()
+        };
+        let sixel_notes = terminal_notes(&iterm_sixel_only);
+        assert_eq!(sixel_notes.len(), 1);
+        assert!(sixel_notes[0].contains("ignores P2=1 transparency"));
+        assert!(!sixel_notes[0].contains("--backend kitty"));
+
+        let iterm_kitty_only = TerminalCaps {
+            terminal_name: "iTerm.app".to_owned(),
+            raster: RasterSupport::Kitty,
+            ..TerminalCaps::default()
+        };
+        let kitty_notes = terminal_notes(&iterm_kitty_only);
+        assert_eq!(kitty_notes.len(), 1);
+        assert!(kitty_notes[0].contains("translates Kitty"));
+        assert!(!kitty_notes[0].contains("P2=1"));
 
         let clean = TerminalCaps {
             terminal_name: "Ghostty".to_owned(),
