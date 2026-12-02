@@ -9,7 +9,7 @@ English · [中文](README_cn.md)
 
 Run **`rsille`** with no arguments to open the live **30 FPS interactive showcase launcher** and jump into any mode with a single keystroke — or launch any experience directly by name.
 
-[![Real-terminal demo of rsille pet floating over shell and Neovim](../../web/media/promo-cover-en.jpg)](https://rsille.vercel.app/?lang=en#overlay)
+[![Neovim editing rsille’s Rust source with the whale and its feeding menu over the editor](../../imgs/deepseek-pet-neovim.png)](https://rsille.vercel.app/?lang=en#overlay)
 
 > ▶ **[Watch the 72-second real-terminal demo on rsille.vercel.app](https://rsille.vercel.app/?lang=en#overlay)**
 
@@ -17,12 +17,12 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 
 | Command | What happens in your terminal | Works in |
 | --- | --- | --- |
-| [`rsille pet`](deepseek-pet/README.md) | Float an animated DeepSeek whale pet directly over your live shell (even over `nvim` / `vim` with zero flicker) — reacts to commands, chases treats, blows bubbles, and nibbles text. | Kitty / Sixel |
+| [`rsille pet`](deepseek-pet/README.md) | A whale that swims over your shell, reacts to commands, and lets you feed it. | Try kitty or Ghostty for Neovim. In Windows Terminal 1.22+, the pet reappears when you return to the shell. |
 | `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
 | `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
 | `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
 | `rsille hud` | Practical draggable HUD over your live shell: folder tree with one-click `cd here`, live command timer & exit badge, task checklist, and quick macros (`Ctrl+]` to exit). | Any terminal |
-| [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | Kitty / Sixel |
+| [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, WezTerm, iTerm2, foot, or Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
 

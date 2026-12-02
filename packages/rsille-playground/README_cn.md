@@ -9,7 +9,7 @@
 
 直接运行 **`rsille`** 即可打开 **30 FPS 互动展台**，实时预览并用一键进入任意玩法；也可以直接通过子命令直达对应体验。
 
-[![rsille pet 直接浮在终端与 Neovim 上方的实机演示封面](../../web/media/promo-cover-zh.jpg)](https://rsille.vercel.app/?lang=zh#overlay)
+[![在 Neovim 中编辑 rsille 的 Rust 源码，编辑区的鲸鱼旁展开了喂食菜单](../../imgs/deepseek-pet-neovim.png)](https://rsille.vercel.app/?lang=zh#overlay)
 
 > ▶ **[点击前往 rsille.vercel.app 观看 72 秒完整实机演示视频](https://rsille.vercel.app/?lang=zh#overlay)**
 
@@ -17,12 +17,12 @@
 
 | 命令 | 运行后能玩到什么 | 终端要求 |
 | --- | --- | --- |
-| [`rsille pet`](deepseek-pet/README_cn.md) | 在真实 shell（甚至 `nvim` / `vim`）上方养一只零闪烁互动小鲸鱼——看懂命令、追鱼干、吹泡泡、啃字符。 | Kitty / Sixel |
+| [`rsille pet`](deepseek-pet/README_cn.md) | 鲸鱼在 shell 里游动，会回应命令，也可以右键喂食。 | 在 Neovim 里可用 kitty 或 Ghostty。在 Windows Terminal 1.22+ 中，鲸鱼会在回到 shell 后重新出现。 |
 | `rsille voxel` *（别名 `craft`）* | 第一人称 3D 方块沙盒：漫步山丘、湖泊与木屋，挖掘搭建、自由飞行、切换昼夜。 | 任意真彩色终端 |
 | `rsille desk` *（别名 `lumen`）* | 桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、实时 3D 画布、流光特效、命令面板（`Ctrl+K`）与多主题。 | 任意真彩色终端 |
 | `rsille clockwork` | 132 个黄铜、钢与陶瓷零件实时拆解重组为步行机、扑翼机与机械花，支持磁力脉冲震散与拖拽旋转视角。 | 任意真彩色终端 |
 | `rsille hud` | 浮在真实 shell 角落的实用工具栏：可拖拽目录树（一键 `cd here`）、命令耗时徽章、待办清单与快捷宏（按 `Ctrl+]` 退出）。 | 任意终端 |
-| [`rsille draw`](function-plotter/README_cn.md) | 内联 2D/3D 数学函数绘图 REPL，支持极坐标、参数方程、旋转 3D 曲面与 `:grid` 多图布局*（`function-plotter` 别名）*。 | Kitty / Sixel |
+| [`rsille draw`](function-plotter/README_cn.md) | 内联 2D/3D 数学函数绘图 REPL，支持极坐标、参数方程、旋转 3D 曲面与 `:grid` 多图布局*（`function-plotter` 别名）*。 | kitty、Ghostty、WezTerm、iTerm2、foot 或 Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |
 | `rsille doctor` | 一键查看当前终端的图形支持情况，并同屏对比盲文、半块、四分块与原生像素渲染（支持 `--plain` 纯文本输出）。 | 任意终端 |
 
