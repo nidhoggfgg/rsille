@@ -45,8 +45,7 @@ impl Frame {
     }
 
     fn area(&self, cx: &Context<'_>, video_width: u16) -> Option<Area> {
-        let top = Mode::Expanded.height((cx.cols, cx.rows).into());
-        if cx.cols == 0 || cx.rows <= top {
+        if cx.cols == 0 || cx.rows <= 1 {
             return None;
         }
         let target = f32::from(video_width);
@@ -57,10 +56,10 @@ impl Frame {
         let fraction = (target / 640.0).min(1.0);
         let scale = scale
             .min((f32::from(cx.cols) * fraction).max(1.0) / cols)
-            .min((f32::from(cx.rows - top) * fraction).max(1.0) / rows);
+            .min((f32::from(cx.rows - 1) * fraction).max(1.0) / rows);
         let w = ((cols * scale).ceil() as u16).clamp(1, cx.cols);
-        let h = ((rows * scale).ceil() as u16).clamp(1, cx.rows - top);
-        Some(Area::new((cx.cols - w, top).into(), (w, h).into()))
+        let h = ((rows * scale).ceil() as u16).clamp(1, cx.rows - 1);
+        Some(Area::new((cx.cols - w, 0).into(), (w, h).into()))
     }
 }
 
@@ -219,11 +218,7 @@ impl Overlay for Video {
             Mode::Expanded
         };
         if (self.player.is_some() || self.error.is_some()) && cx.cols > 0 && cx.rows > 0 {
-            let area = Toolbar::area(
-                (cx.cols, cx.rows).into(),
-                picture_area.map_or(0, |a| a.width()),
-                mode,
-            );
+            let area = Toolbar::area((cx.cols, cx.rows).into(), picture_area, mode);
             let spinner = if mode == Mode::Opening {
                 (cx.elapsed().as_millis() / 120 % 10) as usize
             } else {
@@ -337,10 +332,21 @@ mod tests {
             pixels: vec![],
         };
         let enlarged = frame.area(&cx, 960).unwrap();
-        assert_eq!(enlarged, Area::new((24, 4).into(), (96, 27).into()));
+        assert_eq!(enlarged, Area::new((24, 0).into(), (96, 27).into()));
         frame.width = 960;
         frame.height = 540;
         assert_eq!(frame.area(&cx, 960), Some(enlarged));
+
+        cx.cell.width = 14;
+        cx.cell.height = 32;
+        for zoom in WATCH_WIDTHS {
+            let picture = frame.area(&cx, zoom).unwrap();
+            let footer = Toolbar::area((cx.cols, cx.rows).into(), Some(picture), Mode::Expanded);
+            assert_eq!(footer.x(), picture.x());
+            assert_eq!(footer.width(), picture.width());
+            assert_eq!(footer.y(), picture.y() + picture.height());
+            assert_eq!(footer.height(), 1);
+        }
 
         cx.cols = 10;
         cx.rows = 2;

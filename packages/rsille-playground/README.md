@@ -40,7 +40,7 @@ Watch opens an interactive shell in the current directory. The video sits in the
 
 Click the timeline to seek, or drag to preview a time and release to jump there. Scrubbing a paused video keeps it paused. The timeline supports seekable videos with a known duration.
 
-Click `+` or `−` above the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click **Fold** to fold the picture into one row while audio continues, then click **▸ Watch** to restore the previous size.
+Click `+` or `−` below the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click **▴** to fold the picture into one row while audio continues, then click **▸ Watch** to restore the previous size.
 
 ## Installation
 
