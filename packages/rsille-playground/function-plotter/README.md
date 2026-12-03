@@ -19,10 +19,10 @@ Run from the repository root (the frame directory and snapshot file must not exi
 ```sh
 rsille function-plotter --snapshot target/function-plotter-snapshot.ppm
 rsille function-plotter --frames target/function-plotter-preview-frames
-ffmpeg -n -framerate 15 -i target/function-plotter-preview-frames/%04d.ppm -filter_complex "[0:v]split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer:bayer_scale=3" -loop 0 -final_delay 7 packages/rsille-playground/function-plotter/preview-new.gif
+ffmpeg -n -framerate 15 -i target/function-plotter-preview-frames/%04d.ppm -filter_complex "[0:v]scale=664:344:flags=area,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none" -loop 0 -final_delay 7 packages/rsille-playground/function-plotter/preview-new.gif
 ```
 
-The export produces 90 PPM images at 996×516 pixels: a 6-second loop at 15 FPS.
+The exporter writes 90 PPM frames at 996×516. The README preview scales them to 664×344 and loops every 6 seconds at 15 FPS.
 One full turn excludes the repeated endpoint and rotates at approximately
 1.05 radians/second, faster than the live preview.
 FFmpeg is only needed to assemble the GIF. `--frames` and `--snapshot` are standalone

@@ -1,6 +1,6 @@
 //! Typst block math displayed directly through rsille's raster widget.
 
-use std::{error::Error, sync::Arc};
+use std::{error::Error, sync::Arc, time::Duration};
 
 use rsille::tui::prelude::*;
 use rsille_typst::{MathRenderer, RenderOptions};
@@ -9,6 +9,7 @@ const DEFAULT_FORMULA: &str = "sum_(k=1)^n k = frac(n(n+1), 2)";
 const HELP: &str = "Typst block formula — direct terminal display
 
 Usage: formula [OPTIONS] ['Typst math contents']
+  --backend MODE       auto (default), kitty or sixel
   --cell-pixels WxH    Measured physical pixels per character cell
   --force-cell-pixels  Confirm a measured override equal to the terminal grid
   --headless           Check the same widget/Runtime in memory, without TTY I/O
@@ -18,32 +19,16 @@ Usage: formula [OPTIONS] ['Typst math contents']
 q / Esc quits. Formula defaults to sum_(k=1)^n k = frac(n(n+1), 2).
 Use Typst math contents, without surrounding dollar signs; not LaTeX.
 Inline on the normal screen, without mouse capture or an alternate screen.
-Original pixels are never enlarged: reserve formula-sized rows plus a title.
-Narrow/short terminals clip the formula; resize reveals it again, without reflow.
-The framework caps inline content at 50 rows and reserves Sixel bottom guards.
-
-Interactive output always uses Sixel, including with no arguments.
-Running interactively assumes your terminal AND multiplexer support Sixel,
-local EL 2 graphics erasure, images following text scrolling, stable palettes,
-non-scrolling positioned output, and
-transparent padding in partial final six-pixel bands. No capability detection.
-Sixel support is built in. Unsupported raster output errors rather than degrading to text.
-
-Cell pixels are ONE character cell's physical width x height, NOT columns x rows,
-window pixels or font points. Dimensions: 1..=1024, area <=65536.
-Without an override, CellPixels::resolve calls CellPixels::probe before any input
-reader: OS metrics first, then a CSI 16 t query on Unix or Windows with a 500 ms timeout.
-Queries require terminal stdin/stdout. If discovery fails, supply measured --cell-pixels WxH.
-Overrides skip probing. A grid-sized override requires --force-cell-pixels.
-Metrics are stored once; restart after font/DPI changes. Queries do not detect
-Sixel support and may consume unrelated input; late replies may reach the reader.
---headless alone checks metadata without probing, using synthetic 10x20 layout
-metrics. Adding --cell-pixels selects in-memory Sixel encoding; it never probes.
-Synthetic metrics are
-suitable for checks only; headless does not certify a real terminal.";
+The overlay uses the formula's natural size and clips to narrow or short terminals.
+Auto negotiates Kitty first, then advertised Sixel. Explicit modes assume support.
+Sixel requires safe positioned graphics, local line erasure and transparent band padding.
+Cell pixels are the physical dimensions of one character cell. If measurement
+fails, supply --cell-pixels WxH. Restart after font or DPI changes.
+Headless mode never probes. Supply cell pixels to also check encoded output.";
 
 #[derive(Default, Debug)]
 struct Options {
+    backend: Option<RasterBackend>,
     pixels: Option<CellPixels>,
     force_cell_pixels: bool,
     headless: bool,
@@ -65,6 +50,9 @@ impl Options {
             }
             match argument.as_str() {
                 "--" => literal = true,
+                "--backend" => {
+                    options.backend = Some(args.next().ok_or("--backend needs a mode")?.parse()?)
+                }
                 "--cell-pixels" => {
                     let value = args.next().ok_or("--cell-pixels needs WxH")?;
                     let (width, height) = value.split_once('x').ok_or("cell pixels must be WxH")?;
@@ -86,28 +74,73 @@ impl Options {
         Ok(options)
     }
 
-    fn config(&self, grid: (u16, u16)) -> Result<RasterOutput, String> {
-        if self.headless && self.pixels.is_none() {
-            return Ok(RasterOutput::default());
+    fn session(&self, grid: (u16, u16)) -> Result<Option<InlineRasterSession>, Box<dyn Error>> {
+        if let Some(pixels) = self.pixels {
+            CellPixels::resolve(Some(pixels))?;
+            if (pixels.width, pixels.height) == grid && !self.force_cell_pixels {
+                return Err("--cell-pixels matches columns x rows; confirm measured values with --force-cell-pixels".into());
+            }
         }
-
-        // resolve(None) probes before App::run starts its input reader. An explicit
-        // override is validated without OS lookup or terminal queries.
-        let pixels = CellPixels::resolve(self.pixels).map_err(|error| error.to_string())?;
-        if self.pixels.is_some() && (pixels.width, pixels.height) == grid && !self.force_cell_pixels
-        {
-            return Err("--cell-pixels matches columns x rows, not usually physical cell pixels; confirm measured values with --force-cell-pixels".into());
+        let backend = self.backend.unwrap_or(RasterBackend::Auto);
+        if self.headless {
+            return Ok(self.pixels.map(|pixels| match backend {
+                RasterBackend::Sixel => InlineRasterSession::Sixel(pixels),
+                _ => InlineRasterSession::Kitty(pixels),
+            }));
         }
-        Ok(RasterOutput {
-            capabilities: RasterCapabilities {
-                sixel: true,
-                reliable_erase: false,
-                reliable_inline_erase: true,
-                no_scroll: true,
-                cell_pixels: Some(pixels),
-            },
-        })
+        Ok(Some(match backend {
+            RasterBackend::Auto => {
+                backend.negotiate_inline(self.pixels, Duration::from_millis(500))?
+            }
+            RasterBackend::Kitty => InlineRasterSession::Kitty(CellPixels::resolve(self.pixels)?),
+            RasterBackend::Sixel => InlineRasterSession::Sixel(CellPixels::resolve(self.pixels)?),
+        }))
     }
+}
+
+// MathRenderer exposes composited RGB. Rendering over black and white recovers
+// coverage even for custom-colored ink. RasterCanvas has a binary opacity mask.
+fn render_formula(
+    renderer: &MathRenderer,
+    formula: &str,
+    pixels: CellPixels,
+) -> Result<RasterCanvas, Box<dyn Error>> {
+    let options = RenderOptions {
+        foreground: Rgb(245, 245, 245),
+        background: Rgb(0, 0, 0),
+        ..RenderOptions::default()
+    };
+    let dark = renderer.render_with_diagnostics(formula, &options)?;
+    for warning in dark.warnings {
+        eprintln!("Typst warning: {}", warning.message);
+    }
+    let light = renderer.render(
+        formula,
+        &RenderOptions {
+            background: Rgb(255, 255, 255),
+            ..options
+        },
+    )?;
+    // Pad the final partial cell here: Original scale otherwise letterboxes it
+    // with an opaque color outside the source image.
+    let mut canvas = RasterCanvas::new_transparent(
+        light.width().next_multiple_of(u32::from(pixels.width)),
+        light.height().next_multiple_of(u32::from(pixels.height)),
+    )?;
+    for (i, (&Rgb(r, g, b), white)) in dark.canvas.pixels().iter().zip(light.pixels()).enumerate() {
+        let alpha = 255 - white.0.saturating_sub(r);
+        if alpha >= 128 {
+            let straight = |c: u8| {
+                ((u32::from(c) * 255 + u32::from(alpha) / 2) / u32::from(alpha)).min(255) as u8
+            };
+            canvas.set_pixel(
+                (i as u32 % light.width()) as i32,
+                (i as u32 / light.width()) as i32,
+                Rgb(straight(r), straight(g), straight(b)),
+            );
+        }
+    }
+    Ok(canvas)
 }
 
 struct State {
@@ -116,15 +149,20 @@ struct State {
 }
 
 // Headless metadata checks use synthetic cell dimensions, never terminal discovery.
-fn formula_size(canvas: &RasterCanvas, config: RasterOutput) -> (u16, u16) {
-    let pixels = config.capabilities.cell_pixels.unwrap_or(CellPixels {
-        width: 10,
-        height: 20,
-    });
-    (
-        canvas.width().div_ceil(u32::from(pixels.width)) as u16,
-        canvas.height().div_ceil(u32::from(pixels.height)) as u16,
-    )
+fn cell_pixels(session: Option<InlineRasterSession>) -> CellPixels {
+    session
+        .map(InlineRasterSession::cell_pixels)
+        .unwrap_or(CellPixels {
+            width: 10,
+            height: 20,
+        })
+}
+
+fn formula_size(canvas: &RasterCanvas, session: Option<InlineRasterSession>) -> (u16, u16) {
+    cell_pixels(session)
+        .size_for_pixels(canvas.width(), canvas.height())
+        .expect("validated cell metrics and bounded Typst dimensions")
+        .into()
 }
 
 #[derive(Clone)]
@@ -133,53 +171,73 @@ enum Msg {
 }
 
 fn view(state: &State) -> impl Widget<Msg> {
-    col().child(label("Typst / Sixel / q or Esc: quit")).child(
-        raster_canvas(Arc::clone(&state.canvas))
-            .key("formula")
-            .scale(RasterScale::Original)
-            .fixed(state.formula_size.0, state.formula_size.1),
+    // A root flex paints its surface across the row. A stack leaves it untouched.
+    stack().child(
+        col().key("layout").align_items(AlignItems::Start).child(
+            raster_canvas(Arc::clone(&state.canvas))
+                .key("formula")
+                .overlay()
+                .scale(RasterScale::Original)
+                .align_x(RasterAlign::Start)
+                .align_y(RasterAlign::Start)
+                .fixed(state.formula_size.0, state.formula_size.1),
+        ),
     )
 }
 
-fn application(state: State, config: RasterOutput, size: (u16, u16)) -> Runtime<State, Msg> {
-    App::new(state)
+fn application(
+    state: State,
+    session: Option<InlineRasterSession>,
+    size: (u16, u16),
+) -> Runtime<State, Msg> {
+    let app = App::new(state)
         .mode(Mode::Inline)
         .disable_mouse_capture()
         .with_motion_policy(MotionPolicy::disabled())
-        .raster_output(config)
         .with_quit_key(KeyCode::Esc)
-        .on_key(KeyCode::Char('q'), || Msg::Quit)
-        .update(|_: &mut State, Msg::Quit, ctx: &mut UpdateCtx<Msg>| ctx.exit())
-        .view(view)
-        .build()
-        .size(size.0, size.1)
+        .on_key(KeyCode::Char('q'), || Msg::Quit);
+    match session {
+        Some(session) => app.inline_raster_session(session),
+        None => app,
+    }
+    .update(|_: &mut State, Msg::Quit, ctx: &mut UpdateCtx<Msg>| ctx.exit())
+    .view(view)
+    .build()
+    .size(size.0, size.1)
 }
 
 // Exercise the same renderer used by the terminal loop, not just layout metadata.
 fn check_output(
     frame: &rsille::render::buffer::Buffer,
-    config: RasterOutput,
+    session: InlineRasterSession,
 ) -> Result<(), Box<dyn Error>> {
     use rsille::render::{area::Size, buffer::Buffer, chunk::Chunk, Builder, Draw, DrawErr};
     struct Snapshot(Buffer);
     impl Draw for Snapshot {
         fn draw(&mut self, mut target: Chunk) -> Result<Size, DrawErr> {
             for (x, y, cell) in self.0.all_cells() {
-                if let Some(raster) = self.0.raster_at((x, y).into()) {
-                    target.set_raster_cell(x, y, raster.clone())?;
-                } else {
-                    target.set_forced(x, y, cell.content.clone())?;
-                }
+                target.set_forced(x, y, cell.content.clone())?;
+            }
+            for (x, y, raster) in self.0.overlay_cells() {
+                target.overlay_raster_cell(x, y, raster.clone())?;
             }
             Ok(self.0.size())
         }
     }
+    assert!(frame.raster_cells().next().is_none());
+    assert!(frame.overlay_cells().next().is_some());
+    assert!(frame.all_cells().all(|(_, _, cell)| cell
+        .content
+        .style
+        .colors
+        .and_then(|c| c.background)
+        .is_none()));
     let mut bytes = Vec::new();
     let mut renderer = Builder::new()
         .size(frame.size().into())
         .inline_mode(true)
         .inline_max_height(frame.size().height)
-        .raster_output(config)
+        .inline_raster_session(session)
         .build_render(Snapshot(frame.clone()), &mut bytes);
     renderer.render()?;
     let stats = renderer.raster_stats();
@@ -193,49 +251,53 @@ fn check_output(
     for forbidden in [b"\x1b[?1049h".as_slice(), b"\x1b[?1000h", b"\x1b[2J"] {
         assert!(!bytes.windows(forbidden.len()).any(|part| part == forbidden));
     }
-    {
-        assert_eq!(stats.tiles_sent, frame.raster_cells().count() as u64);
-        assert!(bytes.windows(2).any(|part| part == b"\x1bP"));
-        assert!(bytes.windows(2).any(|part| part == b"\x1b\\"));
-    }
+    let prefix = if matches!(session, InlineRasterSession::Kitty(_)) {
+        b"\x1b_G".as_slice()
+    } else {
+        b"\x1bP"
+    };
+    assert!(bytes.windows(prefix.len()).any(|part| part == prefix));
     Ok(())
 }
 
-fn headless(canvas: Arc<RasterCanvas>, config: RasterOutput) -> Result<(), Box<dyn Error>> {
-    let formula_size = formula_size(&canvas, config);
-    let rows = formula_size.1.saturating_add(1).min(50);
+fn headless(
+    canvas: Arc<RasterCanvas>,
+    session: Option<InlineRasterSession>,
+) -> Result<(), Box<dyn Error>> {
+    let formula_size = formula_size(&canvas, session);
+    let rows = formula_size.1.min(50);
     for key in [KeyCode::Char('q'), KeyCode::Esc] {
         let mut runtime = application(
             State {
                 canvas: Arc::clone(&canvas),
                 formula_size,
             },
-            config,
+            session,
             (100, rows.min(29)),
         );
         runtime.step(&[])?;
         assert!(runtime.frame().has_raster());
-        if config.capabilities.sixel {
-            check_output(runtime.frame(), config)?;
+        if let Some(session) = session {
+            check_output(runtime.frame(), session)?;
         }
         let bounds = runtime
-            .bounds(&WidgetPath::root().child("formula"))
+            .bounds(&WidgetPath::root().child("layout").child("formula"))
             .unwrap();
         assert_eq!(bounds.size().width, formula_size.0.min(100));
-        assert_eq!(bounds.size().height, formula_size.1.min(rows.min(29) - 1));
+        assert_eq!(bounds.size().height, formula_size.1.min(rows.min(29)));
         runtime.step(&[Event::Resize(12, rows.min(15))])?;
         assert!(runtime.frame().has_raster());
-        if config.capabilities.sixel {
-            check_output(runtime.frame(), config)?;
+        if let Some(session) = session {
+            check_output(runtime.frame(), session)?;
         }
         runtime.step(&[Event::Resize(100, rows.min(29))])?;
-        if config.capabilities.sixel {
-            check_output(runtime.frame(), config)?;
+        if let Some(session) = session {
+            check_output(runtime.frame(), session)?;
         }
         runtime.step(&[Event::Key(key.into())])?;
         assert!(runtime.exit_reason().is_some());
     }
-    println!("Headless checks passed: inline, natural size {formula_size:?}, content cap {rows} rows, no alternate screen/mouse/global erase; Typst -> RasterCanvas -> App/raster_canvas, resize and q/Esc; Sixel configurations additionally check encoded output and unchanged-frame reuse. Real terminal behavior was not tested.");
+    println!("Headless checks passed: inline, natural size {formula_size:?}, content cap {rows} rows, no alternate screen/mouse/global erase; Typst -> RasterCanvas -> App/raster_canvas, resize and q/Esc; native configurations additionally check encoded output and unchanged-frame reuse. Real terminal behavior was not tested.");
     Ok(())
 }
 
@@ -250,28 +312,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     } else {
         crossterm::terminal::size()?
     };
-    let config = options.config(size)?;
+    let session = options.session(size)?;
 
     // Fixed, explicit font assets; no system font search or runtime downloads.
     let renderer = MathRenderer::new(typst_assets::fonts(), "New Computer Modern Math")?;
-    let result = renderer.render_with_diagnostics(
+    let canvas = Arc::new(render_formula(
+        &renderer,
         options.formula.as_deref().unwrap_or(DEFAULT_FORMULA),
-        &RenderOptions::default(),
-    )?;
-    for warning in result.warnings {
-        eprintln!("Typst warning: {}", warning.message);
-    }
-    let canvas = Arc::new(result.canvas);
+        cell_pixels(session),
+    )?);
     if options.headless {
-        headless(canvas, config)
+        headless(canvas, session)
     } else {
-        let formula_size = formula_size(&canvas, config);
+        let formula_size = formula_size(&canvas, session);
         application(
             State {
                 canvas,
                 formula_size,
             },
-            config,
+            session,
             size,
         )
         .run()?;
@@ -295,17 +354,16 @@ mod tests {
             .render(DEFAULT_FORMULA, &RenderOptions::default())
             .unwrap();
         for (width, height) in [(10, 20), (8, 18), (1, 1)] {
-            let mut config = RasterOutput::default();
-            config.capabilities.cell_pixels = Some(CellPixels { width, height });
+            let session = Some(InlineRasterSession::Kitty(CellPixels { width, height }));
             assert_eq!(
-                formula_size(&canvas, config),
+                formula_size(&canvas, session),
                 (
                     canvas.width().div_ceil(u32::from(width)) as u16,
                     canvas.height().div_ceil(u32::from(height)) as u16,
                 )
             );
         }
-        headless(Arc::new(canvas), RasterOutput::default()).unwrap();
+        headless(Arc::new(canvas), None).unwrap();
     }
 
     #[test]
@@ -326,57 +384,51 @@ mod tests {
     }
 
     #[test]
-    fn default_and_custom_formula_reach_native_output() {
+    fn gaussian_integral_reaches_both_native_backends_with_transparency() {
         let renderer =
             MathRenderer::new(typst_assets::fonts(), "New Computer Modern Math").unwrap();
-        let config = options(&["--headless", "--cell-pixels", "10x20"])
-            .unwrap()
-            .config((100, 30))
-            .unwrap();
-        for formula in [DEFAULT_FORMULA, "integral_0^1 x^2 dif x = frac(1, 3)"] {
-            let canvas = renderer.render(formula, &RenderOptions::default()).unwrap();
-            headless(Arc::new(canvas), config).unwrap();
+        let canvas = Arc::new(
+            render_formula(
+                &renderer,
+                "integral_(-infinity)^infinity e^(-x^2) dif x = sqrt(pi)",
+                cell_pixels(None),
+            )
+            .unwrap(),
+        );
+        assert!((0..canvas.height())
+            .any(|y| (0..canvas.width()).any(|x| canvas.visible_pixel(x, y).is_none())));
+        assert!((0..canvas.height())
+            .any(|y| (0..canvas.width()).any(|x| canvas.visible_pixel(x, y).is_some())));
+        for mode in ["kitty", "sixel"] {
+            let session = options(&["--backend", mode, "--headless", "--cell-pixels", "10x20"])
+                .unwrap()
+                .session((100, 30))
+                .unwrap();
+            headless(Arc::clone(&canvas), session).unwrap();
         }
     }
 
     #[test]
-    fn native_mode_is_strict_and_headless_never_probes() {
-        let metadata = options(&["--headless"]).unwrap().config((100, 30)).unwrap();
-        assert!(!metadata.capabilities.sixel);
-        assert!(metadata.capabilities.cell_pixels.is_none());
-        let config = |pixels: &str| {
-            options(&["--headless", "--cell-pixels", pixels])
-                .unwrap()
-                .config((100, 30))
-        };
-        assert!(config("0x18").is_err());
-        assert!(config("100x30").is_err());
-        {
-            let interactive = options(&["--cell-pixels", "10x20"])
-                .unwrap()
-                .config((100, 30))
-                .unwrap();
-            assert!(interactive.capabilities.sixel);
-            let native = config("10x20").unwrap();
-            assert!(native.capabilities.sixel);
-            assert!(native.capabilities.reliable_inline_erase);
-            assert!(!native.capabilities.reliable_erase);
-            assert_eq!(
-                native.capabilities.cell_pixels,
-                Some(CellPixels {
-                    width: 10,
-                    height: 20
-                })
-            );
-            assert!(options(&[
-                "--headless",
-                "--cell-pixels",
-                "100x30",
-                "--force-cell-pixels"
-            ])
+    fn headless_validates_metrics_without_probing() {
+        assert!(options(&["--headless"])
             .unwrap()
-            .config((100, 30))
-            .is_ok());
+            .session((100, 30))
+            .unwrap()
+            .is_none());
+        for pixels in ["0x18", "100x30"] {
+            assert!(options(&["--headless", "--cell-pixels", pixels])
+                .unwrap()
+                .session((100, 30))
+                .is_err());
         }
+        assert!(options(&[
+            "--headless",
+            "--cell-pixels",
+            "100x30",
+            "--force-cell-pixels"
+        ])
+        .unwrap()
+        .session((100, 30))
+        .is_ok());
     }
 }

@@ -17,10 +17,10 @@
 ```sh
 rsille function-plotter --snapshot target/function-plotter-snapshot.ppm
 rsille function-plotter --frames target/function-plotter-preview-frames
-ffmpeg -n -framerate 15 -i target/function-plotter-preview-frames/%04d.ppm -filter_complex "[0:v]split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer:bayer_scale=3" -loop 0 -final_delay 7 packages/rsille-playground/function-plotter/preview-new.gif
+ffmpeg -n -framerate 15 -i target/function-plotter-preview-frames/%04d.ppm -filter_complex "[0:v]scale=664:344:flags=area,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none" -loop 0 -final_delay 7 packages/rsille-playground/function-plotter/preview-new.gif
 ```
 
-导出 90 张 996×516 的 PPM 图片，按 15 FPS 合成为 6 秒循环动画。
+导出器生成 90 张 996×516 的 PPM 图片。README 预览将它们缩小到 664×344，以每秒 15 帧循环播放 6 秒。
 一圈不重复末帧，旋转速度约为 1.05 弧度/秒，比正常实时预览更快。
 FFmpeg 仅用于合成 GIF；生成图片无需 FFmpeg。`--frames` 和 `--snapshot` 是独立命令，不能组合其他选项。
 中间图片约占 139 MB，合成完成后可删除帧目录。仓库自带的 `preview.gif` 使用上述设置。
