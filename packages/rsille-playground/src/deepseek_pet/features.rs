@@ -13,6 +13,6 @@ pub enum Feature {
     Typing,
     /// Startle when the terminal bell rings.
     Bell,
-    /// Eat recently printed characters within reach.
+    /// Bite chunks of command output and nibble echoed prompt input within reach.
     Forage,
 }

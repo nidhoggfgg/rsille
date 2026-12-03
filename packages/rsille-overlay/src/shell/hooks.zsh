@@ -18,6 +18,7 @@ _rsille_overlay_exec() {
   _rsille_overlay_running=1
   _rsille_overlay_line=''
   local line=${1:-$3}
+  @{OUTPUT_START}@
   _rsille_overlay_send "x${line[1,4097]}"
 }
 
@@ -25,6 +26,7 @@ _rsille_overlay_prompt() {
   local result=$?
   emulate -L zsh
   if [[ -n $_rsille_overlay_running ]]; then
+    @{OUTPUT_END}@
     _rsille_overlay_send "d$result"
   fi
   _rsille_overlay_running=''

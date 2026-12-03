@@ -250,8 +250,17 @@ impl Terminal {
             match self.master.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
+                    let previous = self.raw.len();
                     self.raw.extend_from_slice(&buffer[..n]);
                     self.grid.process(&buffer[..n]);
+                    // fish ends its startup probes with DA1 and waits for the
+                    // terminal's reply before displaying the first prompt.
+                    for query in [b"\x1b[0c".as_slice(), b"\x1b[c"] {
+                        let start = previous.saturating_sub(query.len() - 1);
+                        if self.raw[start..].windows(query.len()).any(|s| s == query) {
+                            self.master.write_all(b"\x1b[?62;4c").unwrap();
+                        }
+                    }
                 }
             }
         }

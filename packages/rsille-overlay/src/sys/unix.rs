@@ -91,11 +91,13 @@ pub struct Hooks {
 }
 
 impl Hooks {
-    pub fn prepare(shell: &Path) -> io::Result<Option<Self>> {
-        Ok(shell::Hooks::prepare(shell)?.map(|(inner, sender)| Self {
-            inner,
-            sender: Some(sender),
-        }))
+    pub fn prepare(shell: &Path, mark_output: bool) -> io::Result<Option<Self>> {
+        Ok(
+            shell::Hooks::prepare(shell, mark_output)?.map(|(inner, sender)| Self {
+                inner,
+                sender: Some(sender),
+            }),
+        )
     }
 
     pub fn shell(&self) -> Shell {

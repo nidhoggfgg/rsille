@@ -10,22 +10,46 @@ __rsille_overlay_send() {
 # added to history, just before it runs.
 __rsille_overlay_exec() {
   local line
-  line=$(HISTTIMEFORMAT= builtin fc -ln -0 2>/dev/null)
+  if (( $# )); then
+    # fc does not yet expose the current entry in a Bash 3 DEBUG trap.
+    line=$(HISTTIMEFORMAT= builtin history 1)
+    line=${line#"${line%%[![:space:]]*}"}
+    line=${line#* }
+    line=${line:-$1}
+  else
+    line=$(HISTTIMEFORMAT= builtin fc -ln -0 2>/dev/null)
+  fi
   line=${line#"${line%%[![:space:]]*}"}
+  @{OUTPUT_START}@
   __rsille_overlay_send "x${line:0:4097}"
 }
 
 __rsille_overlay_prompt() {
   local result=$?
+  __rsille_overlay_ready=
   if [[ -n ${__rsille_overlay_ran-} ]]; then
     __rsille_overlay_ran=
+    @{OUTPUT_END}@
     __rsille_overlay_send "d$result"
   fi
   __rsille_overlay_send p
   return $result
 }
 
-# The subscript is evaluated in the interactive shell itself and marks a
-# command as started; the element is always unset, so it expands to nothing.
-PS0="${PS0-}"'${__rsille_overlay_null[__rsille_overlay_ran=1]-}$(__rsille_overlay_exec)'
 PROMPT_COMMAND="__rsille_overlay_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+if (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4) )); then
+    # The subscript marks a command as started in the interactive shell.
+    PS0="${PS0-}"'${__rsille_overlay_null[__rsille_overlay_ran=1]-}$(__rsille_overlay_exec)'
+elif [[ -z $(trap -p DEBUG) ]]; then
+    # Before Bash 4.4 (including macOS /bin/bash), PS0 is never expanded.
+    # Arm after the user's prompt hooks and report only the first command.
+    __rsille_overlay_debug() {
+        if [[ -n ${__rsille_overlay_ready-} && $1 != __rsille_overlay_prompt ]]; then
+            __rsille_overlay_ready=
+            __rsille_overlay_ran=1
+            __rsille_overlay_exec "$1"
+        fi
+    }
+    PROMPT_COMMAND="$PROMPT_COMMAND;__rsille_overlay_ready=1"
+    trap '__rsille_overlay_debug "$BASH_COMMAND"' DEBUG
+fi

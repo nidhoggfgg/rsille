@@ -62,7 +62,7 @@ pub fn run<O: Overlay + ?Sized>(
     }
     #[cfg(unix)]
     let mut hooks = if !direct && options.shell_events {
-        sys::Hooks::prepare(program.as_ref())?
+        sys::Hooks::prepare(program.as_ref(), options.mark_output)?
     } else {
         None
     };
@@ -319,6 +319,11 @@ pub fn run<O: Overlay + ?Sized>(
                     || ((!boundary.alternate || alt_repaint_pending) && batch.len() < CAP))
             {
                 overlay.draw(&mut cx!(now, boundary.alternate), &mut sprite)?;
+                if let Some(keys) = overlay.take_edit_keys() {
+                    if pending.is_empty() && !decoder.has_partial_report() {
+                        pending.extend(keys);
+                    }
+                }
                 alt_repaint_pending = false;
             }
             // Keep a scroll or synchronized editor clear and its placement repair

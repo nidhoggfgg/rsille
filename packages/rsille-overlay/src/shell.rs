@@ -26,7 +26,7 @@ pub struct Hooks {
 impl Hooks {
     /// Returns the hooks and the socket end the child must inherit, or `None`
     /// for shells without hooks.
-    pub fn prepare(shell: &Path) -> io::Result<Option<(Self, UnixDatagram)>> {
+    pub fn prepare(shell: &Path, mark_output: bool) -> io::Result<Option<(Self, UnixDatagram)>> {
         let kind = match shell.file_name().and_then(|name| name.to_str()) {
             Some("bash") => Shell::Bash,
             Some("fish") => Shell::Fish,
@@ -37,16 +37,27 @@ impl Hooks {
         events.set_nonblocking(true)?;
         sender.set_nonblocking(true)?;
         let fd = sender.as_raw_fd().to_string();
+        let script = |source: &str| {
+            let marks = if mark_output {
+                [
+                    r"builtin printf '\033]133;C\007'",
+                    r"builtin printf '\033]133;D\007'",
+                ]
+            } else {
+                ["", ""]
+            };
+            source
+                .replace("@{EVENT_FD}@", &fd)
+                .replace("@{OUTPUT_START}@", marks[0])
+                .replace("@{OUTPUT_END}@", marks[1])
+        };
         let startup = tempfile::Builder::new()
             .prefix("rsille-overlay-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()?;
         if kind == Shell::Bash {
             let rc = startup.path().join("bashrc");
-            fs::write(
-                &rc,
-                include_str!("shell/hooks.bash").replace("@{EVENT_FD}@", &fd),
-            )?;
+            fs::write(&rc, script(include_str!("shell/hooks.bash")))?;
             return Ok(Some((
                 Self {
                     events,
@@ -60,7 +71,7 @@ impl Hooks {
             )));
         }
         if kind == Shell::Fish {
-            let init = include_str!("shell/hooks.fish").replace("@{EVENT_FD}@", &fd);
+            let init = script(include_str!("shell/hooks.fish"));
             let script = startup.path().join("hooks.fish");
             fs::write(&script, init)?;
             // Single-quoted fish strings escape only backslash and single quote.
@@ -83,7 +94,7 @@ impl Hooks {
                 sender,
             )));
         }
-        let script = include_str!("shell/hooks.zsh").replace("@{EVENT_FD}@", &fd);
+        let script = script(include_str!("shell/hooks.zsh"));
         fs::write(
             startup.path().join(".zshenv"),
             include_str!("shell/startup.zshenv"),
@@ -154,7 +165,7 @@ mod tests {
     #[test]
     fn fish_hooks_report_commands_and_statuses() {
         let Ok(fish) = which("fish") else { return };
-        let (hooks, sender) = Hooks::prepare(&fish).unwrap().unwrap();
+        let (hooks, sender) = Hooks::prepare(&fish, false).unwrap().unwrap();
         assert_eq!(hooks.shell, Shell::Fish);
         let init = hooks.args[1].to_str().unwrap();
         // Run the hooks in a non-interactive fish with the events emitted by hand.

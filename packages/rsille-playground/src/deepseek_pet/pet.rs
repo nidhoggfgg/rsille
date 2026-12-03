@@ -5,10 +5,11 @@ mod menu;
 mod motion;
 mod sixel;
 mod speech;
+mod swallow;
 
 use crate::deepseek_pet::{
     animation::{self, SIDE},
-    food::{Treat, TreatState},
+    food::{chomp, Bite, Treat, TreatState},
     Feature, Language,
 };
 use behavior::{Life, Mood};
@@ -226,6 +227,7 @@ struct FrameKey {
     side: usize,
     frame: usize,
     bite: Option<FishBite>,
+    swallow_phase: Option<u16>,
     leftward: bool,
 }
 
@@ -240,6 +242,14 @@ struct WhaleGrab {
 pub struct Pet<'a> {
     pub kitty: Option<&'a KittySprites>,
     pub(crate) screen: Option<rsille_overlay::screen::Screen>,
+    // In --no-restore sessions the observer is used only for locating food.
+    pub(super) food_screen: Option<rsille_overlay::Screen>,
+    food_kind: Bite,
+    closing_on: Option<(u16, u16)>,
+    snack_swim: Option<swallow::Swim>,
+    // Kept across the temporary hide before a batch of child output.
+    mouth_position: Option<((u16, u16), Area)>,
+    pub(super) backspaces: u8,
     catalog: &'a crate::deepseek_pet::dialogue::Catalog,
     features: BTreeSet<Feature>,
     lang: Language,
@@ -286,6 +296,12 @@ impl<'a> Pet<'a> {
         let choice = std::collections::hash_map::RandomState::new().hash_one(()) as u32;
         Self {
             screen: None,
+            food_screen: None,
+            food_kind: Bite::Cell,
+            closing_on: None,
+            snack_swim: None,
+            mouth_position: None,
+            backspaces: 0,
             kitty: None,
             life: Life::new(choice, &features),
             motion: Motion::default(),
@@ -507,13 +523,81 @@ impl<'a> Pet<'a> {
     }
 
     /// Replace the latest edible output cell (one-based terminal coordinates).
+    #[cfg(test)]
     pub fn notice_food(&mut self, col: u16, row: u16) {
+        self.offer_food((col, row), Bite::Cell);
+    }
+
+    pub(super) fn foraging_position(&self, cols: u16, rows: u16) -> ((u16, u16), Area) {
+        let viewport: Area =
+            rsille::render::area::Size::from((cols.saturating_sub(1), rows)).into();
+        let (mouth, footprint) = self
+            .mouth_position
+            .unwrap_or(((cols.saturating_sub(1), rows), viewport));
+        let reach = if self.features.contains(&Feature::Roam) && self.life.manual_origin.is_none() {
+            viewport
+        } else {
+            footprint.clamp_to(&viewport).unwrap_or_default()
+        };
+        (mouth, reach)
+    }
+
+    /// Removing the nearby text is expected during a sweep. Finish the current
+    /// bite while its row still belongs to the command, then look for new food.
+    pub(super) fn continue_output_bite(&mut self, rows: Option<&std::ops::Range<u16>>) -> bool {
+        let (Some((_, row)), Bite::Output { .. }) = (self.closing_on, self.food_kind) else {
+            return false;
+        };
+        let Some(rows) = rows.filter(|rows| rows.contains(&(row - 1))) else {
+            self.closing_on = None;
+            return false;
+        };
+        self.food_kind = Bite::Output {
+            first: rows.start + 1,
+            last: rows.end,
+        };
+        true
+    }
+
+    pub(super) fn offer_food(&mut self, cell: (u16, u16), kind: Bite) {
         if let Some(foraging) = &mut self.life.foraging {
-            foraging.target = Some((col, row));
+            // Streaming output can scroll through an open mouth. For an edit,
+            // only follow a freshly echoed tail within the width of the open mouth.
+            self.closing_on = self
+                .closing_on
+                .filter(|&locked| match (self.food_kind, kind) {
+                    (Bite::Output { .. }, Bite::Output { first, last }) => {
+                        (first..=last).contains(&locked.1)
+                    }
+                    (Bite::Input(_), Bite::Input(_)) => {
+                        locked.1 == cell.1 && locked.0.abs_diff(cell.0) <= 3
+                    }
+                    (Bite::Cell, Bite::Cell) => locked == cell,
+                    _ => false,
+                });
+            self.food_kind = kind;
+            foraging.target = Some(cell);
+        }
+    }
+
+    pub(super) fn await_input_echo(&mut self) {
+        if matches!(self.food_kind, Bite::Input(_)) {
+            self.food_kind = Bite::Input(0);
+            if let Some(foraging) = &mut self.life.foraging {
+                foraging.target = None;
+            }
+        }
+    }
+
+    pub(super) fn forget_input(&mut self) {
+        if matches!(self.food_kind, Bite::Input(_)) {
+            self.forget_food();
         }
     }
 
     pub fn forget_food(&mut self) {
+        self.closing_on = None;
+        self.backspaces = 0;
         if let Some(foraging) = &mut self.life.foraging {
             foraging.target = None;
         }
@@ -578,7 +662,7 @@ impl<'a> Pet<'a> {
     }
 
     pub fn moving(&self, frame: u64) -> bool {
-        self.motion.moving(frame)
+        self.motion.moving(frame) || self.life.mood == Mood::Snack
     }
 
     #[cfg(test)]
@@ -650,14 +734,34 @@ impl<'a> Pet<'a> {
             .life
             .update(tick, travel, rise, size.width, size.height)
         {
-            let start = out.len();
-            write!(out, "\x1b[49m\x1b[{r};{c}H\x1b[X")?;
-            if let Some(screen) = &mut self.screen {
-                screen.consume(&out[start..]);
-            }
-            self.dirty = true;
+            self.closing_on = Some((c, r));
+            // Face the food from the side with room for an open-mouth approach.
+            let center = self.life.x + size.width / 2 + 1;
+            let leftward = if c <= size.width {
+                true
+            } else if c >= cols.saturating_sub(size.width) {
+                false
+            } else if c == center {
+                self.life.leftward
+            } else {
+                c < center
+            };
+            self.snack_swim = Some(swallow::Swim {
+                cell: (c, r),
+                leftward,
+                output: matches!(self.food_kind, Bite::Output { .. }),
+                crossed: 0,
+            });
         }
-        let frame = self.life.frame();
+        let swallow_phase = (self.life.mood == Mood::Snack).then(|| {
+            self.life.age * FRAMES_PER_TICK as u16 + (display_frame % FRAMES_PER_TICK) as u16
+        });
+        if swallow_phase.is_none() {
+            self.snack_swim = None;
+            self.closing_on = None;
+        }
+        let swim = self.snack_swim.zip(swallow_phase);
+        let frame = swim.map_or_else(|| self.life.frame(), |(_, phase)| swallow::frame(phase));
         let base_row = rise - self.life.altitude;
         let fraction = (display_frame % FRAMES_PER_TICK) as f32 / FRAMES_PER_TICK as f32;
         let lift = self
@@ -679,6 +783,13 @@ impl<'a> Pet<'a> {
             },
             lift,
         );
+        let limits = (
+            u32::from(travel) * u32::from(cell_w),
+            u32::from(rise) * u32::from(cell_h),
+        );
+        let (x, y) = swim.map_or((x, y), |(swim, phase)| {
+            swim.position(phase, (x, y), limits, w, (cell_w, cell_h))
+        });
         let col = 1 + (x / u32::from(cell_w)) as u16;
         let y = y.min(u32::from(rise) * u32::from(cell_h));
         let row = 1 + (y / u32::from(cell_h)) as u16;
@@ -698,6 +809,52 @@ impl<'a> Pet<'a> {
             )
             .unwrap();
         let whale = Area::new((col - 1, row - 1).into(), visible_size);
+        let lips = swim.map_or((159, 175), |(swim, _)| swim.lips());
+        let mouth_col =
+            col + ((usize::from(offset.x) + w * lips.0 / SIDE) / usize::from(cell_w)) as u16;
+        let mouth_row =
+            row + ((usize::from(offset.y) + h * lips.1 / SIDE) / usize::from(cell_h)) as u16;
+        if let (Some((c, r)), Some(phase)) = (self.closing_on, swallow_phase) {
+            let start = out.len();
+            let screen = self.screen.as_mut().or(self.food_screen.as_mut());
+            let closed = self.life.age >= swallow::BITE_TICK;
+            match self.food_kind {
+                Bite::Output { first, last } if (first..=last).contains(&r) => {
+                    if let (Some(screen), Some(swim)) = (screen.as_ref(), self.snack_swim.as_mut())
+                    {
+                        if let Some(strip) = swim.next_strip(phase, mouth_col) {
+                            chomp(screen.grid(), (c, r), first, last, strip, out);
+                        }
+                    }
+                }
+                Bite::Input(n) if closed => self.backspaces = n,
+                Bite::Cell if closed => {
+                    let wide = screen
+                        .as_ref()
+                        .is_some_and(|s| s.grid().cell(r - 1, c - 1).is_some_and(|g| g.is_wide()));
+                    write!(out, "\x1b[49m\x1b[{r};{c}H")?;
+                    out.extend_from_slice(if wide { b"\x1b[2X" } else { b"\x1b[X" });
+                }
+                _ => {}
+            }
+            if closed {
+                self.closing_on = None;
+            }
+            if out.len() > start {
+                if let Some(screen) = screen {
+                    screen.consume(&out[start..]);
+                }
+                self.dirty = true;
+            }
+        }
+        // Anchored foraging still searches the resting footprint while the sprite
+        // swings out to take a bite. An input tail can be the only food in it.
+        let footprint = if swim.is_some() {
+            Area::new((self.life.x, base_row).into(), size)
+        } else {
+            Area::new(whale.pos(), size)
+        };
+        self.mouth_position = Some(((mouth_col, mouth_row), footprint));
         let menu = self
             .menu_open
             .then(|| Menu::place(whale, cols, rows, self.lang))
@@ -749,7 +906,7 @@ impl<'a> Pet<'a> {
             }
             self.dirty = true;
         }
-        let leftward = self.life.leftward;
+        let leftward = swim.map_or(self.life.leftward, |(swim, _)| swim.leftward);
         let bite = if self.life.mood == Mood::EatFish {
             FishBite::at(self.life.age)
         } else {
@@ -762,6 +919,7 @@ impl<'a> Pet<'a> {
             side: w,
             frame,
             bite,
+            swallow_phase,
             leftward,
         };
         if !self.dirty && !self.placements_dirty && self.last_frame.as_ref() == Some(&key) {
@@ -771,7 +929,13 @@ impl<'a> Pet<'a> {
             return Ok(());
         }
         let same_sprite = self.last_frame.as_ref().is_some_and(|old| {
-            (old.side, old.frame, old.leftward, old.bite) == (w, frame, leftward, bite)
+            (
+                old.side,
+                old.frame,
+                old.leftward,
+                old.bite,
+                old.swallow_phase,
+            ) == (w, frame, leftward, bite, swallow_phase)
         });
         let re_place = self.placements_dirty;
         let repaint_fish = fish_changed || self.dirty || self.kitty.is_none();
@@ -780,6 +944,7 @@ impl<'a> Pet<'a> {
         } else {
             let mut pixels = Vec::with_capacity(w * h);
             let tile = animation::pixels(frame);
+            let face = swim.and_then(|(_, phase)| swallow::Face::at(phase));
             for y in 0..h {
                 let sy = (2 * y + 1) * SIDE / (2 * h);
                 for x in 0..w {
@@ -787,6 +952,8 @@ impl<'a> Pet<'a> {
                     let sx = (2 * x + 1) * SIDE / (2 * w);
                     let i = (sy * SIDE + sx) * 4;
                     let c = if let Some(ink) = bite.and_then(|b| b.pixel(sx, sy)) {
+                        ink
+                    } else if let Some(ink) = face.and_then(|f| f.pixel(tile, sx, sy)) {
                         ink
                     } else {
                         tile[i..i + 4].try_into().unwrap()
@@ -1141,20 +1308,187 @@ mod tests {
     }
 
     #[test]
+    fn the_open_profile_swims_into_the_text_on_both_backends() {
+        let kitty = KittySprites::new().unwrap();
+        let catalog = crate::deepseek_pet::dialogue::Catalog::default();
+        for backend in [Some(&kitty), None] {
+            for (leftward, anchor, text_col) in [(false, 64, 60u16), (true, 2, 7)] {
+                let target = (text_col + 7, 20);
+                let mut pet = Pet::new(&catalog, [Feature::Forage].into(), Language::En);
+                pet.kitty = backend;
+                pet.life.manual_origin = Some((anchor, 17));
+                let mut screen = rsille_overlay::Screen::new(24, 80, (1, 1)).unwrap();
+                let labels = ["分词", "缩进", "读取", "完成", "输出", "缓存", "解析"];
+                for (index, label) in labels.iter().enumerate() {
+                    let row = 17 + index;
+                    let col = text_col.saturating_sub(11).max(1);
+                    screen.feed(
+                        format!("\x1b[{row};{col}Htest worker_{index} ... {label} ... ok")
+                            .as_bytes(),
+                    );
+                }
+                pet.screen = Some(screen);
+                pet.draw_frame(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+                pet.life.foraging.as_mut().unwrap().hunger = 100;
+                pet.offer_food(
+                    target,
+                    Bite::Output {
+                        first: 17,
+                        last: 23,
+                    },
+                );
+                let mut open_positions = Vec::new();
+                let mut lip_gaps = Vec::new();
+                let ink = |screen: &rsille_overlay::Screen| {
+                    screen
+                        .grid()
+                        .contents()
+                        .chars()
+                        .filter(|c| !c.is_whitespace())
+                        .count()
+                };
+                let mut remaining = ink(pet.screen.as_ref().unwrap());
+                let mut steps = 0;
+                for frame in 3..3 + u64::from(swallow::DURATION_TICKS) * FRAMES_PER_TICK {
+                    pet.draw_frame(frame, 80, 24, 10, 20, &mut Vec::new())
+                        .unwrap();
+                    let image = pet.previous.as_ref().unwrap();
+                    // Measure the opening through the tip of the snout on the rendered sprite.
+                    let tip = image.w * 275 / SIDE;
+                    let tip = if leftward { image.w - 1 - tip } else { tip };
+                    let gap = (image.w * 180 / SIDE..image.w * 216 / SIDE)
+                        .filter(|y| image.pixels[y * image.w + tip][3] < 128)
+                        .count();
+                    let snap = 3 + u64::from(swallow::BITE_TICK) * FRAMES_PER_TICK;
+                    let before_snap = frame < snap;
+                    let screen = pet.screen.as_ref().unwrap();
+                    let now = ink(screen);
+                    if now < remaining && before_snap {
+                        steps += usize::from(gap > 0);
+                    }
+                    assert!(now <= remaining);
+                    remaining = now;
+                    if frame == snap {
+                        assert_eq!(gap, 0);
+                        assert!(!screen.grid().contents().contains("完成"));
+                        assert!(steps >= 6);
+                    }
+                    if (26..=51).contains(&frame) {
+                        assert!(gap > 0);
+                        open_positions.push((image.col - 1) * 10 + image.offset.x);
+                    }
+                    if frame <= snap {
+                        lip_gaps.push(gap);
+                    }
+                }
+                // The mouth nearly closes between the two nibbles during the sweep.
+                assert!(lip_gaps[24] > lip_gaps[36] && lip_gaps[36] < lip_gaps[48]);
+                // Both opening and closing pass through multiple visible shapes.
+                assert!(lip_gaps.windows(2).filter(|p| p[0] < p[1]).count() >= 4);
+                assert!(lip_gaps.windows(2).filter(|p| p[0] > p[1]).count() >= 4);
+                assert!(
+                    open_positions
+                        .first()
+                        .unwrap()
+                        .abs_diff(*open_positions.last().unwrap())
+                        >= 90
+                );
+                assert!(open_positions.windows(2).all(|p| if leftward {
+                    p[0] > p[1]
+                } else {
+                    p[0] < p[1]
+                }));
+            }
+        }
+    }
+
+    #[test]
+    fn sweep_catches_up_without_eating_repainted_output_behind_it() {
+        let catalog = crate::deepseek_pet::dialogue::Catalog::default();
+        let mut pet = Pet::new(&catalog, [Feature::Forage].into(), Language::En);
+        let mut screen = rsille_overlay::Screen::new(24, 80, (1, 1)).unwrap();
+        screen.feed(format!("\x1b[20;49H{}", "x".repeat(31)).as_bytes());
+        pet.screen = Some(screen);
+        pet.draw_frame(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+        pet.life.foraging.as_mut().unwrap().hunger = 100;
+        pet.offer_food(
+            (67, 20),
+            Bite::Output {
+                first: 17,
+                last: 23,
+            },
+        );
+        for frame in [3, 38] {
+            pet.draw_frame(frame, 80, 24, 10, 20, &mut Vec::new())
+                .unwrap();
+        }
+        let screen = pet.screen.as_mut().unwrap();
+        let row = screen.grid().rows(0, 80).nth(19).unwrap();
+        assert!(row.starts_with(&format!("{}xx  ", " ".repeat(48))));
+        assert!(row.ends_with("xxxxx"));
+        screen.feed(b"\x1b[20;52Hnew");
+        for frame in [38, 45, 72] {
+            pet.draw_frame(frame, 80, 24, 10, 20, &mut Vec::new())
+                .unwrap();
+        }
+        let row = pet
+            .screen
+            .as_ref()
+            .unwrap()
+            .grid()
+            .rows(0, 80)
+            .nth(19)
+            .unwrap();
+        assert_eq!(row.trim_start(), "xx new");
+    }
+
+    #[test]
+    fn prompt_bite_waits_for_contact_and_uses_only_a_confirmed_tail() {
+        let catalog = crate::deepseek_pet::dialogue::Catalog::default();
+        for (echoed, expected) in [(None, 0), (Some((71, 20)), 2), (Some((71, 21)), 0)] {
+            let mut pet = Pet::new(&catalog, [Feature::Forage].into(), Language::En);
+            pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+            pet.life.foraging.as_mut().unwrap().hunger = 100;
+            pet.offer_food((70, 20), Bite::Input(1));
+            pet.draw(1, 80, 24, 10, 20, &mut Vec::new()).unwrap();
+            assert_eq!(pet.backspaces, 0);
+            pet.await_input_echo();
+            if let Some(cell) = echoed {
+                pet.offer_food(cell, Bite::Input(2));
+            }
+            pet.draw(
+                1 + u64::from(swallow::BITE_TICK),
+                80,
+                24,
+                10,
+                20,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(pet.backspaces, expected);
+        }
+    }
+
+    #[test]
     fn foraging_erases_one_cell_and_the_child_can_redraw_it() {
         let kitty = KittySprites::new().unwrap();
         let catalog = crate::deepseek_pet::dialogue::Catalog::default();
         for backend in [None, Some(&kitty)] {
             let mut pet = Pet::new(&catalog, [Feature::Forage].into(), Language::En);
             pet.kitty = backend;
+            let mut screen = rsille_overlay::Screen::new(24, 80, (1, 1)).unwrap();
+            screen.feed(b"\x1b[20;69Habc");
+            pet.screen = Some(screen);
             pet.draw(0, 80, 24, 10, 20, &mut Vec::new()).unwrap();
             pet.life.foraging.as_mut().unwrap().hunger = 100;
             pet.notice_food(70, 20);
             let mut out = Vec::new();
             pet.draw(1, 80, 24, 10, 20, &mut out).unwrap();
             assert_eq!(pet.life.mood, Mood::Snack);
+            pet.draw(1 + u64::from(swallow::BITE_TICK), 80, 24, 10, 20, &mut out)
+                .unwrap();
             pet.draw(
-                1 + u64::from(animation::SNACK.duration),
+                1 + u64::from(swallow::DURATION_TICKS),
                 80,
                 24,
                 10,

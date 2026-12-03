@@ -117,6 +117,16 @@ impl Overlay for Stack<'_> {
         self.layers.iter_mut().for_each(|l| l.input(bytes));
     }
 
+    fn take_edit_keys(&mut self) -> Option<Vec<u8>> {
+        let mut keys = Vec::new();
+        for layer in &mut self.layers {
+            if let Some(edit) = layer.take_edit_keys() {
+                keys.extend(edit);
+            }
+        }
+        (!keys.is_empty()).then_some(keys)
+    }
+
     fn output(&mut self, bytes: &[u8], cx: &mut Context<'_>) {
         self.layers.iter_mut().for_each(|l| l.output(bytes, cx));
     }

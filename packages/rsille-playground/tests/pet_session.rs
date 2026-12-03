@@ -284,3 +284,107 @@ fn the_pet_auto_detects_english_from_locale_and_respects_lang_flag() {
         configure_zsh,
     );
 }
+
+#[test]
+fn forage_backspaces_the_echoed_unicode_prompt_tail() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".zshrc"),
+        "PROMPT='$ '\nsave() { print -rn -- \"$1\" > \"$HOME/received\"; }\n",
+    )
+    .unwrap();
+    let mut term = Terminal::spawn(
+        &["pet", "--backend", "sixel", "--features", "roam,forage"],
+        &shell,
+        home.path(),
+        &["LANG=en_US.UTF-8"],
+    );
+    term.wait_for_any("zsh prompt", &["$"]);
+    term.master.write_all("save abc鲸鱼喵".as_bytes()).unwrap();
+    term.wait_for_any("echoed command", &["abc鲸鱼喵"]);
+    let deadline = Instant::now() + Duration::from_secs(22);
+    loop {
+        term.pump();
+        let text = term.text();
+        if text.contains("saveabc") && !text.contains("鲸") {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "prompt tail was never eaten: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    term.master.write_all(b"\r").unwrap();
+    let received = home.path().join("received");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        term.pump();
+        if let Ok(argument) = std::fs::read(&received) {
+            if !argument.is_empty() {
+                assert_eq!(argument, b"abc");
+                break;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "save did not run: {}",
+            term.text()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    term.master.write_all(b"exit\r").unwrap();
+    assert_eq!(term.exit_status(), 0, "{}", term.text());
+}
+
+#[test]
+fn forage_takes_a_multiline_bite_before_the_command_finishes() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".zshrc"),
+        "PROMPT='$ '\nstream() { repeat 35 print 0123456789abcdefghijklmnopqrstuvwxyz0123456789; while [[ ! -e $HOME/release ]]; do sleep 0.1; done; print finished; }\n").unwrap();
+    let mut term = Terminal::spawn(
+        &["pet", "--backend", "sixel", "--features", "roam,forage"],
+        &shell,
+        home.path(),
+        &["LANG=en_US.UTF-8"],
+    );
+    term.wait_for_any("zsh prompt", &["$"]);
+    term.master.write_all(b"stream\r").unwrap();
+    term.wait_for_any("streamed output", &["0123456789abcdef"]);
+    let deadline = Instant::now() + Duration::from_secs(22);
+    loop {
+        term.pump();
+        let text = term.grid.screen().contents();
+        // A close bite may take the end of a line. The emulator trims its
+        // trailing blanks, so check the surviving cells at their original columns.
+        let original = b"0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+        let bitten = text
+            .lines()
+            .filter(|line| {
+                let mut kept = 0;
+                let intact = line.bytes().enumerate().all(|(i, b)| {
+                    if b == b' ' {
+                        return true;
+                    }
+                    kept += 1;
+                    original.get(i) == Some(&b)
+                });
+                intact && (1..=original.len() - 3).contains(&kept)
+            })
+            .count();
+        if bitten >= 4 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no multiline bite while the command was running: {text}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(home.path().join("release"), b"").unwrap();
+    term.wait_for_any("command completion", &["finished"]);
+    term.master.write_all(b"exit\r").unwrap();
+    assert_eq!(term.exit_status(), 0);
+}

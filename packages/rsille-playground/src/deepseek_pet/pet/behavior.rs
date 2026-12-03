@@ -236,6 +236,7 @@ impl Life {
                 Mood::Swim => 48 + (self.choice % 49) as u16,
                 Mood::Idle => 70 + (self.choice % 81) as u16,
                 Mood::Swoop => 40,
+                Mood::Snack => super::swallow::DURATION_TICKS,
                 _ => self.clip().duration,
             };
             if self.age >= duration {

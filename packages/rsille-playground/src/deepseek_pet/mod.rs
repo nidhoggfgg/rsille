@@ -1,7 +1,7 @@
 //! With pet mouse interaction enabled, the session reserves SGR mouse reports for chasing
 //! the pointer, petting the whale, and dragging treats. In that mode a literal escape prefix may be delayed
 //! briefly while checking for a mouse report.
-//! Food is inferred only from recent ASCII glyphs at known terminal positions.
+//! Foraging follows visible command output and the echoed tail of the shell's input line.
 #[cfg(any(unix, windows))]
 pub(crate) mod animation;
 #[cfg(any(unix, windows))]
@@ -37,7 +37,7 @@ pub struct Options {
     /// Enable only the listed behaviors (comma-separated). An empty list keeps the idle pet.
     #[arg(long, value_enum, value_delimiter = ',', num_args = 0..=1)]
     pub features: Option<Vec<Feature>>,
-    /// Skip caching and restoring shell text covered by the pet
+    /// Skip restoring shell text covered by the pet
     #[arg(long)]
     pub no_restore: bool,
     /// Run the pet on the alternate screen

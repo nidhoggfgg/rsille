@@ -255,6 +255,12 @@ pub trait Overlay {
     /// Input bytes just delivered to the child (keys, paste, unclaimed mouse).
     fn input(&mut self, _bytes: &[u8]) {}
 
+    /// Optional editing keys produced by this draw. The session drops them if
+    /// user input is already queued, so they cannot follow a pending Return.
+    fn take_edit_keys(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
     /// A batch of child output, after it reached the terminal and the screen copy.
     fn output(&mut self, _bytes: &[u8], _cx: &mut Context<'_>) {}
 
@@ -311,6 +317,9 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     fn input(&mut self, bytes: &[u8]) {
         (**self).input(bytes)
     }
+    fn take_edit_keys(&mut self) -> Option<Vec<u8>> {
+        (**self).take_edit_keys()
+    }
     fn output(&mut self, bytes: &[u8], cx: &mut Context<'_>) {
         (**self).output(bytes, cx)
     }
@@ -336,6 +345,7 @@ pub struct Session {
     pub(crate) prioritize_child_io: bool,
     pub(crate) mouse: bool,
     pub(crate) shell_events: bool,
+    pub(crate) mark_output: bool,
     pub(crate) detach_key: Option<u8>,
     pub(crate) name: String,
 }
@@ -358,6 +368,7 @@ impl Session {
             prioritize_child_io: false,
             mouse: false,
             shell_events: true,
+            mark_output: false,
             detach_key: Some(0x1d),
             name: "rsille-overlay".into(),
         }
@@ -425,6 +436,13 @@ impl Session {
     /// Has no effect for other shells or with [`Session::command`].
     pub fn shell_events(mut self, enabled: bool) -> Self {
         self.shell_events = enabled;
+        self
+    }
+
+    /// Emit OSC 133 output boundaries from supported shell hooks, allowing
+    /// overlays to locate command output and protect the prompt when drawing.
+    pub fn mark_command_output(mut self, enabled: bool) -> Self {
+        self.mark_output = enabled;
         self
     }
 

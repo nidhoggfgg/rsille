@@ -4,14 +4,47 @@ use std::{io::Write, num::NonZeroU16};
 use vt100::{Cell, Color, Parser};
 
 /// A terminal emulator fed with the child's output, without scrollback.
-pub struct Screen(Parser);
+pub struct Screen(Parser<CommandOutput>);
+
+// Zero-based rows. An OSC 133 C/D pair travels with the child bytes, even
+// when an entire command and the following prompt arrive in the same read.
+#[derive(Default)]
+struct CommandOutput {
+    first: Option<u16>,
+    end: Option<u16>,
+}
+
+impl vt100::Callbacks for CommandOutput {
+    fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        if screen.alternate_screen() {
+            return;
+        }
+        let (row, col) = screen.cursor_position();
+        match params {
+            [b"133", b"C", ..] => {
+                self.first = Some(row.saturating_add(u16::from(col != 0)));
+                self.end = None;
+            }
+            [b"133", b"D", ..] if self.end.is_none() => self.end = Some(row),
+            _ => {}
+        }
+    }
+
+    fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
+        if !alternate {
+            for row in [&mut self.first, &mut self.end].into_iter().flatten() {
+                *row = row.saturating_sub(1);
+            }
+        }
+    }
+}
 
 impl Screen {
     /// A blank grid with the cursor at one-based `(col, row)`. `None` for an
     /// empty grid or one larger than 256 Ki cells.
     pub fn new(rows: u16, cols: u16, (col, row): (u16, u16)) -> Option<Self> {
         let (rows, cols) = dimensions(rows, cols)?;
-        let mut parser = Parser::new(rows, cols, 0);
+        let mut parser = Parser::new_with_callbacks(rows, cols, 0, CommandOutput::default());
         parser.process(format!("\x1b[{row};{col}H").as_bytes());
         Some(Self(parser))
     }
@@ -22,6 +55,11 @@ impl Screen {
             return false;
         };
         self.0.set_size(rows, cols);
+        let marks = self.0.callbacks_mut();
+        // The session clears the resized viewport. Fresh output of a command
+        // still running can start from its top; old prompt bounds are gone.
+        marks.first = (marks.first.is_some() && marks.end.is_none()).then_some(0);
+        marks.end = None;
         true
     }
 
@@ -46,6 +84,17 @@ impl Screen {
     /// The underlying emulator, for reading cells and contents.
     pub fn grid(&self) -> &vt100::Screen {
         self.0.screen()
+    }
+
+    /// Visible zero-based rows of the latest marked command. After it exits,
+    /// exclude the row shared with its prompt, including unterminated output.
+    pub fn command_rows(&self) -> Option<std::ops::Range<u16>> {
+        let marks = self.0.callbacks();
+        let (row, _) = self.grid().cursor_position();
+        let end = marks
+            .end
+            .map_or_else(|| row.saturating_add(1), |end| end.min(row));
+        Some(marks.first?..end)
     }
 
     fn restore(&self, col: u16, row: u16, width: u16, out: &mut Vec<u8>) {

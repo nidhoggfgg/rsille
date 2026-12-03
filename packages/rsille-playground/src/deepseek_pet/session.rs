@@ -2,7 +2,7 @@
 use crate::deepseek_pet::{
     commands::TypedPreview,
     dialogue::Catalog,
-    food::Food,
+    food::{nearest_food, Bite, Food, PromptTail},
     pet::{KittySprites, Pet, FRAMES_PER_TICK},
     Feature, Language,
 };
@@ -63,14 +63,15 @@ pub fn run(options: crate::deepseek_pet::Options) -> io::Result<i32> {
     };
     let mut pet = Pet::new(&catalog, features, lang);
     pet.kitty = kitty.as_ref();
-    let mut overlay = PetOverlay::new(pet, &catalog, forage);
+    let mut overlay = PetOverlay::new(pet, &catalog, forage, direct, !options.no_restore);
     let mut session = Session::new()
         .name("rsille pet")
         .raster_session(raster)
         .alt_screen(options.alt_screen)
-        .restore_text(!options.no_restore)
+        .restore_text(!options.no_restore || forage)
         .mouse(capture_mouse)
-        .shell_events(command_events);
+        .shell_events(command_events || forage)
+        .mark_command_output(forage);
     if direct {
         session = session.command(options.command);
     }
@@ -93,7 +94,13 @@ pub struct PetOverlay<'a> {
     catalog: &'a Catalog,
     food: Option<Food>,
     food_deadline: Option<Instant>,
+    last_search: Option<((u16, u16), rsille::render::area::Area)>,
     commands: CommandTracker,
+    prompt: PromptTail,
+    echoed_input: Option<((u16, u16), Bite)>,
+    hooked: bool,
+    direct: bool,
+    restore_text: bool,
     epoch: Instant,
     kitty: bool,
     /// Animate the next frame promptly, e.g. while dragging.
@@ -101,14 +108,26 @@ pub struct PetOverlay<'a> {
 }
 
 impl<'a> PetOverlay<'a> {
-    pub fn new(pet: Pet<'a>, catalog: &'a Catalog, forage: bool) -> Self {
+    fn new(
+        pet: Pet<'a>,
+        catalog: &'a Catalog,
+        forage: bool,
+        direct: bool,
+        restore_text: bool,
+    ) -> Self {
         Self {
             kitty: pet.kitty.is_some(),
             pet,
             catalog,
             food: forage.then(|| Food::new(Some((1, 1)))),
             food_deadline: None,
+            last_search: None,
             commands: CommandTracker::default(),
+            prompt: PromptTail::default(),
+            echoed_input: None,
+            hooked: false,
+            direct,
+            restore_text,
             epoch: Instant::now(),
             soon: false,
         }
@@ -127,9 +146,17 @@ impl<'a> PetOverlay<'a> {
 
     /// Run `f` with the session's text copy lent to the pet.
     fn with_screen<R>(&mut self, cx: &mut Context<'_>, f: impl FnOnce(&mut Pet<'a>) -> R) -> R {
-        self.pet.screen = cx.screen.take();
+        if self.restore_text {
+            self.pet.screen = cx.screen.take();
+        } else {
+            self.pet.food_screen = cx.screen.take();
+        }
         let result = f(&mut self.pet);
-        *cx.screen = self.pet.screen.take();
+        *cx.screen = self
+            .pet
+            .screen
+            .take()
+            .or_else(|| self.pet.food_screen.take());
         result
     }
 
@@ -141,6 +168,7 @@ impl<'a> PetOverlay<'a> {
 impl Overlay for PetOverlay<'_> {
     fn attach(&mut self, attach: &Attach) -> io::Result<()> {
         self.epoch = attach.epoch;
+        self.hooked = attach.shell.is_some();
         self.kitty = attach.graphics == Graphics::Kitty;
         self.commands.typed =
             matches!(attach.shell, Some(Shell::Bash | Shell::Fish)).then(TypedPreview::default);
@@ -159,6 +187,29 @@ impl Overlay for PetOverlay<'_> {
         if self.food_deadline.is_some_and(|d| cx.now >= d) {
             self.pet.forget_food();
             self.food_deadline = None;
+        }
+        if self.food_deadline.is_some() && !cx.alternate && (self.direct || self.hooked) {
+            let (mouth, reach) = self.pet.foraging_position(cx.cols, cx.rows);
+            let rows = cx.screen.as_ref().and_then(|screen| {
+                if self.direct {
+                    Some(0..screen.grid().cursor_position().0.saturating_add(1))
+                } else {
+                    screen.command_rows()
+                }
+            });
+            if self.pet.continue_output_bite(rows.as_ref()) {
+                self.last_search = None;
+            } else if self.last_search != Some((mouth, reach)) {
+                let target = cx.screen.as_ref().and_then(|screen| {
+                    nearest_food(screen, rows, self.echoed_input, mouth, cx.cell, reach)
+                });
+                if let Some((cell, kind)) = target {
+                    self.pet.offer_food(cell, kind);
+                } else {
+                    self.pet.forget_food();
+                }
+                self.last_search = Some((mouth, reach));
+            }
         }
         self.soon = false;
         let frame = self.frame(cx.now);
@@ -209,6 +260,12 @@ impl Overlay for PetOverlay<'_> {
     }
 
     fn input(&mut self, bytes: &[u8]) {
+        if self.food.is_some() {
+            self.prompt.input(bytes);
+            // During wind-up, wait for the latest echo before committing a deletion.
+            self.echoed_input = None;
+            self.pet.await_input_echo();
+        }
         self.pet.notice_input();
         if let Some(typed) = &mut self.commands.typed {
             for &byte in bytes {
@@ -219,23 +276,38 @@ impl Overlay for PetOverlay<'_> {
         }
     }
 
+    fn take_edit_keys(&mut self) -> Option<Vec<u8>> {
+        let count = std::mem::take(&mut self.pet.backspaces);
+        (count > 0).then(|| vec![0x7f; usize::from(count)])
+    }
+
     fn output(&mut self, bytes: &[u8], cx: &mut Context<'_>) {
-        let Some(change) = self
-            .food
-            .as_mut()
-            .and_then(|food| food.feed(bytes, cx.cols, cx.rows))
-        else {
+        let Some(food) = &mut self.food else { return };
+        let legacy = food.feed(bytes, cx.cols, cx.rows);
+        if !food.absolute_positions() {
+            self.food_deadline = None;
+            self.pet.forget_food();
             return;
+        }
+        self.last_search = None;
+        self.echoed_input = cx.screen.as_ref().and_then(|s| self.prompt.target(s));
+        if !cx.alternate && (self.hooked || self.direct) {
+            self.food_deadline = Some(cx.now + Duration::from_secs(20));
+            return;
+        }
+        let target = {
+            let Some(change) = legacy else { return };
+            change
+                .filter(|_| !cx.alternate || self.kitty)
+                .map(|cell| (cell, Bite::Cell))
         };
-        match change.filter(|_| !cx.alternate || self.kitty) {
-            Some((col, row)) => {
-                self.pet.notice_food(col, row);
-                self.food_deadline = Some(cx.now + Duration::from_secs(3));
-            }
-            None => {
-                self.pet.forget_food();
-                self.food_deadline = None;
-            }
+        if let Some((cell, kind)) = target {
+            self.pet.offer_food(cell, kind);
+            // Give the whale time to swim across a wide window after output pauses.
+            self.food_deadline = Some(cx.now + Duration::from_secs(20));
+        } else {
+            self.pet.forget_food();
+            self.food_deadline = None;
         }
     }
 
@@ -244,6 +316,13 @@ impl Overlay for PetOverlay<'_> {
     }
 
     fn shell(&mut self, event: ShellEvent<'_>) {
+        if self.food.is_some() && !matches!(event, ShellEvent::Edit(_)) {
+            self.prompt.reset(matches!(event, ShellEvent::Prompt));
+            self.echoed_input = None;
+            // Shell events and PTY output travel separately. A late Exec/Done
+            // must not discard output that already arrived in the byte stream.
+            self.pet.forget_input();
+        }
         match event {
             ShellEvent::Prompt => {
                 if let Some(typed) = &mut self.commands.typed {
@@ -295,6 +374,8 @@ impl Overlay for PetOverlay<'_> {
     }
 
     fn resized(&mut self, _cols: u16, _rows: u16) {
+        self.prompt.clear_tail();
+        self.echoed_input = None;
         self.pet.forget_food();
         self.food_deadline = None;
         self.pet.invalidate();

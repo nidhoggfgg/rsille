@@ -52,7 +52,7 @@ This combination starts the whale in the bottom-right corner and leaves it where
 | `command-reactions` | Reacts to shell commands with gestures (such as waving a fin on success) in bash, fish, or zsh. Can be combined with `speech`. |
 | `typing` | Occasionally glances up while you type. |
 | `bell` | Startles when the terminal bell rings. |
-| `forage` | Nibbles reachable newly printed characters. Stationary pets only eat characters inside their area; combined with `roam`, the whale swims over to eat them. |
+| `forage` | Bites reachable command output or nibbles the end of the input line. With `roam`, the whale can swim to its food. |
 
 For just the idle animation in the bottom-right corner, pass an empty list: `rsille pet --features`. To let it swim around and react with gestures while staying quiet, use `rsille pet --features roam,command-reactions`.
 
@@ -96,7 +96,9 @@ To run on the alternate screen instead of the primary screen, use `rsille pet --
 
 Animation frames are compiled into the `rsille` binary. The whale normally spans about one-third of the window's pixel height, up to **192×192 pixels**, shrinking automatically in narrow windows. At startup, `rsille` probes the graphics protocol and character-cell pixel size, preferring **Kitty** and automatically using **Sixel** when the terminal advertises only Sixel. You can also select a backend explicitly with `--backend kitty` or `--backend sixel`. Probe failures report an error before launching the shell. Under Kitty, the whale and dried fish use separate transparent image layers so underlying shell text reappears as they move; transparent pixels outside the silhouette are not filled with a background color. During swimming, chasing, and hopping, positions interpolate pixel-by-pixel across cell boundaries at a 30 FPS motion target. Slow swimming completes a gentle bobbing cycle every 1.2 seconds, and dives and hops compute pixel height per frame (tightening arcs in shorter windows). Kitty updates only the image placement when the pose is unchanged; Sixel pads transparent pixels to the left and above the whale to match the current sub-cell offset. Animation redraws are skipped when neither pose nor position changes.
 
-When hungry, the whale eyes newly printed visible ASCII characters, swims over to erase that cell, and lets out a burp. When an app like Vim redraws that cell, the character can reappear. After eating its fill, it pauses foraging for a while. Only on-screen characters are eaten — commands, files, and subprocess data are never modified. If the screen scrolls or a character's position can no longer be confirmed, it abandons the target rather than guessing.
+With `forage` enabled, the whale goes for the closest reachable text. It turns into a little blue whale and swims sideways with its mouth open. Columns disappear as the open mouth passes them, leaving a widening bite in the text. A feeding pass lasts about 2.8 seconds. One gulp can take seven rows of command output, spanning 33 terminal cells across the middle. It can eat test results while `cargo test` is still running. Each bite includes whole wide characters. Later output can paint over the bite.
+
+At an interactive zsh, fish, or Bash prompt with shell hooks, the whale can also nibble one to three recently typed, echoed characters immediately left of the cursor on the same row. These are real backspaces, so Enter runs the shortened command. The wide bite stays within the command output. Programs launched directly with `--` can also have their primary-screen output bitten.
 
 At startup, the whale rests quietly in the bottom-right corner. Left undisturbed, each idle period lasts roughly 7–15 seconds — mostly still, with an occasional blink or gentle fin twitch — before going for a slow swim, blowing bubbles, or arcing into a dive and resting again.
 
@@ -118,7 +120,7 @@ Running `printf '\a'` inside a pet session makes the whale jump in surprise at t
 
 The pet tracks visible characters and common ANSI styles for the session. When the whale swims away, a speech bubble disappears, or the session exits, covered text is restored row by row. After scrolling, only the current viewport contents are kept. On window resize, the session clears the visible area and homes the cursor so restoration resumes cleanly from fresh output while preserving scrollback history. Images drawn by other programs and terminal-specific styles may not restore completely.
 
-During heavy log output, pass `rsille pet --no-restore` to skip output parsing and text restoration (the whale's path may leave blank cells). Restoration is also skipped automatically if the window exceeds 262,144 character cells.
+During heavy log output, pass `rsille pet --no-restore` to skip repainting covered text (the whale's path may leave blank cells). With `forage` enabled the pet still tracks the text grid to locate bites. Restoration is also skipped automatically if the window exceeds 262,144 character cells.
 
 ## Adding or replacing animations
 
