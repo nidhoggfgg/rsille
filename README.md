@@ -32,7 +32,7 @@ This widget shows the last command you ran in bash, fish, or zsh. It sits in the
 
 ```toml
 [dependencies]
-rsille = { version = "3.4.3", features = ["overlay"] }
+rsille = { version = "3.4.4", features = ["overlay"] }
 ```
 
 ```rust

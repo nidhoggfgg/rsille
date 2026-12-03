@@ -32,7 +32,7 @@ rsille pet
 
 ```toml
 [dependencies]
-rsille = { version = "3.4.3", features = ["overlay"] }
+rsille = { version = "3.4.4", features = ["overlay"] }
 ```
 
 ```rust
