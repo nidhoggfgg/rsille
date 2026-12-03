@@ -63,7 +63,7 @@ enum Experience {
     },
     /// Play a local video or YouTube link over your shell (Kitty graphics, mpv)
     #[command(
-        after_help = "Left-click the picture to pause or resume. Right-click to rewind 10 seconds.\nClick [-] or [+] to resize, [^] to fold, and [Watch v] to restore.\nType exit or press Ctrl+] to leave. YouTube playback also requires yt-dlp on PATH."
+        after_help = "Left-click the picture to pause or resume. Right-click to rewind 10 seconds.\nClick or drag the timeline to seek. Release to jump to the selected time.\nClick [-] or [+] to resize, [^] to fold, and [Watch v] to restore.\nType exit or press Ctrl+] to leave. YouTube playback also requires yt-dlp on PATH."
     )]
     Watch {
         /// Local file or quoted YouTube URL

@@ -22,9 +22,21 @@ pub(super) struct Frame {
     pub pixels: Vec<[u8; 4]>,
 }
 
-impl Frame {
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(super) struct PlaybackTime {
+    pub position_ms: u32,
+    /// Zero when the source has no seekable duration.
+    pub duration_ms: u32,
+}
+
+pub(super) struct VideoFrame {
+    pub image: Frame,
+    pub time: PlaybackTime,
+}
+
+impl VideoFrame {
     fn read(stream: &mut impl Read) -> io::Result<Option<Self>> {
-        let mut header = [0; 4];
+        let mut header = [0; 12];
         if stream.read(&mut header[..1])? == 0 {
             return Ok(None);
         }
@@ -40,10 +52,17 @@ impl Frame {
         }
         let mut pixels = vec![[0; 4]; count];
         stream.read_exact(pixels.as_flattened_mut())?;
+        let time = PlaybackTime {
+            position_ms: u32::from_be_bytes(header[4..8].try_into().unwrap()),
+            duration_ms: u32::from_be_bytes(header[8..12].try_into().unwrap()),
+        };
         Ok(Some(Self {
-            width,
-            height,
-            pixels,
+            image: Frame {
+                width,
+                height,
+                pixels,
+            },
+            time,
         }))
     }
 }
@@ -122,7 +141,7 @@ impl Source {
 pub struct Player {
     child: Child,
     ipc: UnixStream,
-    latest: Arc<Mutex<Option<Frame>>>,
+    latest: Arc<Mutex<Option<VideoFrame>>>,
     reader: Option<JoinHandle<io::Result<()>>>,
     _script: Script,
 }
@@ -167,7 +186,7 @@ impl Player {
         let latest = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&latest);
         let reader = thread::spawn(move || {
-            while let Some(frame) = Frame::read(&mut pipe)? {
+            while let Some(frame) = VideoFrame::read(&mut pipe)? {
                 *slot.lock().unwrap() = Some(frame);
             }
             Ok(())
@@ -181,7 +200,7 @@ impl Player {
         })
     }
 
-    pub fn frame(&self) -> Option<Frame> {
+    pub fn frame(&self) -> Option<VideoFrame> {
         self.latest.lock().unwrap().take()
     }
 
@@ -222,14 +241,25 @@ mod tests {
 
     #[test]
     fn frame_pipe_distinguishes_eof_from_invalid_or_truncated_frames() {
-        let mut valid = &[0, 1, 0, 1, 200, 13, 10, 255][..];
+        let mut valid = &[0, 1, 0, 1, 0, 0, 1, 244, 0, 0, 3, 232, 200, 13, 10, 255][..];
+        let frame = VideoFrame::read(&mut valid).unwrap().unwrap();
+        assert_eq!(frame.image.pixels, [[200, 13, 10, 255]]);
         assert_eq!(
-            Frame::read(&mut valid).unwrap().unwrap().pixels,
-            [[200, 13, 10, 255]]
+            frame.time,
+            PlaybackTime {
+                position_ms: 500,
+                duration_ms: 1000
+            }
         );
-        assert!(Frame::read(&mut valid).unwrap().is_none());
-        for mut bytes in [&[0, 1][..], &[0, 1, 0, 1, 200], &[0, 0, 0, 1], &[255; 4]] {
-            assert!(Frame::read(&mut bytes).is_err());
+        assert!(VideoFrame::read(&mut valid).unwrap().is_none());
+        for mut bytes in [
+            &[0, 1][..],
+            &[0, 1, 0, 1, 200],
+            &[0; 12],
+            &[255; 12],
+            &[0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 200],
+        ] {
+            assert!(VideoFrame::read(&mut bytes).is_err());
         }
     }
 }

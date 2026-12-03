@@ -1,4 +1,5 @@
-use super::player::{Frame, Player, WATCH_WIDTHS};
+use super::player::{Frame, PlaybackTime, Player, WATCH_WIDTHS};
+use super::toolbar::{Action, Toolbar};
 use rsille::render::{area::Area, raster_output::KittyImage};
 use rsille_overlay::{Context, MouseKind, Overlay, Pointer};
 use std::{
@@ -108,23 +109,14 @@ impl Sprite {
     }
 }
 
-fn controls(cols: u16, folded: bool) -> &'static str {
-    match (folded, cols) {
-        (true, 9..) => "[Watch v]",
-        (true, _) => "v",
-        (false, 9..) => "[-][+][^]",
-        (false, 3..) => "-+^",
-        (false, _) => "^",
-    }
-}
-
 pub(super) struct Video {
     player: Option<Player>,
     frame: Option<Frame>,
     playing: bool,
     picture: Sprite,
     toolbar: Sprite,
-    toolbar_label: &'static str,
+    controls: Toolbar,
+    time: PlaybackTime,
     toolbar_frame: Frame,
     zoom: usize,
     folded: bool,
@@ -140,8 +132,9 @@ impl Video {
             playing: false,
             picture: Sprite::new()?,
             toolbar: Sprite::new()?,
-            toolbar_label: "[-][+][^]",
-            toolbar_frame: Frame::message("[-][+][^]"),
+            controls: Toolbar::new(),
+            time: PlaybackTime::default(),
+            toolbar_frame: Frame::message(""),
             zoom: 1,
             folded: false,
             next_frame: Instant::now(),
@@ -154,7 +147,8 @@ impl Video {
             return;
         };
         if let Some(frame) = player.frame() {
-            self.frame = Some(frame);
+            self.time = frame.time;
+            self.frame = Some(frame.image);
             self.playing = true;
             self.picture.resident = false;
         }
@@ -172,6 +166,30 @@ impl Video {
             .map(|_| Frame::message("Video failed - check mpv"));
         self.picture.resident = false;
     }
+    fn apply(&mut self, action: Action) {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        match action {
+            Action::Seek(ms) => {
+                player.control(
+                    format!("seek {:.3} absolute+exact\n", f64::from(ms) / 1000.0).as_bytes(),
+                );
+                return;
+            }
+            Action::Smaller if self.zoom > 0 => self.zoom -= 1,
+            Action::Larger if self.zoom + 1 < WATCH_WIDTHS.len() => self.zoom += 1,
+            Action::Fold => self.folded = !self.folded,
+            _ => return,
+        }
+        let width = if self.folded {
+            0
+        } else {
+            WATCH_WIDTHS[self.zoom]
+        };
+        player.control(format!("script-message rsille-watch-size {width}\n").as_bytes());
+        self.next_frame = Instant::now();
+    }
 }
 
 impl Overlay for Video {
@@ -180,24 +198,26 @@ impl Overlay for Video {
             self.refresh();
             self.next_frame = cx.now + Duration::from_micros(66_667);
         }
+        let picture_area = self
+            .frame
+            .as_ref()
+            .and_then(|frame| frame.area(cx, self.playing.then(|| WATCH_WIDTHS[self.zoom])));
         if self.playing && cx.cols > 0 && cx.rows > 0 {
-            let label = controls(cx.cols, self.folded);
-            if self.toolbar_label != label {
-                self.toolbar_label = label;
-                self.toolbar_frame = Frame::message(label);
+            let area = Toolbar::area(cx.cols, picture_area.map_or(0, |a| a.width()), self.folded);
+            if let Some(bitmap) = self.controls.render(area.width(), self.folded, self.time)? {
+                self.toolbar_frame = bitmap;
                 self.toolbar.resident = false;
             }
-            let width = label.len() as u16;
-            let area = Area::new((cx.cols - width, 0).into(), (width, 1).into());
             self.toolbar.draw(&self.toolbar_frame, area, out)?;
+            while let Ok(action) = self.controls.actions.try_recv() {
+                self.apply(action);
+            }
         } else {
             self.toolbar.clear(out);
         }
-        if let Some(frame) = &self.frame {
-            if !(self.folded && self.playing) {
-                if let Some(area) = frame.area(cx, self.playing.then(|| WATCH_WIDTHS[self.zoom])) {
-                    return self.picture.draw(frame, area, out);
-                }
+        if !(self.folded && self.playing) {
+            if let (Some(frame), Some(area)) = (&self.frame, picture_area) {
+                return self.picture.draw(frame, area, out);
             }
         }
         self.picture.clear(out);
@@ -239,29 +259,9 @@ impl Overlay for Video {
         let Some(player) = self.player.as_mut() else {
             return;
         };
-        if pointer.kind == MouseKind::LeftPress {
-            if let Some(x) = self.toolbar.column_at(&pointer) {
-                let (zoom, folded) = match (self.toolbar_label, x) {
-                    ("[-][+][^]", 0..=2) | ("-+^", 0) => (self.zoom.saturating_sub(1), false),
-                    ("[-][+][^]", 3..=5) | ("-+^", 1) => {
-                        ((self.zoom + 1).min(WATCH_WIDTHS.len() - 1), false)
-                    }
-                    _ => (self.zoom, !self.folded),
-                };
-                if (zoom, folded) == (self.zoom, self.folded) {
-                    return;
-                }
-                self.zoom = zoom;
-                self.folded = folded;
-                let width = if self.folded {
-                    0
-                } else {
-                    WATCH_WIDTHS[self.zoom]
-                };
-                player.control(format!("script-message rsille-watch-size {width}\n").as_bytes());
-                self.next_frame = Instant::now();
-                return;
-            }
+        if self.controls.pointer(pointer, self.toolbar.area) {
+            self.next_frame = Instant::now();
+            return;
         }
         if self.picture.column_at(&pointer).is_some() {
             match pointer.kind {
@@ -270,6 +270,13 @@ impl Overlay for Video {
                 _ => {}
             }
         }
+    }
+    fn pointer_reset(&mut self) {
+        self.controls.cancel();
+    }
+
+    fn resized(&mut self, _: u16, _: u16) {
+        self.controls.cancel();
     }
 }
 

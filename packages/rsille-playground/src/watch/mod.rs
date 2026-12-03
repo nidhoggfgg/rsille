@@ -4,6 +4,8 @@ use std::{ffi::OsString, io};
 mod overlay;
 #[cfg(unix)]
 mod player;
+#[cfg(unix)]
+mod toolbar;
 
 #[cfg(unix)]
 pub fn run(input: OsString) -> io::Result<()> {

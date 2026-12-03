@@ -1,4 +1,9 @@
--- stdout is a private pipe to rsille. Frame header: width and height, both u16 BE.
+-- Frame header in network byte order: width/height (u16), position/duration in ms (u32).
+local function milliseconds(seconds)
+    local n = math.floor(math.min(4294967295, math.max(0, seconds * 1000)))
+    return string.char(math.floor(n / 16777216), math.floor(n / 65536) % 256,
+        math.floor(n / 256) % 256, n % 256)
+end
 local previous_time
 local width = 320
 local visible = true
@@ -32,6 +37,8 @@ mp.add_periodic_timer(1 / 15, function()
         return
     end
     io.stdout:write(string.char(math.floor(w / 256), w % 256, math.floor(h / 256), h % 256))
+    local duration = mp.get_property_native("seekable") and mp.get_property_number("duration") or 0
+    io.stdout:write(milliseconds(time), milliseconds(duration))
     if frame.stride == row then
         io.stdout:write(frame.data:sub(1, row * h))
     else

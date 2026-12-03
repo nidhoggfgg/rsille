@@ -38,6 +38,8 @@ rsille watch 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
 
 Watch opens an interactive shell in the current directory. The video sits in the upper right while you type commands or edit in Neovim. Left-click the picture to pause or resume, and right-click to rewind ten seconds. When playback ends, the picture disappears and your shell stays open. Type `exit` or press `Ctrl+]` to leave the session.
 
+Click the timeline to seek, or drag to preview a time and release to jump there. Scrubbing a paused video keeps it paused. The timeline supports seekable videos with a known duration.
+
 Click `[+]` or `[-]` above the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click `[^]` to fold the picture into one row while audio continues, then click `[Watch v]` to restore the previous size.
 
 ## Installation
