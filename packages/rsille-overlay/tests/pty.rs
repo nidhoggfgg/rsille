@@ -34,7 +34,7 @@ fn session_child() {
     let Some(mode) = std::env::var_os(CHILD) else {
         return;
     };
-    if mode == "kitty-alt-sync" {
+    if mode == "kitty-alt-sync" || mode == "kitty-foreground-sync" {
         use rsille_overlay::{CellPixels, Context, InlineRasterSession, Overlay};
 
         struct ProbeOverlay {
@@ -49,7 +49,18 @@ fn session_child() {
                     self.uploaded = true;
                     self.dirty = false;
                     self.placements_dirty = false;
-                } else if self.placements_dirty {
+                } else {
+                    self.restore_placements(out)?;
+                }
+                Ok(())
+            }
+            fn restore_placements(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+                if self.uploaded && self.dirty {
+                    out.extend_from_slice(b"\x1b_Ga=t,q=2;AQ==\x1b\\");
+                    self.dirty = false;
+                    self.placements_dirty = true;
+                }
+                if self.placements_dirty && self.uploaded {
                     out.extend_from_slice(b"\x1b_Ga=p,q=2\x1b\\");
                     self.placements_dirty = false;
                 }
@@ -77,6 +88,7 @@ fn session_child() {
             read -r step3
         "#;
         let status = Session::new()
+            .prioritize_child_io(mode == "kitty-foreground-sync")
             .raster_session(InlineRasterSession::Kitty(CellPixels {
                 width: 8,
                 height: 16,
@@ -420,8 +432,17 @@ fn direct_commands_keep_their_output_and_exit_status() {
 
 #[test]
 fn kitty_alt_screen_clear_replaces_inside_sync_and_graphics_delete_reuploads() {
+    check_kitty_sync("kitty-alt-sync");
+}
+
+#[test]
+fn kitty_foreground_io_repairs_a_clear_before_the_child_sync_ends() {
+    check_kitty_sync("kitty-foreground-sync");
+}
+
+fn check_kitty_sync(mode: &str) {
     let home = tempfile::tempdir().unwrap();
-    let mut term = Terminal::spawn("kitty-alt-sync", "/bin/sh", home.path());
+    let mut term = Terminal::spawn(mode, "/bin/sh", home.path());
     let wait_raw = |term: &mut Terminal, needle: &[u8]| {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -467,7 +488,7 @@ fn kitty_alt_screen_clear_replaces_inside_sync_and_graphics_delete_reuploads() {
     );
     term.raw.clear();
 
-    // Synchronized ED 2 clear: overlay must re-place (not re-upload) BEFORE ?2026l.
+    // The repair must be visible in the same update as the clear.
     term.send(b"\r");
     wait_raw(&mut term, b"\x1b[?2026l");
     let wire = String::from_utf8_lossy(&term.raw);
@@ -477,15 +498,19 @@ fn kitty_alt_screen_clear_replaces_inside_sync_and_graphics_delete_reuploads() {
         .expect("placement refreshed");
     let sync_end = wire[cleared..].find("\x1b[?2026l").expect("sync closed");
     assert!(place < sync_end, "placement must precede ?2026l: {wire:?}");
-    assert!(
-        !wire[cleared..].contains("a=t,"),
-        "unexpected re-upload: {wire:?}"
-    );
+    if mode == "kitty-foreground-sync" {
+        assert!(wire[cleared..cleared + place].contains("a=t,q=2;AQ=="));
+    } else {
+        assert!(
+            !wire[cleared..].contains("a=t,"),
+            "unexpected re-upload: {wire:?}"
+        );
+    }
     term.raw.clear();
 
     // Child Kitty graphics delete: overlay must perform a full re-upload.
     term.send(b"\r");
-    wait_raw(&mut term, b"\x1b_Ga=t,q=2;AA==\x1b\\");
+    wait_raw(&mut term, b"\x1b_Ga=t,q=2;");
     term.send(b"\r");
     assert_eq!(term.exit_status(), 0);
 }

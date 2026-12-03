@@ -5,19 +5,20 @@
 [![rsille 主页](https://img.shields.io/badge/homepage-rsille.vercel.app-6be8c4.svg)](https://rsille.vercel.app/?lang=zh)
 [![直接下载](https://img.shields.io/badge/download-Linux%20%7C%20macOS%20%7C%20Windows-blue.svg)](https://rsille.vercel.app/download?lang=zh)
 
-**单个可执行文件，一行解锁八种终端体验。**
+**一个可执行文件里的终端图形实验场。**
 
-直接运行 **`rsille`** 即可打开 **30 FPS 互动展台**，实时预览并用一键进入任意玩法；也可以直接通过子命令直达对应体验。
+直接运行 **`rsille`** 即可打开 **30 FPS 互动展台**，实时预览并用一键进入展台里的玩法；也可以直接通过子命令直达对应体验。
 
 [![在 Neovim 中编辑 rsille 的 Rust 源码，编辑区的鲸鱼旁展开了喂食菜单](../../imgs/deepseek-pet-neovim.png)](https://rsille.vercel.app/?lang=zh#overlay)
 
 > ▶ **[点击前往 rsille.vercel.app 观看 72 秒完整实机演示视频](https://rsille.vercel.app/?lang=zh#overlay)**
 
-## 内置八种体验
+## 内置体验
 
 | 命令 | 运行后能玩到什么 | 终端要求 |
 | --- | --- | --- |
 | [`rsille pet`](deepseek-pet/README_cn.md) | 鲸鱼在 shell 里游动，会回应命令，也可以右键喂食。 | 在 Neovim 里可用 kitty 或 Ghostty。在 Windows Terminal 1.22+ 中，鲸鱼会在回到 shell 后重新出现。 |
+| `rsille watch <来源>` | 在 shell 或 Neovim 的右上角看本地视频或 YouTube。 | macOS / Linux，支持 Kitty 图形协议的终端，外部 mpv |
 | `rsille voxel` *（别名 `craft`）* | 第一人称 3D 方块沙盒：漫步山丘、湖泊与木屋，挖掘搭建、自由飞行、切换昼夜。 | 任意真彩色终端 |
 | `rsille desk` *（别名 `lumen`）* | 桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、实时 3D 画布、流光特效、命令面板（`Ctrl+K`）与多主题。 | 任意真彩色终端 |
 | `rsille clockwork` | 132 个黄铜、钢与陶瓷零件实时拆解重组为步行机、扑翼机与机械花，支持磁力脉冲震散与拖拽旋转视角。 | 任意真彩色终端 |
@@ -25,6 +26,23 @@
 | [`rsille draw`](function-plotter/README_cn.md) | 内联 2D/3D 数学函数绘图 REPL，支持极坐标、参数方程、旋转 3D 曲面与 `:grid` 多图布局*（`function-plotter` 别名）*。 | kitty、Ghostty、WezTerm、iTerm2、foot 或 Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |
 | `rsille doctor` | 一键查看当前终端的图形支持情况，并同屏对比盲文、半块、四分块与原生像素渲染（支持 `--plain` 纯文本输出）。 | 任意终端 |
+
+## 在 shell 上看视频
+
+`rsille watch` 依赖 Kitty 图形协议，可以在 kitty 或 Ghostty 等终端中运行。仅支持 Sixel 的终端无法运行 `watch`。
+
+请安装带 Lua 支持的 `mpv` 并确保它在 PATH 中。播放 YouTube 还需要 `yt-dlp`。在 macOS 上可运行 `brew install mpv yt-dlp`。
+
+```sh
+rsille watch "./我的教程.mp4"
+rsille watch 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
+```
+
+命令在当前目录启动交互式 shell。视频显示在右上角，键盘仍可用来敲命令和操作编辑器。左键点击画面可暂停或继续，右键点击回退 10 秒。播完后小窗自动收起，shell 继续运行。输入 `exit` 或按 `Ctrl+]` 结束会话。
+
+点击进度条可以跳到对应位置，也可以按住拖动，预览目标时间后松手定位。暂停时拖动会保持暂停。进度条适用于有已知时长、可跳转的视频。
+
+点击画面下方的 `+` 或 `−` 可切换五档大小，从 160×90 到 960×540。默认是 320×180。暂停时也可以放大看细节。点击 **▴** 折叠成一行，声音继续播放；点击 **▸ Watch** 恢复之前的大小。
 
 ## 安装
 

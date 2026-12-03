@@ -5,9 +5,9 @@ English · [中文](README_cn.md)
 [![rsille homepage](https://img.shields.io/badge/homepage-rsille.vercel.app-6be8c4.svg)](https://rsille.vercel.app/?lang=en)
 [![download](https://img.shields.io/badge/download-Linux%20%7C%20macOS%20%7C%20Windows-blue.svg)](https://rsille.vercel.app/download?lang=en)
 
-**Eight interactive terminal worlds in one standalone binary.**
+**Interactive terminal graphics in one playground binary.**
 
-Run **`rsille`** with no arguments to open the live **30 FPS interactive showcase launcher** and jump into any mode with a single keystroke — or launch any experience directly by name.
+Run **`rsille`** with no arguments to open the live **30 FPS interactive showcase launcher** and jump into a featured mode with a single keystroke — or launch any experience directly by name.
 
 [![Neovim editing rsille’s Rust source with the whale and its feeding menu over the editor](../../imgs/deepseek-pet-neovim.png)](https://rsille.vercel.app/?lang=en#overlay)
 
@@ -18,6 +18,7 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | Command | What happens in your terminal | Works in |
 | --- | --- | --- |
 | [`rsille pet`](deepseek-pet/README.md) | A whale that swims over your shell, reacts to commands, and lets you feed it. | Try kitty or Ghostty for Neovim. In Windows Terminal 1.22+, the pet reappears when you return to the shell. |
+| `rsille watch <source>` | Play a local video or YouTube link over your shell or Neovim. | macOS / Linux, a Kitty graphics terminal, and external mpv |
 | `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
 | `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
 | `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
@@ -25,6 +26,23 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, WezTerm, iTerm2, foot, or Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
+
+## Watch a video over your shell
+
+`rsille watch` requires the Kitty graphics protocol. Use a terminal such as kitty or Ghostty. Terminals that support only Sixel cannot run `watch`.
+
+Install a Lua-enabled `mpv` on PATH. YouTube also needs `yt-dlp`. On macOS, use `brew install mpv yt-dlp`.
+
+```sh
+rsille watch "./my tutorial.mp4"
+rsille watch 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
+```
+
+Watch opens an interactive shell in the current directory. The video sits in the upper right while you type commands or edit in Neovim. Left-click the picture to pause or resume, and right-click to rewind ten seconds. When playback ends, the picture disappears and your shell stays open. Type `exit` or press `Ctrl+]` to leave the session.
+
+Click the timeline to seek, or drag to preview a time and release to jump there. Scrubbing a paused video keeps it paused. The timeline supports seekable videos with a known duration.
+
+Click `+` or `−` below the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click **▴** to fold the picture into one row while audio continues, then click **▸ Watch** to restore the previous size.
 
 ## Installation
 

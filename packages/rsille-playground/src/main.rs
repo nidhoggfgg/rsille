@@ -7,6 +7,7 @@ mod hud;
 mod jellyfish;
 mod launcher;
 mod voxel;
+mod watch;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use std::error::Error;
@@ -60,6 +61,14 @@ enum Experience {
         #[command(flatten)]
         options: deepseek_pet::Options,
     },
+    /// Play a local video or YouTube link over your shell (Kitty graphics, mpv)
+    #[command(
+        after_help = "Left-click the picture to pause or resume. Right-click to rewind 10 seconds.\nClick or drag the timeline to seek. Release to jump to the selected time.\nUse − and + to resize, ▴ to collapse, and ▸ Watch to restore.\nType exit or press Ctrl+] to leave. YouTube playback also requires yt-dlp on PATH."
+    )]
+    Watch {
+        /// Local file or quoted YouTube URL
+        source: std::ffi::OsString,
+    },
     /// Plot 2D & rotating 3D math functions inline (Kitty / Sixel)
     #[command(visible_alias = "draw", disable_help_flag = true)]
     FunctionPlotter {
@@ -93,6 +102,10 @@ impl Experience {
             } => {
                 require_terminal()?;
                 Ok(options.run()?)
+            }
+            Self::Watch { source } => {
+                require_terminal()?;
+                Ok(watch::run(source)?)
             }
             Self::FunctionPlotter { args } => function_plotter::run(args),
             Self::Jellyfish { args } => jellyfish::run(&args),
