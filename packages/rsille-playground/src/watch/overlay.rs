@@ -1,50 +1,60 @@
 use super::player::{Frame, PlaybackTime, Player, WATCH_WIDTHS};
-use super::toolbar::{Action, Toolbar};
-use rsille::render::{area::Area, raster_output::KittyImage};
+use super::toolbar::{Action, Mode, Toolbar};
+use crossterm::style::Color as TermColor;
+use rsille::render::{area::Area, buffer::Buffer, raster_output::KittyImage};
 use rsille_overlay::{Context, MouseKind, Overlay, Pointer};
 use std::{
     io::{self, Write},
     time::{Duration, Instant},
 };
 
+fn rgb(color: Option<TermColor>, fallback: [u8; 4]) -> [u8; 4] {
+    match color {
+        Some(TermColor::Rgb { r, g, b }) => [r, g, b, 255],
+        _ => fallback,
+    }
+}
+
+// Present the TUI's finished cell buffer as an independent Kitty image.
 impl Frame {
-    fn message(text: &str) -> Self {
-        let width = 8 * text.len() as u16 + 8;
-        let height = 20;
-        let mut pixels = vec![[24, 29, 36, 255]; usize::from(width * height)];
-        for (i, c) in text.chars().enumerate() {
-            let Some(glyph) = unifont::get_glyph(c) else {
-                continue;
-            };
+    fn from_widgets(buffer: &Buffer) -> Self {
+        let cols = usize::from(buffer.size().width);
+        let width = cols * 8;
+        let height = usize::from(buffer.size().height) * 16;
+        let mut pixels = vec![[0; 4]; width * height];
+        for (i, cell) in buffer.content().iter().enumerate() {
+            let start = (i / cols) * 16 * width + (i % cols) * 8;
+            let colors = cell.content.style.colors;
+            let fg = rgb(colors.and_then(|c| c.foreground), [225, 234, 238, 255]);
+            let bg = rgb(colors.and_then(|c| c.background), [24, 29, 36, 255]);
+            let glyph = cell.content.as_char().and_then(unifont::get_glyph);
             for y in 0..16 {
-                for x in 0..8 {
-                    if glyph.get_pixel(x, y) {
-                        pixels[(y + 2) * usize::from(width) + 4 + i * 8 + x] = [235, 237, 239, 255];
-                    }
+                for dx in 0..8 {
+                    let ink = glyph
+                        .as_ref()
+                        .is_some_and(|g| g.get_pixel(dx * g.get_width() / 8, y));
+                    pixels[start + y * width + dx] = if ink { fg } else { bg };
                 }
             }
         }
-        Self {
-            width,
-            height,
+        Frame {
+            width: width as u16,
+            height: height as u16,
             pixels,
         }
     }
 
-    fn area(&self, cx: &Context<'_>, video_width: Option<u16>) -> Option<Area> {
-        let top = u16::from(video_width.is_some());
+    fn area(&self, cx: &Context<'_>, video_width: u16) -> Option<Area> {
+        let top = Mode::Expanded.height((cx.cols, cx.rows).into());
         if cx.cols == 0 || cx.rows <= top {
             return None;
         }
-        let target = f32::from(video_width.unwrap_or(self.width));
-        let scale = if video_width.is_some() {
-            (target / f32::from(self.width)).min(target * 9.0 / 16.0 / f32::from(self.height))
-        } else {
-            1.0
-        };
+        let target = f32::from(video_width);
+        let scale =
+            (target / f32::from(self.width)).min(target * 9.0 / 16.0 / f32::from(self.height));
         let cols = f32::from(self.width) / f32::from(cx.cell.width.max(1));
         let rows = f32::from(self.height) / f32::from(cx.cell.height.max(1));
-        let fraction = video_width.map_or(1.0, |w| (f32::from(w) / 640.0).min(1.0));
+        let fraction = (target / 640.0).min(1.0);
         let scale = scale
             .min((f32::from(cx.cols) * fraction).max(1.0) / cols)
             .min((f32::from(cx.rows - top) * fraction).max(1.0) / rows);
@@ -117,7 +127,7 @@ pub(super) struct Video {
     toolbar: Sprite,
     controls: Toolbar,
     time: PlaybackTime,
-    toolbar_frame: Frame,
+    toolbar_frame: Option<Frame>,
     zoom: usize,
     folded: bool,
     next_frame: Instant,
@@ -128,13 +138,13 @@ impl Video {
     pub fn new(player: Player) -> io::Result<Self> {
         Ok(Self {
             player: Some(player),
-            frame: Some(Frame::message("Opening video...")),
+            frame: None,
             playing: false,
             picture: Sprite::new()?,
             toolbar: Sprite::new()?,
             controls: Toolbar::new(),
             time: PlaybackTime::default(),
-            toolbar_frame: Frame::message(""),
+            toolbar_frame: None,
             zoom: 1,
             folded: false,
             next_frame: Instant::now(),
@@ -160,10 +170,7 @@ impl Video {
         };
         self.player.take();
         self.playing = false;
-        self.frame = self
-            .error
-            .as_ref()
-            .map(|_| Frame::message("Video failed - check mpv"));
+        self.frame = None;
         self.picture.resident = false;
     }
     fn apply(&mut self, action: Action) {
@@ -201,14 +208,37 @@ impl Overlay for Video {
         let picture_area = self
             .frame
             .as_ref()
-            .and_then(|frame| frame.area(cx, self.playing.then(|| WATCH_WIDTHS[self.zoom])));
-        if self.playing && cx.cols > 0 && cx.rows > 0 {
-            let area = Toolbar::area(cx.cols, picture_area.map_or(0, |a| a.width()), self.folded);
-            if let Some(bitmap) = self.controls.render(area.width(), self.folded, self.time)? {
-                self.toolbar_frame = bitmap;
+            .and_then(|frame| frame.area(cx, WATCH_WIDTHS[self.zoom]));
+        let mode = if self.error.is_some() {
+            Mode::Failed
+        } else if !self.playing {
+            Mode::Opening
+        } else if self.folded {
+            Mode::Folded
+        } else {
+            Mode::Expanded
+        };
+        if (self.player.is_some() || self.error.is_some()) && cx.cols > 0 && cx.rows > 0 {
+            let area = Toolbar::area(
+                (cx.cols, cx.rows).into(),
+                picture_area.map_or(0, |a| a.width()),
+                mode,
+            );
+            let spinner = if mode == Mode::Opening {
+                (cx.elapsed().as_millis() / 120 % 10) as usize
+            } else {
+                0
+            };
+            if let Some(buffer) =
+                self.controls
+                    .render(area.size(), mode, self.time, spinner, self.zoom)?
+            {
+                self.toolbar_frame = Some(Frame::from_widgets(buffer));
                 self.toolbar.resident = false;
             }
-            self.toolbar.draw(&self.toolbar_frame, area, out)?;
+            if let Some(frame) = &self.toolbar_frame {
+                self.toolbar.draw(frame, area, out)?;
+            }
             while let Ok(action) = self.controls.actions.try_recv() {
                 self.apply(action);
             }
@@ -306,18 +336,18 @@ mod tests {
             height: 180,
             pixels: vec![],
         };
-        let enlarged = frame.area(&cx, Some(960)).unwrap();
-        assert_eq!(enlarged, Area::new((24, 1).into(), (96, 27).into()));
+        let enlarged = frame.area(&cx, 960).unwrap();
+        assert_eq!(enlarged, Area::new((24, 4).into(), (96, 27).into()));
         frame.width = 960;
         frame.height = 540;
-        assert_eq!(frame.area(&cx, Some(960)), Some(enlarged));
+        assert_eq!(frame.area(&cx, 960), Some(enlarged));
 
         cx.cols = 10;
         cx.rows = 2;
-        let small = frame.area(&cx, Some(960)).unwrap();
+        let small = frame.area(&cx, 960).unwrap();
         assert_eq!(small.height(), 1);
         assert_eq!(small.x() + small.width(), cx.cols);
         cx.rows = 1;
-        assert_eq!(frame.area(&cx, Some(960)), None);
+        assert_eq!(frame.area(&cx, 960), None);
     }
 }
