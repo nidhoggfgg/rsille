@@ -29,7 +29,9 @@
 
 ## 在 shell 上看视频
 
-在 kitty 或 Ghostty 中运行。先安装带 Lua 支持的 `mpv`，播放 YouTube 还需将 `yt-dlp` 加入 PATH。在 macOS 上可运行 `brew install mpv yt-dlp`。
+`rsille watch` 依赖 Kitty 图形协议，可以在 kitty 或 Ghostty 等终端中运行。仅支持 Sixel 的终端无法运行 `watch`。
+
+请安装带 Lua 支持的 `mpv` 并确保它在 PATH 中。播放 YouTube 还需要 `yt-dlp`。在 macOS 上可运行 `brew install mpv yt-dlp`。
 
 ```sh
 rsille watch "./我的教程.mp4"

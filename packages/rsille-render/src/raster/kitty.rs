@@ -468,6 +468,7 @@ fn upload(
 pub struct KittyImage {
     slots: [u32; 2],
     active: AtomicBool,
+    png_offset: usize,
 }
 
 impl KittyImage {
@@ -476,6 +477,7 @@ impl KittyImage {
         Ok(Self {
             slots: [image_id()?, image_id()?],
             active: AtomicBool::new(false),
+            png_offset: 0,
         })
     }
 
@@ -533,6 +535,117 @@ impl KittyImage {
         offset: Position,
     ) -> io::Result<()> {
         let Size { width, height } = pixels;
+        if width == 0 || height == 0 || rgba.len() != usize::from(width) * usize::from(height) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Kitty RGBA dimensions do not match",
+            ));
+        }
+        self.draw_payload(
+            out,
+            |id| format!("f=32,t=d,i={id},s={width},v={height},"),
+            rgba.as_flattened(),
+            z_index,
+            cells,
+            offset,
+        )
+    }
+
+    /// Replace the image at the cursor with a complete PNG, scaled to `cells`.
+    /// The terminal decodes the PNG and obtains its dimensions from its header.
+    pub fn draw_png_sized(
+        &self,
+        out: &mut Vec<u8>,
+        png: &[u8],
+        z_index: i32,
+        cells: Size,
+    ) -> io::Result<()> {
+        if png.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty Kitty PNG",
+            ));
+        }
+        self.draw_payload(
+            out,
+            |id| format!("f=100,t=d,i={id},"),
+            png,
+            z_index,
+            Some(cells),
+            Position::default(),
+        )
+    }
+
+    /// Whether a PNG has unsent chunks.
+    pub fn is_uploading_png(&self) -> bool {
+        self.png_offset != 0
+    }
+
+    /// Send up to four Kitty chunks of one PNG. Pass the same PNG on each call
+    /// until this returns true. Only the final batch replaces the visible image.
+    /// Before issuing any other graphics commands, finish or cancel the upload.
+    pub fn upload_png_sized(
+        &mut self,
+        out: &mut Vec<u8>,
+        png: &[u8],
+        z_index: i32,
+        cells: Size,
+    ) -> io::Result<bool> {
+        if self.png_offset >= png.len()
+            || png.len() > MAX_FRAME_BYTES
+            || cells.width == 0
+            || cells.height == 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid Kitty PNG upload",
+            ));
+        }
+        let old_slot = usize::from(*self.active.get_mut());
+        let next = self.slots[old_slot ^ 1];
+        let end = (self.png_offset + 4 * CHUNK_BYTES).min(png.len());
+        if self.png_offset == 0 {
+            write!(out, "\x1b_Ga=d,d=I,i={next},q=2\x1b\\")?;
+        }
+        for chunk in png[self.png_offset..end].chunks(CHUNK_BYTES) {
+            out.extend_from_slice(CONTINUE);
+            if self.png_offset == 0 {
+                write!(out, "a=t,f=100,t=d,i={next},")?;
+            }
+            self.png_offset += chunk.len();
+            write_chunk(out, chunk, self.png_offset < png.len());
+        }
+        if end < png.len() {
+            return Ok(false);
+        }
+        *self.active.get_mut() = old_slot == 0;
+        self.place_sized(out, z_index, cells)?;
+        delete_image(out, self.slots[old_slot])?;
+        self.png_offset = 0;
+        Ok(true)
+    }
+
+    /// Discard an incomplete upload without removing the currently visible image.
+    pub fn cancel_png_upload(&mut self, out: &mut Vec<u8>) {
+        if self.png_offset != 0 {
+            // Some terminals keep collecting chunks after a delete. Close the
+            // discarded PNG quietly before releasing its inactive image ID.
+            out.extend_from_slice(b"\x1b_Gq=2,m=0;\x1b\\");
+            let inactive = usize::from(!*self.active.get_mut());
+            delete_image(out, self.slots[inactive]).expect("Vec write");
+            self.png_offset = 0;
+        }
+    }
+
+    fn draw_payload(
+        &self,
+        out: &mut Vec<u8>,
+        format: impl FnOnce(u32) -> String,
+        data: &[u8],
+        z_index: i32,
+        cells: Option<Size>,
+        offset: Position,
+    ) -> io::Result<()> {
         let placement_size = match cells {
             Some(size) if size.width == 0 || size.height == 0 => {
                 return Err(io::Error::new(
@@ -543,12 +656,6 @@ impl KittyImage {
             Some(size) => format!("c={},r={},", size.width, size.height),
             None => String::new(),
         };
-        if width == 0 || height == 0 || rgba.len() != usize::from(width) * usize::from(height) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Kitty RGBA dimensions do not match",
-            ));
-        }
         // Use explicit randomized image IDs (i) rather than image numbers (I)
         // for broad terminal compatibility (including iTerm2). Upload and place
         // into the inactive slot first, then release the previous slot so there
@@ -557,14 +664,13 @@ impl KittyImage {
         let new_slot = old_slot ^ 1;
         let old = self.slots[old_slot];
         let new = self.slots[new_slot];
-        let header = format!(
-            "\x1b_Ga=d,d=I,i={new},q=2\x1b\\\x1b_Ga=t,f=32,t=d,i={new},s={width},v={height},"
-        );
+        let format = format(new);
+        let header = format!("\x1b_Ga=d,d=I,i={new},q=2\x1b\\\x1b_Ga=t,{format}");
         let placement = format!(
             "{}\x1b_Ga=d,d=I,i={old},q=2\x1b\\",
             Self::placement_for(new, z_index, &placement_size, offset)
         );
-        transmit(out, &header, rgba.as_flattened(), placement.as_bytes())?;
+        transmit(out, &header, data, placement.as_bytes())?;
         self.active.store(new_slot != 0, Ordering::Relaxed);
         Ok(())
     }
@@ -635,21 +741,25 @@ fn transmit(out: &mut Vec<u8>, header: &str, rgba: &[u8], placement: &[u8]) -> i
         .map_err(|e| io::Error::new(io::ErrorKind::OutOfMemory, e))?;
     out.extend_from_slice(header.as_bytes());
     let mut chunks = rgba.chunks(CHUNK_BYTES).peekable();
-    let mut encoded = [0; 4096];
     while let Some(chunk) = chunks.next() {
         let more = chunks.peek().is_some();
-        out.extend_from_slice(if more { MORE } else { LAST });
-        let n = STANDARD
-            .encode_slice(chunk, &mut encoded)
-            .expect("4096 bytes fit a 3072 byte chunk");
-        out.extend_from_slice(&encoded[..n]);
-        out.extend_from_slice(END);
+        write_chunk(out, chunk, more);
         if more {
             out.extend_from_slice(CONTINUE);
         }
     }
     out.extend_from_slice(placement);
     Ok(())
+}
+
+fn write_chunk(out: &mut Vec<u8>, chunk: &[u8], more: bool) {
+    out.extend_from_slice(if more { MORE } else { LAST });
+    let mut encoded = [0; 4096];
+    let n = STANDARD
+        .encode_slice(chunk, &mut encoded)
+        .expect("chunk fits");
+    out.extend_from_slice(&encoded[..n]);
+    out.extend_from_slice(END);
 }
 
 #[cfg(test)]
@@ -689,6 +799,50 @@ mod tests {
         image.draw(&mut out, 769, 1, &pixels, i32::MIN).unwrap();
         assert_eq!(out.len(), MAX_FRAME_BYTES);
         assert_eq!(&out[prefix_len..], commands);
+    }
+
+    #[test]
+    fn incremental_png_can_yield_and_cancel_without_replacing_the_visible_image() {
+        let mut image = KittyImage::new().unwrap();
+        let png = vec![7; 11 * CHUNK_BYTES + 1];
+        let cells = (32, 9).into();
+        let mut expected = Vec::new();
+        image
+            .draw_png_sized(&mut expected, &png, 10, cells)
+            .unwrap();
+        image
+            .draw_png_sized(&mut Vec::new(), &png, 10, cells)
+            .unwrap();
+        let old = image.active_id();
+
+        let mut part = Vec::new();
+        assert!(!image.upload_png_sized(&mut part, &png, 10, cells).unwrap());
+        assert!(image.is_uploading_png());
+        assert_eq!(image.active_id(), old);
+        assert!(part.len() < 17 * 1024);
+        part.clear();
+        image.cancel_png_upload(&mut part);
+        let inactive = image.slots[1];
+        assert_eq!(
+            part,
+            format!("\x1b_Gq=2,m=0;\x1b\\\x1b_Ga=d,d=I,i={inactive},q=2\x1b\\").as_bytes()
+        );
+        assert!(!image.is_uploading_png());
+
+        let mut actual = Vec::new();
+        loop {
+            let start = actual.len();
+            let done = image
+                .upload_png_sized(&mut actual, &png, 10, cells)
+                .unwrap();
+            assert!(actual.len() - start < 17 * 1024);
+            if done {
+                break;
+            }
+            assert_eq!(image.active_id(), old);
+        }
+        assert_eq!(actual, expected);
+        assert!(!image.is_uploading_png());
     }
 
     #[test]

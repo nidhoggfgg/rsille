@@ -29,7 +29,9 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 
 ## Watch a video over your shell
 
-Open kitty or Ghostty and install a Lua-enabled `mpv` on PATH. YouTube also needs `yt-dlp`. On macOS, use `brew install mpv yt-dlp`.
+`rsille watch` requires the Kitty graphics protocol. Use a terminal such as kitty or Ghostty. Terminals that support only Sixel cannot run `watch`.
+
+Install a Lua-enabled `mpv` on PATH. YouTube also needs `yt-dlp`. On macOS, use `brew install mpv yt-dlp`.
 
 ```sh
 rsille watch "./my tutorial.mp4"

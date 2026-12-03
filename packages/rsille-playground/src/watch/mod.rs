@@ -26,6 +26,7 @@ pub fn run(input: OsString) -> io::Result<()> {
         .mouse(true)
         .shell_events(false)
         .restore_text(false)
+        .prioritize_child_io(true)
         .raster_session(raster)
         .run(&mut video)?;
     if let Some(error) = video.error {

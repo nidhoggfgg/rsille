@@ -97,6 +97,12 @@ pub fn run<O: Overlay + ?Sized>(
     // Kitty placements float above the text, so the pointer can be shared and
     // the overlay can stay on the child's alternate screen.
     let shared = graphics == Graphics::Kitty;
+    let prioritize_child = shared && options.prioritize_child_io;
+    let batch_delay = if prioritize_child {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(20)
+    };
     let mut s = sys::size()?;
     let epoch = Instant::now();
     overlay.attach(&Attach {
@@ -226,7 +232,11 @@ pub fn run<O: Overlay + ?Sized>(
         }
         // A wake-up may arrive between ticks, but never splits child output.
         let mut wake = None;
-        if batch.is_empty() && boundary.can_draw() && (!boundary.alternate || shared) {
+        if batch.is_empty()
+            && (!prioritize_child || pending.is_empty())
+            && boundary.can_draw()
+            && (!boundary.alternate || shared)
+        {
             wake = overlay.wake_at(now);
         }
         let woken = wake.is_some_and(|w| now >= w);
@@ -258,15 +268,30 @@ pub fn run<O: Overlay + ?Sized>(
             }
             let end = boundary.can_draw();
             update.clear();
-            if !batch.is_empty() && start && (!was_alternate || boundary.screen_selected) {
-                overlay.hide(&mut cx!(now, was_alternate), &mut update);
+            if !batch.is_empty() && start {
+                if boundary.screen_selected || (!prioritize_child && !was_alternate) {
+                    overlay.hide(&mut cx!(now, was_alternate), &mut update);
+                } else if prioritize_child
+                    && (!end
+                        || boundary.graphics_command
+                        || boundary.graphics_deleted
+                        || boundary.placement_disturbed)
+                {
+                    // Ordinary text may pass between Kitty chunks. Cancel before
+                    // a child graphics command or an unfinished escape sequence.
+                    overlay.interrupt_upload(&mut update);
+                }
             }
-            if was_alternate {
+            if was_alternate || prioritize_child {
                 // Only scrolling, clearing or graphics deletes disturb Kitty placements.
-                if boundary.graphics_deleted {
+                if boundary.graphics_deleted
+                    || (prioritize_child && (boundary.screen_selected || boundary.display_erased))
+                {
                     overlay.invalidate();
                     alt_repaint_pending = true;
-                } else if boundary.placement_disturbed {
+                } else if boundary.placement_disturbed
+                    || (prioritize_child && !was_alternate && !batch.is_empty())
+                {
                     overlay.invalidate_placements();
                     alt_repaint_pending = true;
                 }
@@ -286,6 +311,7 @@ pub fn run<O: Overlay + ?Sized>(
             // A full batch can be followed immediately by more child output.
             // During a flood, cap repaints at the tick rate.
             if end
+                && (!prioritize_child || (batch.is_empty() && pending.is_empty()))
                 && (!boundary.alternate || shared)
                 && !boundary.screen_selected
                 && (tick
@@ -294,6 +320,11 @@ pub fn run<O: Overlay + ?Sized>(
             {
                 overlay.draw(&mut cx!(now, boundary.alternate), &mut sprite)?;
                 alt_repaint_pending = false;
+            }
+            // Keep a scroll or synchronized editor clear and its placement repair
+            // in the same presentation. A new video frame still waits for idle I/O.
+            if prioritize_child && end && !batch.is_empty() && !boundary.screen_selected {
+                overlay.restore_placements(&mut sprite)?;
             }
             let sync_mode = if start && end && !boundary.screen_selected && !relay.split_sync_reset
             {
@@ -319,7 +350,10 @@ pub fn run<O: Overlay + ?Sized>(
             batch.clear();
             due = None;
             wake = None;
-            if boundary.can_draw() && (!boundary.alternate || shared) {
+            if (!prioritize_child || pending.is_empty())
+                && boundary.can_draw()
+                && (!boundary.alternate || shared)
+            {
                 wake = overlay.wake_at(Instant::now());
             }
         }
@@ -346,7 +380,7 @@ pub fn run<O: Overlay + ?Sized>(
                 }
                 Ok(n) => {
                     batch.extend_from_slice(&output[..n]);
-                    due.get_or_insert_with(|| Instant::now() + Duration::from_millis(20));
+                    due.get_or_insert_with(|| Instant::now() + batch_delay);
                 }
                 Err(e) if retry(&e) => {}
                 Err(e) => return Err(e),

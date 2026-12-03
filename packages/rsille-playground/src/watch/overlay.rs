@@ -17,7 +17,7 @@ fn rgb(color: Option<TermColor>, fallback: [u8; 4]) -> [u8; 4] {
 
 // Present the TUI's finished cell buffer as an independent Kitty image.
 impl Frame {
-    fn from_widgets(buffer: &Buffer) -> Self {
+    fn from_widgets(buffer: &Buffer) -> io::Result<Self> {
         let cols = usize::from(buffer.size().width);
         let width = cols * 8;
         let height = usize::from(buffer.size().height) * 16;
@@ -37,11 +37,7 @@ impl Frame {
                 }
             }
         }
-        Frame {
-            width: width as u16,
-            height: height as u16,
-            pixels,
-        }
+        Self::encode(width as u16, height as u16, pixels.as_flattened())
     }
 
     fn area(&self, cx: &Context<'_>, video_width: u16) -> Option<Area> {
@@ -67,6 +63,7 @@ struct Sprite {
     image: KittyImage,
     area: Option<Area>,
     resident: bool,
+    dirty: bool,
     reposition: bool,
 }
 
@@ -76,29 +73,59 @@ impl Sprite {
             image: KittyImage::new()?,
             area: None,
             resident: false,
+            dirty: false,
             reposition: false,
         })
     }
 
-    fn draw(&mut self, frame: &Frame, area: Area, out: &mut Vec<u8>) -> io::Result<()> {
-        if self.resident && !self.reposition && self.area == Some(area) {
+    fn draw(
+        &mut self,
+        frame: &Frame,
+        area: Area,
+        out: &mut Vec<u8>,
+        incremental: bool,
+    ) -> io::Result<()> {
+        if self.resident && !self.dirty && !self.reposition && self.area == Some(area) {
             return Ok(());
         }
         write!(out, "\x1b[{};{}H", area.y() + 1, area.x() + 1)?;
-        if self.resident {
+        if self.resident && !self.dirty {
             self.image.place_sized(out, 1_000_000, area.size())?;
+        } else if incremental {
+            if !self
+                .image
+                .upload_png_sized(out, &frame.png, 1_000_000, area.size())?
+            {
+                return Ok(());
+            }
+            self.resident = true;
         } else {
-            self.image.draw_sized(
-                out,
-                (frame.width, frame.height).into(),
-                &frame.pixels,
-                1_000_000,
-                Some(area.size()),
-            )?;
+            self.image
+                .draw_png_sized(out, &frame.png, 1_000_000, area.size())?;
             self.resident = true;
         }
+        self.dirty = false;
         self.area = Some(area);
         self.reposition = false;
+        Ok(())
+    }
+
+    fn restore_placement(&mut self, frame: &Frame, out: &mut Vec<u8>) -> io::Result<()> {
+        if self.reposition {
+            if let Some(area) = self.area {
+                write!(out, "\x1b[{};{}H", area.y() + 1, area.x() + 1)?;
+                if self.resident {
+                    self.image.place_sized(out, 1_000_000, area.size())?;
+                } else {
+                    let png = frame.preview.as_ref().unwrap_or(&frame.png);
+                    self.image
+                        .draw_png_sized(out, png, 1_000_000, area.size())?;
+                    self.resident = true;
+                    self.dirty = frame.preview.is_some();
+                }
+                self.reposition = false;
+            }
+        }
         Ok(())
     }
 
@@ -130,6 +157,7 @@ pub(super) struct Video {
     zoom: usize,
     folded: bool,
     next_frame: Instant,
+    last_frame: Option<Instant>,
     pub error: Option<io::Error>,
 }
 
@@ -147,19 +175,21 @@ impl Video {
             zoom: 1,
             folded: false,
             next_frame: Instant::now(),
+            last_frame: None,
             error: None,
         })
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, now: Instant) {
         let Some(player) = self.player.as_mut() else {
             return;
         };
         if let Some(frame) = player.frame() {
+            self.last_frame = Some(now);
             self.time = frame.time;
             self.frame = Some(frame.image);
             self.playing = true;
-            self.picture.resident = false;
+            self.picture.dirty = true;
         }
         self.error = match player.status() {
             Ok(None) => return,
@@ -200,9 +230,29 @@ impl Video {
 
 impl Overlay for Video {
     fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> io::Result<()> {
+        // Continuations belong to the same image. Complete or cancel it before
+        // drawing controls, accepting a newer frame, or forwarding child graphics.
+        if self.picture.image.is_uploading_png() {
+            if let Some(frame) = &self.frame {
+                if let Some(area) = frame.area(cx, WATCH_WIDTHS[self.zoom]) {
+                    return self.picture.draw(frame, area, out, true);
+                }
+            }
+            self.interrupt_upload(out);
+        }
         if cx.now >= self.next_frame {
-            self.refresh();
-            self.next_frame = cx.now + Duration::from_micros(66_667);
+            self.refresh(cx.now);
+            // Poll twice per capture interval while frames arrive. Paused or
+            // stalled playback only needs the session's normal status tick.
+            let interval = if self
+                .last_frame
+                .is_some_and(|t| cx.now - t < Duration::from_millis(100))
+            {
+                Duration::from_micros(16_667)
+            } else {
+                Duration::from_millis(100)
+            };
+            self.next_frame = cx.now + interval;
         }
         let picture_area = self
             .frame
@@ -228,11 +278,11 @@ impl Overlay for Video {
                 self.controls
                     .render(area.size(), mode, self.time, spinner, self.zoom)?
             {
-                self.toolbar_frame = Some(Frame::from_widgets(buffer));
-                self.toolbar.resident = false;
+                self.toolbar_frame = Some(Frame::from_widgets(buffer)?);
+                self.toolbar.dirty = true;
             }
             if let Some(frame) = &self.toolbar_frame {
-                self.toolbar.draw(frame, area, out)?;
+                self.toolbar.draw(frame, area, out, false)?;
             }
             while let Ok(action) = self.controls.actions.try_recv() {
                 self.apply(action);
@@ -242,7 +292,7 @@ impl Overlay for Video {
         }
         if !(self.folded && self.playing) {
             if let (Some(frame), Some(area)) = (&self.frame, picture_area) {
-                return self.picture.draw(frame, area, out);
+                return self.picture.draw(frame, area, out, true);
             }
         }
         self.picture.clear(out);
@@ -250,13 +300,19 @@ impl Overlay for Video {
     }
 
     fn hide(&mut self, _: &mut Context<'_>, out: &mut Vec<u8>) {
+        self.interrupt_upload(out);
         self.picture.clear(out);
         self.toolbar.clear(out);
+    }
+
+    fn interrupt_upload(&mut self, out: &mut Vec<u8>) {
+        self.picture.image.cancel_png_upload(out);
     }
 
     fn invalidate(&mut self) {
         self.picture.resident = false;
         self.toolbar.resident = false;
+        self.invalidate_placements();
     }
 
     fn invalidate_placements(&mut self) {
@@ -264,12 +320,29 @@ impl Overlay for Video {
         self.toolbar.reposition = true;
     }
 
+    fn restore_placements(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        // A plain echo may pass between chunks. No other Kitty command may
+        // interrupt that transfer; actual scrolls and clears cancel it first.
+        if !self.picture.image.is_uploading_png() {
+            if let Some(frame) = &self.frame {
+                self.picture.restore_placement(frame, out)?;
+            }
+            if let Some(frame) = &self.toolbar_frame {
+                self.toolbar.restore_placement(frame, out)?;
+            }
+        }
+        Ok(())
+    }
+
     fn cleanup(&self, out: &mut Vec<u8>) {
         self.picture.image.delete(out).expect("Vec write");
         self.toolbar.image.delete(out).expect("Vec write");
     }
 
-    fn wake_at(&mut self, _: Instant) -> Option<Instant> {
+    fn wake_at(&mut self, now: Instant) -> Option<Instant> {
+        if self.picture.image.is_uploading_png() {
+            return Some(now);
+        }
         (self.player.is_some() && !self.folded).then_some(self.next_frame)
     }
 
@@ -311,6 +384,31 @@ mod tests {
     use rsille_overlay::{CellPixels, Graphics};
 
     #[test]
+    fn a_full_clear_restores_a_bounded_image_then_finishes_the_sharp_frame() {
+        let mut sprite = Sprite::new().unwrap();
+        let area = Area::new((2, 0).into(), (32, 9).into());
+        let mut rgba = vec![0; 320 * 180 * 4];
+        fastrand::Rng::with_seed(42).fill(&mut rgba);
+        let frame = Frame::encode(320, 180, &rgba).unwrap();
+        assert!(frame.preview.as_ref().unwrap().len() <= 12 * 1024);
+        sprite.area = Some(area);
+        sprite.reposition = true;
+        let mut out = Vec::new();
+        sprite.restore_placement(&frame, &mut out).unwrap();
+        assert!(out.len() < 17 * 1024);
+        assert!(sprite.resident && sprite.dirty);
+        while sprite.dirty {
+            out.clear();
+            sprite.draw(&frame, area, &mut out, true).unwrap();
+            assert!(out.len() < 17 * 1024);
+        }
+        sprite.reposition = true;
+        out.clear();
+        sprite.restore_placement(&frame, &mut out).unwrap();
+        assert!(!out.windows(4).any(|w| w == b"a=t,"));
+    }
+
+    #[test]
     fn zoom_keeps_the_same_placement_when_the_sharper_frame_arrives() {
         let now = Instant::now();
         let mut cx = Context {
@@ -329,7 +427,8 @@ mod tests {
         let mut frame = Frame {
             width: 320,
             height: 180,
-            pixels: vec![],
+            png: vec![],
+            preview: None,
         };
         let enlarged = frame.area(&cx, 960).unwrap();
         assert_eq!(enlarged, Area::new((24, 0).into(), (96, 27).into()));

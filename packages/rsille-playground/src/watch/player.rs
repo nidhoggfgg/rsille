@@ -15,11 +15,59 @@ use std::{
 
 pub(super) const WATCH_WIDTHS: [u16; 5] = [160, 320, 480, 640, 960];
 const MAX_FRAME_PIXELS: usize = 960 * 540;
+const RECOVERY_BYTES: usize = 12 * 1024;
 
 pub(super) struct Frame {
     pub width: u16,
     pub height: u16,
-    pub pixels: Vec<[u8; 4]>,
+    pub png: Vec<u8>,
+    pub preview: Option<Vec<u8>>,
+}
+
+impl Frame {
+    pub fn encode(width: u16, height: u16, rgba: &[u8]) -> io::Result<Self> {
+        let png = Self::png(width, height, rgba)?;
+        // Keep a small recovery image for full terminal clears. It fits in one
+        // I/O turn, even when the full-resolution PNG takes many turns.
+        let mut preview = None;
+        if png.len() > RECOVERY_BYTES {
+            let mut step = (png.len() as f64 / RECOVERY_BYTES as f64).sqrt().ceil() as u16;
+            loop {
+                let mut pixels = Vec::new();
+                for y in (0..height).step_by(usize::from(step)) {
+                    for x in (0..width).step_by(usize::from(step)) {
+                        let i = (usize::from(y) * usize::from(width) + usize::from(x)) * 4;
+                        pixels.extend_from_slice(&rgba[i..i + 4]);
+                    }
+                }
+                let small = Self::png(width.div_ceil(step), height.div_ceil(step), &pixels)?;
+                if small.len() <= RECOVERY_BYTES {
+                    preview = Some(small);
+                    break;
+                }
+                step = step.saturating_mul(2);
+            }
+        }
+        Ok(Self {
+            width,
+            height,
+            png,
+            preview,
+        })
+    }
+
+    fn png(width: u16, height: u16, rgba: &[u8]) -> io::Result<Vec<u8>> {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, width.into(), height.into());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fastest);
+        encoder.set_filter(png::Filter::Sub);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(rgba)?;
+        writer.finish()?;
+        Ok(png)
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
@@ -35,7 +83,7 @@ pub(super) struct VideoFrame {
 }
 
 impl VideoFrame {
-    fn read(stream: &mut impl Read) -> io::Result<Option<Self>> {
+    fn read(stream: &mut impl Read, pixels: &mut Vec<u8>) -> io::Result<Option<Self>> {
         let mut header = [0; 12];
         if stream.read(&mut header[..1])? == 0 {
             return Ok(None);
@@ -50,18 +98,14 @@ impl VideoFrame {
                 "invalid video frame from mpv",
             ));
         }
-        let mut pixels = vec![[0; 4]; count];
-        stream.read_exact(pixels.as_flattened_mut())?;
+        pixels.resize(count * 4, 0);
+        stream.read_exact(pixels)?;
         let time = PlaybackTime {
             position_ms: u32::from_be_bytes(header[4..8].try_into().unwrap()),
             duration_ms: u32::from_be_bytes(header[8..12].try_into().unwrap()),
         };
         Ok(Some(Self {
-            image: Frame {
-                width,
-                height,
-                pixels,
-            },
+            image: Frame::encode(width, height, pixels)?,
             time,
         }))
     }
@@ -186,7 +230,8 @@ impl Player {
         let latest = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&latest);
         let reader = thread::spawn(move || {
-            while let Some(frame) = VideoFrame::read(&mut pipe)? {
+            let mut pixels = Vec::new();
+            while let Some(frame) = VideoFrame::read(&mut pipe, &mut pixels)? {
                 *slot.lock().unwrap() = Some(frame);
             }
             Ok(())
@@ -241,9 +286,15 @@ mod tests {
 
     #[test]
     fn frame_pipe_distinguishes_eof_from_invalid_or_truncated_frames() {
+        let mut pixels = Vec::new();
         let mut valid = &[0, 1, 0, 1, 0, 0, 1, 244, 0, 0, 3, 232, 200, 13, 10, 255][..];
-        let frame = VideoFrame::read(&mut valid).unwrap().unwrap();
-        assert_eq!(frame.image.pixels, [[200, 13, 10, 255]]);
+        let frame = VideoFrame::read(&mut valid, &mut pixels).unwrap().unwrap();
+        let mut decoder = png::Decoder::new(io::Cursor::new(frame.image.png))
+            .read_info()
+            .unwrap();
+        let mut decoded = [0; 4];
+        decoder.next_frame(&mut decoded).unwrap();
+        assert_eq!(decoded, [200, 13, 10, 255]);
         assert_eq!(
             frame.time,
             PlaybackTime {
@@ -251,7 +302,7 @@ mod tests {
                 duration_ms: 1000
             }
         );
-        assert!(VideoFrame::read(&mut valid).unwrap().is_none());
+        assert!(VideoFrame::read(&mut valid, &mut pixels).unwrap().is_none());
         for mut bytes in [
             &[0, 1][..],
             &[0, 1, 0, 1, 200],
@@ -259,7 +310,7 @@ mod tests {
             &[255; 12],
             &[0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 200],
         ] {
-            assert!(VideoFrame::read(&mut bytes).is_err());
+            assert!(VideoFrame::read(&mut bytes, &mut pixels).is_err());
         }
     }
 }

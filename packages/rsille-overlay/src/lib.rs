@@ -205,6 +205,10 @@ pub trait Overlay {
     /// Remove everything drawn so far while its coordinates are still valid.
     fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>);
 
+    /// Cancel a partial Kitty upload before a conflicting child sequence.
+    /// Used with [`Session::prioritize_child_io`]. Keep completed images resident.
+    fn interrupt_upload(&mut self, _out: &mut Vec<u8>) {}
+
     /// What was drawn may be gone (the child scrolled, cleared the screen or
     /// deleted graphics). Repaint fully on the next draw.
     fn invalidate(&mut self) {}
@@ -217,6 +221,13 @@ pub trait Overlay {
     /// avoid re-uploading pixel data. The default delegates to [`Self::invalidate`].
     fn invalidate_placements(&mut self) {
         self.invalidate();
+    }
+
+    /// Restore disturbed images after child output in the same synchronized
+    /// update. Used with [`Session::prioritize_child_io`]. Keep this output bounded
+    /// so a full-resolution upload cannot delay the child.
+    fn restore_placements(&mut self, _out: &mut Vec<u8>) -> io::Result<()> {
+        Ok(())
     }
 
     /// When the overlay next wants to draw, if before the next 100 ms tick.
@@ -270,11 +281,17 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
         (**self).hide(cx, out)
     }
+    fn interrupt_upload(&mut self, out: &mut Vec<u8>) {
+        (**self).interrupt_upload(out)
+    }
     fn invalidate(&mut self) {
         (**self).invalidate()
     }
     fn invalidate_placements(&mut self) {
         (**self).invalidate_placements()
+    }
+    fn restore_placements(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        (**self).restore_placements(out)
     }
     fn wake_at(&mut self, now: Instant) -> Option<Instant> {
         (**self).wake_at(now)
@@ -316,6 +333,7 @@ pub struct Session {
     pub(crate) raster: Option<InlineRasterSession>,
     pub(crate) alt_screen: bool,
     pub(crate) restore_text: bool,
+    pub(crate) prioritize_child_io: bool,
     pub(crate) mouse: bool,
     pub(crate) shell_events: bool,
     pub(crate) detach_key: Option<u8>,
@@ -337,6 +355,7 @@ impl Session {
             raster: None,
             alt_screen: false,
             restore_text: true,
+            prioritize_child_io: false,
             mouse: false,
             shell_events: true,
             detach_key: Some(0x1d),
@@ -378,6 +397,15 @@ impl Session {
     /// (default on). Without it, [`Context::erase`] only blanks cells.
     pub fn restore_text(mut self, enabled: bool) -> Self {
         self.restore_text = enabled;
+        self
+    }
+
+    /// Prioritize child I/O for an overlay drawn entirely with independent
+    /// Kitty placements. Forward child output immediately, keep images resident
+    /// on ordinary text output, and draw only between child I/O batches.
+    /// A streaming overlay must implement [`Overlay::interrupt_upload`].
+    pub fn prioritize_child_io(mut self, enabled: bool) -> Self {
+        self.prioritize_child_io = enabled;
         self
     }
 

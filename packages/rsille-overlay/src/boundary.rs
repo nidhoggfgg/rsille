@@ -48,6 +48,10 @@ pub struct Boundary {
     pub(crate) screen_selected: bool,
     /// The last batch may have scrolled or cleared placements on screen.
     pub(crate) placement_disturbed: bool,
+    /// A full display erase, which some terminals also apply to image storage.
+    pub(crate) display_erased: bool,
+    /// A potentially graphics-bearing APC, DCS or OSC began in this batch.
+    pub(crate) graphics_command: bool,
     /// The last batch may have deleted uploaded Kitty graphics data.
     pub(crate) graphics_deleted: bool,
 }
@@ -139,6 +143,7 @@ impl Boundary {
         if self.clear_pending[screen] && self.ready() {
             self.clear_pending[screen] = false;
             self.placement_disturbed = true;
+            self.display_erased = true;
             notify(offset, self, Event::Clear);
         }
     }
@@ -153,6 +158,8 @@ impl Boundary {
         self.screen_selected = false;
         self.placement_disturbed = false;
         self.graphics_deleted = false;
+        self.graphics_command = false;
+        self.display_erased = false;
         let mut esc_idx = None;
         let mut csi_start = None;
         for (idx, &b) in bytes.iter().enumerate() {
@@ -196,6 +203,9 @@ impl Boundary {
                         if mouse_changed || alternate != self.alternate {
                             notify(idx + 1, self, Event::MouseHandoff);
                         }
+                    } else if b == b'J' && matches!(self.csi.as_slice(), b"2" | b"22") {
+                        self.display_erased = true;
+                        self.placement_disturbed = true;
                     } else if b == b'J'
                         || (matches!(b, b'S' | b'T' | b'L' | b'M')
                             && !self.csi.starts_with(b"?")
@@ -230,6 +240,10 @@ impl Boundary {
                     self.kitty_header.push(b);
                 }
             }
+            self.graphics_command |= matches!(
+                (self.state, b),
+                (Escape, b'_' | b'P' | b']') | (_, 0x9f | 0x90 | 0x9d)
+            );
             let prev_state = self.state;
             self.state = match (self.state, b) {
                 (_, 0x18 | 0x1a | 0x9c) => Ground, // CAN, SUB, ST
@@ -313,6 +327,21 @@ fn decimal(digits: &[u8]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::Boundary;
+
+    #[test]
+    fn text_can_share_an_upload_but_a_child_graphics_sequence_must_interrupt_it() {
+        let mut b = Boundary::default();
+        b.feed(b"echo\r\n\x1b[2;1Heditor");
+        assert!(b.can_draw() && !b.graphics_command);
+        b.feed(b"\x1b");
+        assert!(!b.can_draw());
+        b.feed(b"_Ga=t,i=42,m=0;AAAA\x1b\\");
+        assert!(b.can_draw() && b.graphics_command);
+        b.feed(b"more text");
+        assert!(b.can_draw() && !b.graphics_command);
+        b.feed(b"\x1bPqchild sixel\x1b\\");
+        assert!(b.can_draw() && b.graphics_command);
+    }
 
     #[test]
     fn defers_overlay_across_chunked_uploads_and_child_transactions() {

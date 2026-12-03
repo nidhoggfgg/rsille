@@ -51,6 +51,10 @@ impl Overlay for Stack<'_> {
         self.layers.iter_mut().rev().for_each(|l| l.hide(cx, out));
     }
 
+    fn interrupt_upload(&mut self, out: &mut Vec<u8>) {
+        self.layers.iter_mut().for_each(|l| l.interrupt_upload(out));
+    }
+
     fn invalidate(&mut self) {
         self.layers.iter_mut().for_each(|l| l.invalidate());
     }
@@ -59,6 +63,12 @@ impl Overlay for Stack<'_> {
         self.layers
             .iter_mut()
             .for_each(|l| l.invalidate_placements());
+    }
+
+    fn restore_placements(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        self.layers
+            .iter_mut()
+            .try_for_each(|l| l.restore_placements(out))
     }
 
     fn wake_at(&mut self, now: Instant) -> Option<Instant> {
