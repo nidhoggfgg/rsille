@@ -17,6 +17,7 @@ fn no_arguments_prints_help() {
         "desk",
         "hud",
         "pet",
+        "watch",
         "draw",
         "jellyfish",
         "doctor",
