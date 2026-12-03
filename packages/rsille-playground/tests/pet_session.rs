@@ -386,7 +386,7 @@ fn forage_takes_a_multiline_bite_before_the_command_finishes() {
     std::fs::write(home.path().join("release"), b"").unwrap();
     term.wait_for_any("command completion", &["finished"]);
     term.master.write_all(b"exit\r").unwrap();
-    assert_eq!(term.exit_status(), 0);
+    assert_eq!(term.exit_status(), 0, "{}", term.grid.screen().contents());
 }
 
 #[test]

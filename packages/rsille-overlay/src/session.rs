@@ -219,6 +219,9 @@ pub fn run<O: Overlay + ?Sized>(
                         }
                     }
                     Err(e) if retry(&e) => break,
+                    // Darwin reports a reset when the shell closes its event socket.
+                    // The PTY can still have output to drain.
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionReset => break,
                     Err(e) => return Err(e),
                 }
             }
