@@ -1,10 +1,12 @@
 //! Local interactive PTY session for an ANSI-compatible terminal.
+mod history;
 use crate::{
     boundary::Boundary,
     mouse::{Buttons, Mouse},
     sys::{self, Pty, TerminalMode},
     Attach, CellPixels, Context, Graphics, InlineRasterSession, Overlay, Pointer, Screen, Session,
 };
+use history::History;
 use std::{
     io::{self, Write},
     time::{Duration, Instant},
@@ -19,6 +21,7 @@ struct Terminal {
     _mode: TerminalMode,
     alt_screen: bool,
     child_alternate: bool,
+    viewing_history: bool,
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
@@ -31,7 +34,10 @@ impl Drop for Terminal {
         let _ = out.write_all(b"\x1b[?9001l\x1b[?1004l");
         let _ = out.write_all(&self.cleanup);
         let _ = out.write_all(b"\x1b[0m");
-        if self.alt_screen || self.child_alternate {
+        if self.viewing_history {
+            let _ = out.write_all(b"\x1b[?25h");
+        }
+        if self.alt_screen || self.child_alternate || self.viewing_history {
             let _ = out.write_all(b"\x1b[?1049l");
         }
         let _ = out.flush();
@@ -139,8 +145,17 @@ pub fn run<O: Overlay + ?Sized>(
         _mode: mode,
         alt_screen: options.alt_screen,
         child_alternate: false,
+        viewing_history: false,
     };
     let capture_mouse = options.mouse;
+    let new_history = |size: sys::Size| {
+        if capture_mouse {
+            History::new(size.rows, size.cols, options.alt_screen)
+        } else {
+            None
+        }
+    };
+    let mut history = new_history(s);
     let mut decoder = Mouse::default();
     let mut buttons = Buttons::default();
     let mut input_deadline = None;
@@ -213,6 +228,21 @@ pub fn run<O: Overlay + ?Sized>(
         if tick {
             let new = sys::size()?;
             if s != new {
+                if let Some(history) = &mut history {
+                    history.uncover(&mut out, screen.as_ref())?;
+                }
+                terminal.viewing_history = false;
+                if !history
+                    .as_mut()
+                    .is_some_and(|h| h.resize(new.rows, new.cols))
+                {
+                    history = new_history(new);
+                    if boundary.alternate {
+                        if let Some(history) = &mut history {
+                            history.feed(b"\x1b[?1049h");
+                        }
+                    }
+                }
                 pty.resize(new)?;
                 s = new;
                 if let Some(measured) = measured_pixels() {
@@ -230,9 +260,33 @@ pub fn run<O: Overlay + ?Sized>(
             }
             last_tick = Some(tick_index);
         }
-        // A wake-up may arrive between ticks, but never splits child output.
+        if !pending.is_empty() {
+            if let Some(history) = &mut history {
+                history.bottom();
+            }
+        }
+        let browsing = history.as_ref().is_some_and(History::browsing);
+        if let Some(history) = history
+            .as_mut()
+            .filter(|h| boundary.can_draw() && h.changed())
+        {
+            out.write_all(b"\x1b[?2026h")?;
+            if browsing && !history.painted() {
+                update.clear();
+                overlay.interrupt_upload(&mut update);
+                overlay.hide(&mut cx!(now, boundary.alternate), &mut update);
+                cursor_update(&mut out, &update)?;
+                overlay.pointer_reset();
+                buttons = Buttons::default();
+                overlay.invalidate();
+            }
+            terminal.viewing_history = browsing;
+            history.present(&mut out, screen.as_ref())?;
+            out.write_all(b"\x1b[?2026l")?;
+        }
         let mut wake = None;
-        if batch.is_empty()
+        if !browsing
+            && batch.is_empty()
             && (!prioritize_child || pending.is_empty())
             && boundary.can_draw()
             && (!boundary.alternate || shared)
@@ -267,8 +321,26 @@ pub fn run<O: Overlay + ?Sized>(
                 overlay.pointer_reset();
             }
             let end = boundary.can_draw();
+            // Keep background output on the physical live screen (including its
+            // native scrollback), then put the anchored history view back in
+            // the same presentation so streaming output cannot flash through.
+            let refresh_history = browsing
+                && start
+                && !batch.is_empty()
+                && end
+                && !boundary.screen_selected
+                && !relay.split_sync_reset;
+            if refresh_history {
+                out.write_all(b"\x1b[?2026h")?;
+            }
+            if !batch.is_empty() {
+                if let Some(history) = &mut history {
+                    history.uncover(&mut out, screen.as_ref())?;
+                    terminal.viewing_history = false;
+                }
+            }
             update.clear();
-            if !batch.is_empty() && start {
+            if !browsing && !batch.is_empty() && start {
                 if boundary.screen_selected || (!prioritize_child && !was_alternate) {
                     overlay.hide(&mut cx!(now, was_alternate), &mut update);
                 } else if prioritize_child
@@ -297,6 +369,12 @@ pub fn run<O: Overlay + ?Sized>(
                 }
             }
             if !batch.is_empty() {
+                if let Some(history) = &mut history {
+                    history.feed(&batch);
+                    if boundary.child_mouse() || boundary.screen_selected {
+                        history.bottom();
+                    }
+                }
                 if let Some(screen) = &mut screen {
                     screen.feed(&batch);
                 }
@@ -310,7 +388,9 @@ pub fn run<O: Overlay + ?Sized>(
             // Forward the screen switch first. Resume drawing on a later batch.
             // A full batch can be followed immediately by more child output.
             // During a flood, cap repaints at the tick rate.
-            if end
+            let browsing = history.as_ref().is_some_and(History::browsing);
+            if !browsing
+                && end
                 && (!prioritize_child || (batch.is_empty() && pending.is_empty()))
                 && (!boundary.alternate || shared)
                 && !boundary.screen_selected
@@ -328,7 +408,12 @@ pub fn run<O: Overlay + ?Sized>(
             }
             // Keep a scroll or synchronized editor clear and its placement repair
             // in the same presentation. A new video frame still waits for idle I/O.
-            if prioritize_child && end && !batch.is_empty() && !boundary.screen_selected {
+            if !browsing
+                && prioritize_child
+                && end
+                && !batch.is_empty()
+                && !boundary.screen_selected
+            {
                 overlay.restore_placements(&mut sprite)?;
             }
             let sync_mode = if start && end && !boundary.screen_selected && !relay.split_sync_reset
@@ -344,18 +429,31 @@ pub fn run<O: Overlay + ?Sized>(
             } else {
                 SyncMode::Separate
             };
-            render_batch(
-                &mut out,
-                &update,
-                &forwarded,
-                &sprite,
-                sync_mode,
-                &sync_resets,
-            )?;
+            if refresh_history {
+                write_deferring_sync_resets(&mut out, &forwarded, &sync_resets)?;
+                cursor_update(&mut out, &sprite)?;
+            } else {
+                render_batch(
+                    &mut out,
+                    &update,
+                    &forwarded,
+                    &sprite,
+                    sync_mode,
+                    &sync_resets,
+                )?;
+            }
+            if let Some(history) = history.as_mut().filter(|_| end) {
+                terminal.viewing_history = browsing;
+                history.present(&mut out, screen.as_ref())?;
+            }
+            if refresh_history {
+                out.write_all(b"\x1b[?2026l")?;
+            }
             batch.clear();
             due = None;
             wake = None;
-            if (!prioritize_child || pending.is_empty())
+            if !browsing
+                && (!prioritize_child || pending.is_empty())
                 && boundary.can_draw()
                 && (!boundary.alternate || shared)
             {
@@ -366,6 +464,9 @@ pub fn run<O: Overlay + ?Sized>(
         if pending.is_empty() {
             if let Some(bytes) = widget_input.as_ref().and_then(|rx| rx.try_recv().ok()) {
                 pending.extend(bytes);
+                if browsing && !pending.is_empty() {
+                    continue;
+                }
             }
         }
         let reading = pending.is_empty();
@@ -430,21 +531,35 @@ pub fn run<O: Overlay + ?Sized>(
                         pixel,
                         button: report.button,
                     };
-                    if shared || cfg!(windows) {
-                        // ConPTY handles the child's mouse subscription internally.
-                        // Offer visible overlay hits first and send other reports
-                        // in SGR cell coordinates for ConPTY to translate.
-                        let modes = if cfg!(windows) {
-                            crate::mouse::MouseModes {
-                                tracking: 1003,
-                                encoding: 1006,
+                    // ConPTY translates SGR cell reports into the child's input mode.
+                    let modes = if cfg!(windows) {
+                        crate::mouse::MouseModes {
+                            tracking: 1003,
+                            encoding: 1006,
+                        }
+                    } else {
+                        boundary.mouse
+                    };
+                    let encoding = if shared { modes.encoding } else { 1006 };
+                    let (col, row) = report.cell(encoding, (pixels.width, pixels.height));
+                    let pixel = (encoding == 1016).then_some((report.x, report.y));
+                    let p = pointer(col, row, pixel);
+                    if !boundary.child_mouse() && boundary.can_draw() {
+                        if let Some(history) = &mut history {
+                            if let Some(direction) = p.scroll() {
+                                if !history.browsing() && overlay.hit(&p) {
+                                    overlay.pointer(p);
+                                } else {
+                                    history.scroll(direction);
+                                }
+                                return;
                             }
-                        } else {
-                            boundary.mouse
-                        };
-                        let (col, row) = report.cell(modes.encoding, (pixels.width, pixels.height));
-                        let pixel = (modes.encoding == 1016).then_some((report.x, report.y));
-                        let p = pointer(col, row, pixel);
+                            if history.browsing() {
+                                return;
+                            }
+                        }
+                    }
+                    if shared || cfg!(windows) {
                         let hit = overlay.hit(&p);
                         // Text widgets scroll in cells on both PTY backends.
                         // Shared Kitty images leave the wheel with the child.
@@ -472,6 +587,10 @@ pub fn run<O: Overlay + ?Sized>(
                 pending.extend(bytes);
             }
         }
+    }
+    if let Some(history) = &mut history {
+        history.uncover(&mut out, screen.as_ref())?;
+        terminal.viewing_history = false;
     }
     update.clear();
     let start = boundary.can_draw();

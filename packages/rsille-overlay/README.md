@@ -125,6 +125,8 @@ Session::new().run(Clock(None))?;
 | On a fullscreen child (vim, top) | hidden | hidden | stays visible |
 | Mouse with `.mouse(true)` | overlay gets it while the child does not track the mouse | same as text | shared: claimed presses go to the overlay, the rest to the child in its own mouse mode |
 
+With mouse capture enabled, use the wheel over shell output to browse up to 1,000 lines from this session, three lines at a time. Type or scroll back to the bottom to resume interacting with the overlay. Widgets under the pointer can handle their own wheel events, and mouse-enabled foreground programs such as Neovim receive the wheel in their requested mode.
+
 `rsille pet` from rsille-playground is built on this crate.
 
 On Windows 10 version 1809 and later, sessions use ConPTY. Start a native

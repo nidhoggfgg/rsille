@@ -80,6 +80,12 @@ impl Overlay for Stack<'_> {
     }
 
     fn pointer(&mut self, pointer: Pointer) {
+        if pointer.scroll().is_some() {
+            if let Some(index) = self.top_hit(&pointer) {
+                self.layers[index].pointer(pointer);
+            }
+            return;
+        }
         match pointer.kind {
             MouseKind::LeftPress | MouseKind::RightPress => {
                 self.owner = self.top_hit(&pointer);

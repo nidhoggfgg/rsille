@@ -137,7 +137,7 @@ impl Screen {
 
 // vt100 uses 32 bytes per cell. Bound each grid to 8 MiB even if the
 // PTY advertises unrealistic dimensions. No scrollback is retained.
-fn dimensions(rows: u16, cols: u16) -> Option<(NonZeroU16, NonZeroU16)> {
+pub(crate) fn dimensions(rows: u16, cols: u16) -> Option<(NonZeroU16, NonZeroU16)> {
     if usize::from(rows) * usize::from(cols) > 256 * 1024 {
         return None;
     }

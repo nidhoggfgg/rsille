@@ -136,6 +136,38 @@ fn session_child() {
             .unwrap();
         std::process::exit(status);
     }
+    if mode == "history" || mode == "history-alt" || mode == "history-kitty" {
+        use rsille_overlay::{CellPixels, InlineRasterSession};
+        let child = r#"
+            stty -echo
+            i=1
+            while [ "$i" -le 30 ]; do printf 'row-%02d\n' "$i"; i=$((i+1)); done
+            printf 'live>'
+            while [ ! -e "$HOME/continue" ]; do sleep 0.02; done
+            printf '\033]0;split-title'
+            while [ ! -e "$HOME/finish-title" ]; do sleep 0.02; done
+            printf ' complete\007\nbackground\n'
+            IFS= read -r line
+            printf '<%s>\n' "$line"
+            IFS= read -r done
+        "#;
+        let mut session = Session::new().mouse(true).alt_screen(mode == "history-alt");
+        if mode == "history-kitty" {
+            session = session.raster_session(InlineRasterSession::Kitty(CellPixels {
+                width: 8,
+                height: 16,
+            }));
+        }
+        let app = App::new(())
+            .update(|_, (), _| {})
+            .view(|_| label("badge"))
+            .build();
+        let status = session
+            .command(["/bin/sh", "-c", child])
+            .run(WidgetOverlay::new(app, (8, 1)))
+            .unwrap();
+        std::process::exit(status);
+    }
     if mode == "widget-input" {
         let (tx, rx) = std::sync::mpsc::channel();
         let app = App::new(())
@@ -282,6 +314,22 @@ impl Terminal {
         panic!("timed out waiting for {what}; screen:\n{}", self.contents());
     }
 
+    fn wait_raw(&mut self, needle: &[u8]) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            self.pump();
+            if self.raw.windows(needle.len()).any(|w| w == needle) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!(
+            "timed out waiting for {:?}; raw={:?}",
+            String::from_utf8_lossy(needle),
+            String::from_utf8_lossy(&self.raw)
+        );
+    }
+
     fn send(&mut self, bytes: &[u8]) {
         self.master.write_all(bytes).unwrap();
     }
@@ -425,6 +473,53 @@ fn primary_screen_only_widget_hides_and_relinquishes_clicks_in_a_kitty_session()
 }
 
 #[test]
+fn shell_wheel_reads_history_while_output_arrives_and_typing_returns_live() {
+    for mode in ["history", "history-alt", "history-kitty"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut term = Terminal::spawn(mode, "/bin/sh", home.path());
+        term.wait_for("live prompt", |s| {
+            s.contains("live>") && s.contains("badge")
+        });
+        let up = b"\x1b[<64;2;3M";
+        let down = b"\x1b[<65;2;3M";
+        // The badge occupies the bottom right; only the wheel outside it pages.
+        term.send(b"\x1b[<64;56;12M");
+        term.send(up);
+        term.wait_for("three earlier lines", |s| {
+            s.starts_with("row-17\n") && !s.contains("live>")
+        });
+        term.send(down);
+        term.wait_for("live screen", |s| {
+            s.starts_with("row-20\n") && s.contains("live>") && s.contains("badge")
+        });
+        term.send(&up.repeat(40));
+        term.wait_for("oldest line", |s| s.starts_with("row-01\n"));
+        std::fs::write(home.path().join("continue"), "").unwrap();
+        term.wait_raw(b"split-title");
+        std::fs::write(home.path().join("finish-title"), "").unwrap();
+        term.wait_raw(b"split-title complete\x07");
+        term.wait_raw(b"background");
+        term.wait_for("anchored history after background output", |s| {
+            s.starts_with("row-01\n")
+        });
+        term.send(down);
+        term.wait_for("scroll from oldest line", |s| s.starts_with("row-04\n"));
+        term.send(b"hello\r");
+        term.wait_for("input and background output", |s| {
+            s.contains("<hello>") && s.contains("background")
+        });
+        term.send(&up.repeat(40));
+        term.wait_for("history before detaching", |s| s.starts_with("row-01\n"));
+        term.send(b"\x1d");
+        assert_eq!(term.exit_status(), 0);
+        assert!(!term.grid.screen().alternate_screen());
+        if mode != "history-alt" {
+            assert!(term.contents().contains("<hello>"));
+        }
+    }
+}
+
+#[test]
 fn direct_commands_keep_their_output_and_exit_status() {
     let home = tempfile::tempdir().unwrap();
     let mut term = Terminal::spawn("cat", "/bin/sh", home.path());
@@ -452,21 +547,6 @@ fn kitty_foreground_io_repairs_a_clear_before_the_child_sync_ends() {
 fn check_kitty_sync(mode: &str) {
     let home = tempfile::tempdir().unwrap();
     let mut term = Terminal::spawn(mode, "/bin/sh", home.path());
-    let wait_raw = |term: &mut Terminal, needle: &[u8]| {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < deadline {
-            term.pump();
-            if term.raw.windows(needle.len()).any(|w| w == needle) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        panic!(
-            "timed out waiting for {:?}; raw={:?}",
-            String::from_utf8_lossy(needle),
-            String::from_utf8_lossy(&term.raw)
-        );
-    };
     term.wait_for("ready", |s| s.contains("ready"));
     // Wait for the initial upload/placement emitted AFTER switching to the alternate screen.
     let wait_after = |term: &mut Terminal, after: &[u8], needle: &[u8]| {
@@ -499,7 +579,7 @@ fn check_kitty_sync(mode: &str) {
 
     // The repair must be visible in the same update as the clear.
     term.send(b"\r");
-    wait_raw(&mut term, b"\x1b[?2026l");
+    term.wait_raw(b"\x1b[?2026l");
     let wire = String::from_utf8_lossy(&term.raw);
     let cleared = wire.find("cleared").expect("child output");
     let place = wire[cleared..]
@@ -519,7 +599,7 @@ fn check_kitty_sync(mode: &str) {
 
     // Child Kitty graphics delete: overlay must perform a full re-upload.
     term.send(b"\r");
-    wait_raw(&mut term, b"\x1b_Ga=t,q=2;");
+    term.wait_raw(b"\x1b_Ga=t,q=2;");
     term.send(b"\r");
     assert_eq!(term.exit_status(), 0);
 }

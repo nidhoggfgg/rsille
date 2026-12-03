@@ -388,3 +388,38 @@ fn forage_takes_a_multiline_bite_before_the_command_finishes() {
     term.master.write_all(b"exit\r").unwrap();
     assert_eq!(term.exit_status(), 0);
 }
+
+#[test]
+fn pet_scrolls_shell_history_and_hands_the_wheel_to_neovim() {
+    let (Some(shell), Some(_)) = (find("bash"), find("nvim")) else {
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".bashrc"), "PS1='pet-shell$ '").unwrap();
+    for name in ["shell", "editor"] {
+        let lines: String = (1..=90).map(|i| format!("{name}-row-{i:03}\n")).collect();
+        std::fs::write(home.path().join(name), lines).unwrap();
+    }
+    let mut term = Terminal::spawn(
+        &["pet", "--backend", "sixel", "--features", "mouse"],
+        &shell,
+        home.path(),
+        &[],
+    );
+    term.wait_for_any("shell prompt", &["pet-shell$"]);
+    term.master.write_all(b"cat ~/shell\r").unwrap();
+    term.wait_for_any("live output", &["shell-row-090"]);
+    term.master.write_all(&b"\x1b[<64;2;2M".repeat(30)).unwrap();
+    term.wait_for_any("shell history", &["shell-row-001"]);
+
+    term.master
+        .write_all(b"nvim -u NONE -i NONE -n '+set mouse=a' ~/editor\r")
+        .unwrap();
+    term.wait_for_any("first editor page", &["editor-row-001"]);
+    term.master.write_all(&b"\x1b[<65;2;2M".repeat(5)).unwrap();
+    term.wait_for_any("scrolled editor", &["editor-row-035"]);
+    term.master.write_all(b":qa!\r").unwrap();
+    term.wait_for_any("shell prompt after editor exits", &["pet-shell$"]);
+    term.master.write_all(b"exit\r").unwrap();
+    assert_eq!(term.exit_status(), 0);
+}

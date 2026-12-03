@@ -118,7 +118,7 @@ To keep every non-mouse behavior while leaving mouse selection entirely to your 
 
 Running `printf '\a'` inside a pet session makes the whale jump in surprise at the terminal bell with an exclamation mark flashing beside it. Consecutive bells have a short cooldown before startling it again. This triggers even when your terminal audio is muted.
 
-The pet tracks visible characters and common ANSI styles for the session. When the whale swims away, a speech bubble disappears, or the session exits, covered text is restored row by row. After scrolling, only the current viewport contents are kept. On window resize, the session clears the visible area and homes the cursor so restoration resumes cleanly from fresh output while preserving scrollback history. Images drawn by other programs and terminal-specific styles may not restore completely.
+The pet tracks visible characters and common ANSI styles for the session. When the whale swims away, a speech bubble disappears, or the session exits, covered text is restored row by row. With `mouse` enabled, scroll up to read earlier shell output from this session. Scroll back to the bottom or type to return to the live prompt and the whale. On window resize, the session clears the visible area and homes the cursor so restoration resumes cleanly from fresh output while preserving scrollback history. Images drawn by other programs and terminal-specific styles may not restore completely.
 
 During heavy log output, pass `rsille pet --no-restore` to skip repainting covered text (the whale's path may leave blank cells). With `forage` enabled the pet still tracks the text grid to locate bites. Restoration is also skipped automatically if the window exceeds 262,144 character cells.
 

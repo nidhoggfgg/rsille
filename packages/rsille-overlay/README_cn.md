@@ -102,6 +102,8 @@ Session::new().run(Clock(None))?;
 | 子程序全屏时（vim、top） | 隐藏 | 隐藏 | 保持可见 |
 | `.mouse(true)` 时的鼠标 | 子程序未开启鼠标跟踪时交给叠加层 | 同文本 | 共享：叠加层认领的按下归叠加层，其余按子程序自己的鼠标模式转发 |
 
+开启鼠标后，在 shell 输出上滚动滚轮可以回看本次会话的文字，每次三行，最多保留 1,000 行。输入或滚回底部即可回到实时画面，继续和挂件互动。指针下的挂件可以处理自己的滚轮事件。开启鼠标的 Neovim 等前台程序仍按自身设置接收滚轮。
+
 rsille-playground 中的 `rsille pet` 就构建在这个 crate 之上。
 
 Windows 10 1809 及以上版本使用 ConPTY。在 Windows Terminal 中可以这样给原生 PowerShell 加上计数挂件：

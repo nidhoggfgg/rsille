@@ -236,7 +236,8 @@ pub trait Overlay {
     }
 
     /// Whether a press at this pointer position belongs to the overlay. A
-    /// claimed button keeps going to the overlay until it is released.
+    /// claimed button keeps going to the overlay until it is released. In the
+    /// shell, a hit on a wheel event scrolls the overlay under the pointer.
     fn hit(&self, _pointer: &Pointer) -> bool {
         false
     }
@@ -427,6 +428,8 @@ impl Session {
     /// text or Sixel the overlay receives the mouse only while the child has
     /// not enabled mouse tracking itself on Unix. Windows routes unclaimed
     /// presses to ConPTY in cell coordinates for the child to handle.
+    /// Over shell output, the wheel browses the session’s scrollback. Typing
+    /// or scrolling to the bottom returns to the live viewport.
     pub fn mouse(mut self, enabled: bool) -> Self {
         self.mouse = enabled;
         self
