@@ -36,7 +36,9 @@ rsille watch "./my tutorial.mp4"
 rsille watch 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
 ```
 
-Watch opens an interactive shell in the current directory. The video sits in the upper right while you type commands or edit in Neovim. Left-click the picture to pause or resume, and right-click to rewind ten seconds. When playback ends, the picture disappears and your shell stays open. Type `exit` or press `Ctrl+]` to leave the session. The prototype displays up to 320×180 at about 15 frames per second with audio from mpv.
+Watch opens an interactive shell in the current directory. The video sits in the upper right while you type commands or edit in Neovim. Left-click the picture to pause or resume, and right-click to rewind ten seconds. When playback ends, the picture disappears and your shell stays open. Type `exit` or press `Ctrl+]` to leave the session.
+
+Click `[+]` or `[-]` above the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click `[^]` to fold the picture into one row while audio continues, then click `[Watch v]` to restore the previous size.
 
 ## Installation
 

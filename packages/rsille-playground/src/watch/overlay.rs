@@ -1,4 +1,4 @@
-use super::player::{Frame, Player};
+use super::player::{Frame, Player, WATCH_WIDTHS};
 use rsille::render::{area::Area, raster_output::KittyImage};
 use rsille_overlay::{Context, MouseKind, Overlay, Pointer};
 use std::{
@@ -30,15 +30,91 @@ impl Frame {
         }
     }
 
-    fn area(&self, cx: &Context<'_>) -> Area {
+    fn area(&self, cx: &Context<'_>, video_width: Option<u16>) -> Option<Area> {
+        let top = u16::from(video_width.is_some());
+        if cx.cols == 0 || cx.rows <= top {
+            return None;
+        }
+        let target = f32::from(video_width.unwrap_or(self.width));
+        let scale = if video_width.is_some() {
+            (target / f32::from(self.width)).min(target * 9.0 / 16.0 / f32::from(self.height))
+        } else {
+            1.0
+        };
         let cols = f32::from(self.width) / f32::from(cx.cell.width.max(1));
         let rows = f32::from(self.height) / f32::from(cx.cell.height.max(1));
-        let scale = 1.0_f32
-            .min(f32::from((cx.cols / 2).max(1)) / cols)
-            .min(f32::from((cx.rows / 2).max(1)) / rows);
-        let w = (cols * scale).ceil() as u16;
-        let h = (rows * scale).ceil() as u16;
-        Area::new((cx.cols.saturating_sub(w), 0).into(), (w, h).into())
+        let fraction = video_width.map_or(1.0, |w| (f32::from(w) / 640.0).min(1.0));
+        let scale = scale
+            .min((f32::from(cx.cols) * fraction).max(1.0) / cols)
+            .min((f32::from(cx.rows - top) * fraction).max(1.0) / rows);
+        let w = ((cols * scale).ceil() as u16).clamp(1, cx.cols);
+        let h = ((rows * scale).ceil() as u16).clamp(1, cx.rows - top);
+        Some(Area::new((cx.cols - w, top).into(), (w, h).into()))
+    }
+}
+
+struct Sprite {
+    image: KittyImage,
+    area: Option<Area>,
+    resident: bool,
+    reposition: bool,
+}
+
+impl Sprite {
+    fn new() -> io::Result<Self> {
+        Ok(Self {
+            image: KittyImage::new()?,
+            area: None,
+            resident: false,
+            reposition: false,
+        })
+    }
+
+    fn draw(&mut self, frame: &Frame, area: Area, out: &mut Vec<u8>) -> io::Result<()> {
+        if self.resident && !self.reposition && self.area == Some(area) {
+            return Ok(());
+        }
+        write!(out, "\x1b[{};{}H", area.y() + 1, area.x() + 1)?;
+        if self.resident {
+            self.image.place_sized(out, 1_000_000, area.size())?;
+        } else {
+            self.image.draw_sized(
+                out,
+                (frame.width, frame.height).into(),
+                &frame.pixels,
+                1_000_000,
+                Some(area.size()),
+            )?;
+            self.resident = true;
+        }
+        self.area = Some(area);
+        self.reposition = false;
+        Ok(())
+    }
+
+    fn clear(&mut self, out: &mut Vec<u8>) {
+        if self.area.is_some() {
+            self.image.delete(out).expect("Vec write");
+        }
+        self.area = None;
+        self.resident = false;
+    }
+
+    fn column_at(&self, p: &Pointer) -> Option<u16> {
+        let area = self.area?;
+        let x = p.col.checked_sub(1)?.checked_sub(area.x())?;
+        let y = p.row.checked_sub(1)?.checked_sub(area.y())?;
+        area.is_inside(x, y).then_some(x)
+    }
+}
+
+fn controls(cols: u16, folded: bool) -> &'static str {
+    match (folded, cols) {
+        (true, 9..) => "[Watch v]",
+        (true, _) => "v",
+        (false, 9..) => "[-][+][^]",
+        (false, 3..) => "-+^",
+        (false, _) => "^",
     }
 }
 
@@ -46,9 +122,12 @@ pub(super) struct Video {
     player: Option<Player>,
     frame: Option<Frame>,
     playing: bool,
-    image: KittyImage,
-    painted: Option<Area>,
-    upload: bool,
+    picture: Sprite,
+    toolbar: Sprite,
+    toolbar_label: &'static str,
+    toolbar_frame: Frame,
+    zoom: usize,
+    folded: bool,
     next_frame: Instant,
     pub error: Option<io::Error>,
 }
@@ -59,9 +138,12 @@ impl Video {
             player: Some(player),
             frame: Some(Frame::message("Opening video...")),
             playing: false,
-            image: KittyImage::new()?,
-            painted: None,
-            upload: true,
+            picture: Sprite::new()?,
+            toolbar: Sprite::new()?,
+            toolbar_label: "[-][+][^]",
+            toolbar_frame: Frame::message("[-][+][^]"),
+            zoom: 1,
+            folded: false,
             next_frame: Instant::now(),
             error: None,
         })
@@ -74,7 +156,7 @@ impl Video {
         if let Some(frame) = player.frame() {
             self.frame = Some(frame);
             self.playing = true;
-            self.upload = true;
+            self.picture.resident = false;
         }
         self.error = match player.status() {
             Ok(None) => return,
@@ -88,7 +170,7 @@ impl Video {
             .error
             .as_ref()
             .map(|_| Frame::message("Video failed - check mpv"));
-        self.upload = true;
+        self.picture.resident = false;
     }
 }
 
@@ -98,75 +180,137 @@ impl Overlay for Video {
             self.refresh();
             self.next_frame = cx.now + Duration::from_micros(66_667);
         }
-        let Some(frame) = &self.frame else {
-            if self.upload {
-                self.image.delete(out)?;
-                self.upload = false;
-                self.painted = None;
+        if self.playing && cx.cols > 0 && cx.rows > 0 {
+            let label = controls(cx.cols, self.folded);
+            if self.toolbar_label != label {
+                self.toolbar_label = label;
+                self.toolbar_frame = Frame::message(label);
+                self.toolbar.resident = false;
             }
-            return Ok(());
-        };
-        let area = frame.area(cx);
-        if self.upload || self.painted != Some(area) {
-            write!(out, "\x1b[1;{}H", area.x() + 1)?;
-            if self.upload {
-                self.image.draw_sized(
-                    out,
-                    (frame.width, frame.height).into(),
-                    &frame.pixels,
-                    1_000_000,
-                    Some(area.size()),
-                )?;
-            } else {
-                self.image.place_sized(out, 1_000_000, area.size())?;
-            }
-            self.upload = false;
-            self.painted = Some(area);
+            let width = label.len() as u16;
+            let area = Area::new((cx.cols - width, 0).into(), (width, 1).into());
+            self.toolbar.draw(&self.toolbar_frame, area, out)?;
+        } else {
+            self.toolbar.clear(out);
         }
+        if let Some(frame) = &self.frame {
+            if !(self.folded && self.playing) {
+                if let Some(area) = frame.area(cx, self.playing.then(|| WATCH_WIDTHS[self.zoom])) {
+                    return self.picture.draw(frame, area, out);
+                }
+            }
+        }
+        self.picture.clear(out);
         Ok(())
     }
 
     fn hide(&mut self, _: &mut Context<'_>, out: &mut Vec<u8>) {
-        if self.painted.take().is_some() {
-            self.image.delete(out).expect("Vec write");
-            self.upload = true;
-        }
+        self.picture.clear(out);
+        self.toolbar.clear(out);
     }
 
     fn invalidate(&mut self) {
-        self.upload = true;
+        self.picture.resident = false;
+        self.toolbar.resident = false;
     }
 
     fn invalidate_placements(&mut self) {
-        self.painted = None;
+        self.picture.reposition = true;
+        self.toolbar.reposition = true;
     }
 
     fn cleanup(&self, out: &mut Vec<u8>) {
-        self.image.delete(out).expect("Vec write");
+        self.picture.image.delete(out).expect("Vec write");
+        self.toolbar.image.delete(out).expect("Vec write");
     }
 
     fn wake_at(&mut self, _: Instant) -> Option<Instant> {
-        self.player.as_ref().map(|_| self.next_frame)
+        (self.player.is_some() && !self.folded).then_some(self.next_frame)
     }
 
     fn hit(&self, pointer: &Pointer) -> bool {
         self.playing
-            && matches!(pointer.kind, MouseKind::LeftPress | MouseKind::RightPress)
-            && self.painted.is_some_and(|a| {
-                pointer.col > a.x()
-                    && pointer.col <= a.x() + a.width()
-                    && pointer.row > a.y()
-                    && pointer.row <= a.y() + a.height()
-            })
+            && ((pointer.kind == MouseKind::LeftPress && self.toolbar.column_at(pointer).is_some())
+                || (matches!(pointer.kind, MouseKind::LeftPress | MouseKind::RightPress)
+                    && self.picture.column_at(pointer).is_some()))
     }
 
     fn pointer(&mut self, pointer: Pointer) {
-        if let Some(player) = self.player.as_mut() {
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        if pointer.kind == MouseKind::LeftPress {
+            if let Some(x) = self.toolbar.column_at(&pointer) {
+                let (zoom, folded) = match (self.toolbar_label, x) {
+                    ("[-][+][^]", 0..=2) | ("-+^", 0) => (self.zoom.saturating_sub(1), false),
+                    ("[-][+][^]", 3..=5) | ("-+^", 1) => {
+                        ((self.zoom + 1).min(WATCH_WIDTHS.len() - 1), false)
+                    }
+                    _ => (self.zoom, !self.folded),
+                };
+                if (zoom, folded) == (self.zoom, self.folded) {
+                    return;
+                }
+                self.zoom = zoom;
+                self.folded = folded;
+                let width = if self.folded {
+                    0
+                } else {
+                    WATCH_WIDTHS[self.zoom]
+                };
+                player.control(format!("script-message rsille-watch-size {width}\n").as_bytes());
+                self.next_frame = Instant::now();
+                return;
+            }
+        }
+        if self.picture.column_at(&pointer).is_some() {
             match pointer.kind {
                 MouseKind::LeftPress => player.control(b"cycle pause\n"),
                 MouseKind::RightPress => player.control(b"seek -10 relative+exact\n"),
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsille_overlay::{CellPixels, Graphics};
+
+    #[test]
+    fn zoom_keeps_the_same_placement_when_the_sharper_frame_arrives() {
+        let now = Instant::now();
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols: 120,
+            rows: 40,
+            cell: CellPixels {
+                width: 10,
+                height: 20,
+            },
+            graphics: Graphics::Kitty,
+            alternate: false,
+            screen: &mut None,
+        };
+        let mut frame = Frame {
+            width: 320,
+            height: 180,
+            pixels: vec![],
+        };
+        let enlarged = frame.area(&cx, Some(960)).unwrap();
+        assert_eq!(enlarged, Area::new((24, 1).into(), (96, 27).into()));
+        frame.width = 960;
+        frame.height = 540;
+        assert_eq!(frame.area(&cx, Some(960)), Some(enlarged));
+
+        cx.cols = 10;
+        cx.rows = 2;
+        let small = frame.area(&cx, Some(960)).unwrap();
+        assert_eq!(small.height(), 1);
+        assert_eq!(small.x() + small.width(), cx.cols);
+        cx.rows = 1;
+        assert_eq!(frame.area(&cx, Some(960)), None);
     }
 }

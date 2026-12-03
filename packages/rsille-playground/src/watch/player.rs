@@ -13,6 +13,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) const WATCH_WIDTHS: [u16; 5] = [160, 320, 480, 640, 960];
+const MAX_FRAME_PIXELS: usize = 960 * 540;
+
 pub(super) struct Frame {
     pub width: u16,
     pub height: u16,
@@ -29,7 +32,7 @@ impl Frame {
         let width = u16::from_be_bytes([header[0], header[1]]);
         let height = u16::from_be_bytes([header[2], header[3]]);
         let count = usize::from(width) * usize::from(height);
-        if count == 0 || count > 320 * 180 {
+        if count == 0 || count > MAX_FRAME_PIXELS {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "invalid video frame from mpv",
