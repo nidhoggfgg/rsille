@@ -17,32 +17,19 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 
 | Command | What happens in your terminal | Works in |
 | --- | --- | --- |
-| [`rsille pet`](deepseek-pet/README.md) | A whale that swims over your shell, reacts to commands, and lets you feed it. | Try kitty or Ghostty for Neovim. In Windows Terminal 1.22+, the pet reappears when you return to the shell. |
-| `rsille watch <source>` | Play a local video or YouTube link over your shell or Neovim. | macOS / Linux, a Kitty graphics terminal, and external mpv |
+| [`rsille pet`](deepseek-pet/README.md) | A whale that swims over your shell, reacts to commands, and lets you feed it. | kitty, Ghostty, iTerm2, Rio, WezTerm, foot, Windows Terminal 1.22+ |
+| `rsille watch <source>` | Play a local video or YouTube link over your shell or Neovim. | kitty, Ghostty, iTerm2, Rio, WezTerm (on macOS or Linux) |
 | `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
 | `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
 | `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
 | `rsille hud` | Practical draggable HUD over your live shell: folder tree with one-click `cd here`, live command timer & exit badge, task checklist, and quick macros (`Ctrl+]` to exit). | Any terminal |
-| [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, WezTerm, iTerm2, foot, or Windows Terminal 1.22+ |
+| [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, iTerm2, Rio, WezTerm, foot, Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
 
-## Watch a video over your shell
+In foot and Windows Terminal 1.22+, the pet hides when you open a fullscreen app such as Neovim and reappears at the shell prompt.
 
-`rsille watch` requires the Kitty graphics protocol. Use a terminal such as kitty or Ghostty. Terminals that support only Sixel cannot run `watch`.
-
-Install a Lua-enabled `mpv` on PATH. YouTube also needs `yt-dlp`. On macOS, use `brew install mpv yt-dlp`.
-
-```sh
-rsille watch "./my tutorial.mp4"
-rsille watch 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
-```
-
-Watch opens an interactive shell in the current directory. The video sits in the upper right while you type commands or edit in Neovim. Left-click the picture to pause or resume, and right-click to rewind ten seconds. When playback ends, the picture disappears and your shell stays open. Type `exit` or press `Ctrl+]` to leave the session.
-
-Click the timeline to seek, or drag to preview a time and release to jump there. Scrubbing a paused video keeps it paused. The timeline supports seekable videos with a known duration.
-
-Click `+` or `−` below the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click **▴** to fold the picture into one row while audio continues, then click **▸ Watch** to restore the previous size.
+**Using another terminal?** Run `rsille doctor` in your session to check graphics support. Video playback and pets over Neovim require the Kitty graphics protocol. In WezTerm, make sure `enable_kitty_graphics` is turned on. At the shell prompt, `pet` and `draw` also work with Sixel.
 
 ## Installation
 
@@ -67,7 +54,7 @@ chmod +x rsille
 ./rsille pet    # Or launch the live shell whale pet directly
 ```
 
-*(On macOS, if Gatekeeper blocks the unsigned binary, run `xattr -d com.apple.quarantine ./rsille` first. For `rsille pet` and `rsille draw`, Kitty, Ghostty, WezTerm, or iTerm2 are recommended.)*
+*(On macOS, if Gatekeeper blocks the unsigned binary, run `xattr -d com.apple.quarantine ./rsille` first.)*
 
 To run `rsille` from any directory:
 
@@ -104,17 +91,19 @@ cargo run -p rsille-playground -- draw
 
 To install directly from the current workspace, run `cargo install --path packages/rsille-playground`.
 
-<details>
-<summary>Maintainer notes: Releasing &amp; Vercel site deployment</summary>
+## Watch a video over your shell
 
-`rsille-playground` is released independently. First verify that the `rsille` version it depends on is already published to crates.io, merge the package version bump and `releases/rsille-playground/<version>.md` into `main`, then tag that commit as `rsille-playground-v<version>` and push the tag. The release workflow builds executables for all platforms from the published crate, verifies `rsille --help` and `rsille draw --headless`, and attaches the binaries, license file, and `SHA256SUMS-rsille-playground` checksum manifest to the GitHub Release for that tag.
+Install a Lua-enabled `mpv` on PATH. YouTube also needs `yt-dlp`. On macOS, use `brew install mpv yt-dlp`.
 
-**Vercel homepage & download page**: Import this repository into Vercel with the repository root as the project root directory and `main` as the production branch (`vercel.json` configures the zero-framework static build). Once deployed, `/` serves the bilingual homepage and `/download` serves the direct Playground download page.
+```sh
+rsille watch "./my tutorial.mp4"
+rsille watch 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
+```
 
-Create a deploy hook for `main` under **Settings → Git → Deploy Hooks** in Vercel and store it in GitHub Actions secret `PLAYGROUND_VERCEL_DEPLOY_HOOK`. Enabling **Git LFS** in Vercel project settings (and configuring a read-only `GITHUB_TOKEN`) is recommended; `web/build.mjs` also verifies and resolves any Git LFS media pointers automatically during non-offline builds.
+Watch opens an interactive shell in the current directory. The video sits in the upper right while you type commands or edit in Neovim. Left-click the picture to pause or resume, and right-click to rewind ten seconds. When playback ends, the picture disappears and your shell stays open. Type `exit` or press `Ctrl+]` to leave the session.
 
-To preview locally from the repository root, run `node web/build.mjs --offline` (Node.js 22+), then `python3 -m http.server --directory target/site` and open `http://localhost:8000/` and `http://localhost:8000/download/`.
+Click the timeline to seek, or drag to preview a time and release to jump there. Scrubbing a paused video keeps it paused. The timeline supports seekable videos with a known duration.
 
-</details>
+Click `+` or `−` below the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click **▴** to fold the picture into one row while audio continues, then click **▸ Watch** to restore the previous size.
 
 [← Back to rsille Project README](../../README.md)

@@ -10,8 +10,6 @@
 
 rsille 是一个用 Rust 编写终端界面和绘制图形的库。它可以把组件画在正在使用的 shell 上方。DeepSeek Pet 就是这样做的：小鲸鱼在屏幕上游动，你可以继续敲命令、看输出。
 
-[![在 Neovim 中编辑 rsille 的 Rust 源码，编辑区的鲸鱼旁展开了喂食菜单](imgs/deepseek-pet-neovim.png)](https://rsille.vercel.app/?lang=zh#overlay)
-
 [观看 72 秒终端实录](https://rsille.vercel.app/?lang=zh#overlay)
 
 ## 试试终端宠物

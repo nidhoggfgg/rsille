@@ -10,8 +10,6 @@ English · [中文](README_cn.md)
 
 rsille is a Rust library for building terminal interfaces and drawing graphics. Its widgets can float over a running shell. DeepSeek Pet uses this to let a little whale swim across the screen while you type commands and read their output.
 
-[![Neovim editing rsille’s Rust source with the whale and its feeding menu over the editor](imgs/deepseek-pet-neovim.png)](https://rsille.vercel.app/?lang=en#overlay)
-
 [Watch the 72-second terminal recording](https://rsille.vercel.app/?lang=en#overlay)
 
 ## Try the pet
