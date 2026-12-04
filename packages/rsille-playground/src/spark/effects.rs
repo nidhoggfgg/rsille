@@ -1,6 +1,6 @@
 //! Paint at Braille-dot resolution. Merge subcell samples before touching the
 //! terminal so crossing filaments share a glyph and each cell is restored once.
-use super::{Gesture, Point, Stroke};
+use super::{Effect, Point, Stroke};
 use rsille::canvas::braille::{Pixel, PixelOp};
 use std::{
     collections::BTreeMap,
@@ -17,9 +17,21 @@ const ROSE: Color = [246, 116, 160];
 const VIOLET: Color = [180, 138, 255];
 const PEARL: Color = [255, 249, 212];
 
+#[derive(Clone, Copy)]
+pub(super) enum Glyph {
+    Dots(Pixel),
+    Block(char),
+}
+
+impl Default for Glyph {
+    fn default() -> Self {
+        Self::Dots(Pixel::new())
+    }
+}
+
 #[derive(Default)]
 struct Cell {
-    dots: Pixel,
+    glyph: Glyph,
     color: Color,
     light: f32,
 }
@@ -31,10 +43,10 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub(super) fn cells(&self) -> impl Iterator<Item = (Point, char, Color)> + '_ {
+    pub(super) fn cells(&self) -> impl Iterator<Item = (Point, Glyph, Color)> + '_ {
         self.cells
             .iter()
-            .map(|(&(y, x), cell)| ((x, y), cell.dots.to_char(), cell.color))
+            .map(|(&(y, x), cell)| ((x, y), cell.glyph, cell.color))
     }
 
     pub(super) fn paint(&mut self, stroke: &Stroke, t: f32, cols: u16, rows: u16) {
@@ -49,13 +61,53 @@ impl Frame {
             // Keep the last few dots visible through the decay, then extinguish.
             exposure: (1.0 - t.powi(3)).max(0.0),
         };
-        match stroke.gesture {
-            Gesture::Type => brush.fountain(t, (x % 5) as f32 * 0.09),
-            Gesture::Backspace => brush.vortex(t),
-            Gesture::Delete => brush.shatter(t, if cols - x > 3 { 1.0 } else { -1.0 }),
-            Gesture::Complete => brush.bloom(t),
-            Gesture::Space => brush.ripples(t),
-            Gesture::Jump => brush.comet(stroke.from, stroke.to, t),
+        match stroke.effect {
+            Effect::Fountain => brush.fountain(t, (x % 5) as f32 * 0.09),
+            Effect::Vortex => brush.vortex(t),
+            Effect::Shatter => brush.shatter(t, if cols - x > 3 { 1.0 } else { -1.0 }),
+            Effect::Bloom => brush.bloom(t),
+            Effect::Ripples => brush.ripples(t),
+            Effect::Shadow => self.shadow(stroke.from, stroke.to, t, cols),
+            Effect::Comet => brush.comet(stroke.from, stroke.to, t),
+        }
+    }
+
+    fn shadow(&mut self, from: Point, to: Point, t: f32, cols: u16) {
+        // Follow the command through soft wraps. The tail starts at the old
+        // cursor and catches up after the head reaches the destination.
+        let cols = i64::from(cols);
+        let index = |(x, y): Point| i64::from(y) * cols + i64::from(x);
+        let start = index(from);
+        let delta = index(to) - start;
+        let distance = delta.abs();
+        let travel = (t / 0.80).min(1.0);
+        let head =
+            (distance as f64 * f64::from(travel * travel * (3.0 - 2.0 * travel))).round() as i64;
+        const TRAIL: [(char, Color); 7] = [
+            ('█', [79, 84, 108]),
+            ('█', [62, 65, 85]),
+            ('▓', [64, 67, 87]),
+            ('▓', [53, 55, 72]),
+            ('▒', [56, 58, 76]),
+            ('▒', [42, 45, 59]),
+            ('░', [45, 48, 65]),
+        ];
+        let remaining = ((1.0 - t) / 0.20).clamp(0.0, 1.0);
+        let length = (TRAIL.len() as f32 * remaining).ceil() as usize;
+        for (lag, &(block, color)) in TRAIL.iter().take(length).enumerate() {
+            let offset = head - lag as i64;
+            if offset < 0 {
+                break;
+            }
+            let pos = start + offset * delta.signum();
+            self.cells.insert(
+                ((pos / cols) as u16, (pos % cols) as u16),
+                Cell {
+                    glyph: Glyph::Block(block),
+                    color,
+                    light: 1.0,
+                },
+            );
         }
     }
 }
@@ -87,7 +139,9 @@ impl Brush<'_> {
             .cells
             .entry(((y / 4) as u16, (x / 2) as u16))
             .or_default();
-        cell.dots.set(x, 3 - y % 4);
+        if let Glyph::Dots(dots) = &mut cell.glyph {
+            dots.set(x, 3 - y % 4);
+        }
         if light >= cell.light {
             cell.light = light;
             cell.color = color.map(|channel| (f32::from(channel) * light) as u8);
