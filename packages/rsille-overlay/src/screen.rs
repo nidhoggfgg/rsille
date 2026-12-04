@@ -10,6 +10,7 @@ pub struct Screen(Parser<CommandOutput>);
 // when an entire command and the following prompt arrive in the same read.
 #[derive(Default)]
 struct CommandOutput {
+    scrolled_rows: u64,
     first: Option<u16>,
     end: Option<u16>,
 }
@@ -32,6 +33,7 @@ impl vt100::Callbacks for CommandOutput {
 
     fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
         if !alternate {
+            self.scrolled_rows += 1;
             for row in [&mut self.first, &mut self.end].into_iter().flatten() {
                 *row = row.saturating_sub(1);
             }
@@ -84,6 +86,11 @@ impl Screen {
     /// The underlying emulator, for reading cells and contents.
     pub fn grid(&self) -> &vt100::Screen {
         self.0.screen()
+    }
+
+    /// Number of rows scrolled off the main grid, for anchoring visible text across redraws.
+    pub fn scrolled_rows(&self) -> u64 {
+        self.0.callbacks().scrolled_rows
     }
 
     /// Visible zero-based rows of the latest marked command. After it exits,

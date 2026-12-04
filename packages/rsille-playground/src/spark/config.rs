@@ -55,6 +55,7 @@ impl EffectKind {
         hits: &[Hit],
         older: bool,
         phase: f32,
+        input_last: u16,
     ) -> Option<Effect> {
         let span = || before.as_ref()?.edit(screen, self.gesture());
         Some(match self {
@@ -63,7 +64,7 @@ impl EffectKind {
             Self::Chomp => Effect::Chomp { phase: 0.0 },
             Self::Seismic => Effect::Seismic,
             Self::DitherDrift => {
-                let (span, width) = before?.history_band(screen)?;
+                let (span, width) = before?.history_band(screen, input_last)?;
                 Effect::DitherDrift { span, width, older }
             }
             Self::CubeTurn => Effect::CubeTurn(before?.transposed(screen)?),
@@ -73,7 +74,7 @@ impl EffectKind {
             },
             Self::TerrainScan => Effect::TerrainScan(span()?),
             Self::HardCut => {
-                let (span, width) = before?.history_band(screen)?;
+                let (span, width) = before?.history_band(screen, input_last)?;
                 Effect::HardCut { span, width, older }
             }
             Self::Lightcycle => Effect::Lightcycle,
@@ -93,7 +94,7 @@ impl EffectKind {
             },
             Self::Inkbrush => Effect::Inkbrush(span()?),
             Self::Etching => {
-                let (span, width) = before?.history_band(screen)?;
+                let (span, width) = before?.history_band(screen, input_last)?;
                 Effect::Etching { span, width }
             }
             Self::Fountain => Effect::Fountain,
@@ -114,7 +115,7 @@ impl EffectKind {
             Self::Rejoin => Effect::Rejoin(span()?),
             Self::Overprint => Effect::Overprint(span()?),
             Self::TapeSeek => {
-                let (span, width) = before?.history_band(screen)?;
+                let (span, width) = before?.history_band(screen, input_last)?;
                 Effect::TapeSeek {
                     span,
                     width,

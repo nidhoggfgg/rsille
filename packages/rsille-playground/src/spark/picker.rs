@@ -462,6 +462,7 @@ impl Preview {
                 &self.spark.hits,
                 self.history_older,
                 0.0,
+                super::span::last_row(grid, row.max(next_row)),
             )
             .unwrap();
         self.phase = match next_key {

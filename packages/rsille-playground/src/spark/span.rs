@@ -1,4 +1,4 @@
-//! Capture the editable prefix, or the full wrapped line for history seeks.
+//! Capture editable text and locate the cells affected by a shell redraw.
 //! Offsets count terminal columns, including wide glyph tails.
 use super::Gesture;
 use rsille_overlay::vt100::{Cell, Screen};
@@ -6,6 +6,13 @@ use rsille_overlay::vt100::{Cell, Screen};
 pub(super) fn first_row(screen: &Screen, mut row: u16) -> u16 {
     while row > 0 && screen.row_wrapped(row - 1) {
         row -= 1;
+    }
+    row
+}
+
+pub(super) fn last_row(screen: &Screen, mut row: u16) -> u16 {
+    while row + 1 < screen.size().0.get() && screen.row_wrapped(row) {
+        row += 1;
     }
     row
 }
@@ -31,20 +38,20 @@ impl CellSpan {
     pub fn capture(screen: &Screen, gesture: Gesture) -> Self {
         let (row, col) = screen.cursor_position();
         let cols = u32::from(screen.size().1.get());
-        let first = u32::from(first_row(screen, row)) * cols;
-        let end = if matches!(gesture, Gesture::History | Gesture::Transpose) {
-            let mut last = row;
-            while last + 1 < screen.size().0.get() && screen.row_wrapped(last) {
-                last += 1;
-            }
-            (u32::from(last) + 1) * cols
+        let row_start = first_row(screen, row);
+        if gesture == Gesture::History {
+            return Self::capture_history(screen, row_start);
+        }
+        let first = u32::from(row_start) * cols;
+        let end = if gesture == Gesture::Transpose {
+            (u32::from(last_row(screen, row)) + 1) * cols
         } else {
             u32::from(row) * cols + u32::from(col)
         };
         let mut cells: Vec<Cell> = (first..end)
             .filter_map(|i| screen.cell((i / cols) as u16, (i % cols) as u16).cloned())
             .collect();
-        if matches!(gesture, Gesture::History | Gesture::Transpose) {
+        if gesture == Gesture::Transpose {
             while cells
                 .last()
                 .is_some_and(|c| !c.has_contents() && !c.is_wide_continuation())
@@ -63,19 +70,79 @@ impl CellSpan {
             .count()
     }
 
-    pub fn history_band(&self, screen: &Screen) -> Option<(Self, usize)> {
-        let after = Self::capture(screen, Gesture::History);
-        let common = self.common_prefix(&after);
-        let first = after.first + common as u32;
+    // Keep the original cells below the prompt too: a recall may extend the
+    // editable region into those rows.
+    pub fn capture_history(screen: &Screen, row: u16) -> Self {
         let (rows, cols) = screen.size();
-        let available = (u32::from(rows.get()) * u32::from(cols.get()) - first) as usize;
-        let width = (self.cells.len().max(after.cells.len()) - common).min(available);
-        let old = &self.cells[common..];
-        let span = Self {
+        let cols = u32::from(cols.get());
+        let first = u32::from(row) * cols;
+        let cell = |i: u32| screen.cell((i / cols) as u16, (i % cols) as u16).unwrap();
+        // Missing trailing cells compare as blanks, including newly exposed rows after a scroll.
+        let end = (first..u32::from(rows.get()) * cols)
+            .rfind(|&i| {
+                let c = cell(i);
+                c.has_contents() || c.is_wide_continuation()
+            })
+            .map_or(first, |i| i + 1);
+        Self {
             first,
-            cells: old[..width.min(old.len())].to_vec(),
-        };
-        (width > 0).then_some((span, width))
+            cells: (first..end).map(|i| cell(i).clone()).collect(),
+        }
+    }
+
+    pub fn scroll_up(&mut self, rows: u16, cols: u16) {
+        let shift = u32::from(rows) * u32::from(cols);
+        let clipped = shift.saturating_sub(self.first) as usize;
+        self.cells.drain(..clipped.min(self.cells.len()));
+        self.first = self.first.saturating_sub(shift);
+    }
+
+    pub fn history_changes<'a>(
+        &'a self,
+        screen: &'a Screen,
+        last: u16,
+    ) -> impl DoubleEndedIterator<Item = usize> + 'a {
+        let (rows, cols) = screen.size();
+        let cols = cols.get();
+        // Editors can redraw continuation lines below the caret and leave it
+        // on the first line. Include that text on either side of the redraw.
+        let below = (last + 1..rows.get()).find(|&y| {
+            let offset = (u32::from(y) * u32::from(cols)).saturating_sub(self.first) as usize;
+            (0..cols).all(|x| {
+                !screen.cell(y, x).unwrap().has_contents()
+                    && !self
+                        .cells
+                        .get(offset + usize::from(x))
+                        .is_some_and(Cell::has_contents)
+            })
+        });
+        let end = u32::from(below.unwrap_or(rows.get())) * u32::from(cols);
+        let count = end.saturating_sub(self.first) as usize;
+        (0..count).filter(move |&i| {
+            let (x, y) = self.point(i, cols);
+            let new = screen.cell(y, x).unwrap();
+            match self.cells.get(i) {
+                Some(old) => !same_text(&(old, new)),
+                None => new.has_contents() || new.is_wide_continuation(),
+            }
+        })
+    }
+
+    pub fn history_band(&self, screen: &Screen, last: u16) -> Option<(Self, usize)> {
+        let mut changes = self.history_changes(screen, last);
+        let start = changes.next()?;
+        let last = changes.next_back().unwrap_or(start);
+        let (x, y) = self.point(last, screen.size().1.get());
+        let wide = self.cells.get(last).is_some_and(Cell::is_wide) || screen.cell(y, x)?.is_wide();
+        let end = last + 1 + usize::from(wide);
+        let old = &self.cells[start.min(self.cells.len())..end.min(self.cells.len())];
+        Some((
+            Self {
+                first: self.first + start as u32,
+                cells: old.to_vec(),
+            },
+            end - start,
+        ))
     }
 
     pub fn transposed(&self, screen: &Screen) -> Option<Self> {
@@ -134,6 +201,33 @@ impl CellSpan {
 mod tests {
     use super::*;
     use rsille_overlay::Screen as Terminal;
+
+    #[test]
+    fn history_sees_a_continuation_redrawn_below_an_unmoved_caret() {
+        let mut shell = Terminal::new(4, 12, (1, 1)).unwrap();
+        shell.feed(b"$ echo one\r\n> two\x1b[1;5H");
+        let before = CellSpan::capture_history(shell.grid(), 0);
+        shell.feed(b"\x1b[4;1Hstatus\x1b[1;5H");
+        assert!(before.history_band(shell.grid(), 0).is_none());
+        shell.feed(b"\x1b[2;1H\x1b[K\x1b[1;5H");
+        let (band, width) = before.history_band(shell.grid(), 0).unwrap();
+        assert_eq!(band.point(0, 12), (0, 1));
+        assert_eq!(width, 5);
+    }
+
+    #[test]
+    fn history_follows_the_prompt_when_a_recall_scrolls_in_another_line() {
+        let mut screen = Terminal::new(2, 12, (1, 2)).unwrap();
+        screen.feed(b"$ echo one");
+        let mut before = CellSpan::capture_history(screen.grid(), 1);
+        screen.feed(b"\r\n> two");
+        assert_eq!(screen.scrolled_rows(), 1);
+        before.scroll_up(1, 12);
+        let (band, width) = before.history_band(screen.grid(), 1).unwrap();
+        assert_eq!(band.point(0, 12), (0, 1));
+        assert_eq!(width, 5);
+        assert!(band.cells.is_empty());
+    }
 
     #[test]
     fn completion_only_scans_the_inserted_cells_across_a_wrap() {

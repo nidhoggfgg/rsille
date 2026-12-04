@@ -62,13 +62,9 @@ enum Gesture {
 // Look at the text around the edit as well as the cursor. Delete leaves the
 // cursor in place, as do edits to combining marks and some shell redraws.
 fn edited_line(screen: &rsille_overlay::vt100::Screen, row: u16) -> String {
-    let (rows, cols) = screen.size();
     let start = span::first_row(screen, row);
-    let mut end = row;
-    while end + 1 < rows.get() && screen.row_wrapped(end) {
-        end += 1;
-    }
-    screen.contents_between(start, 0, end, cols.get())
+    let end = span::last_row(screen, row);
+    screen.contents_between(start, 0, end, screen.size().1.get())
 }
 
 // Look back from the inserted space, following only soft-wrapped rows.
@@ -123,7 +119,13 @@ struct Pending {
 }
 
 impl Pending {
-    fn triggered(&self, screen: &rsille_overlay::vt100::Screen, from: Point, to: Point) -> bool {
+    fn triggered(
+        &self,
+        screen: &rsille_overlay::vt100::Screen,
+        from: Point,
+        to: Point,
+        input_last: u16,
+    ) -> bool {
         let cells = (i64::from(to.1) - i64::from(from.1)) * i64::from(screen.size().1.get())
             + i64::from(to.0)
             - i64::from(from.0);
@@ -144,7 +146,11 @@ impl Pending {
             }
             Gesture::Type | Gesture::Complete | Gesture::Yank => cells > 0 || changed(),
             Gesture::Backspace | Gesture::CutWord => cells < 0 || changed(),
-            Gesture::Delete | Gesture::History | Gesture::Transpose => changed(),
+            Gesture::History => self
+                .prefix
+                .as_ref()
+                .is_some_and(|before| before.history_changes(screen, input_last).next().is_some()),
+            Gesture::Delete | Gesture::Transpose => changed(),
         }
     }
 }
@@ -279,6 +285,10 @@ struct Spark {
     history_older: bool,
     paired_yank: Option<EffectKind>,
     cursor: Option<Point>,
+    // Visible rows reached by the current input, including its soft wraps.
+    input_first: u16,
+    input_last: u16,
+    scrolled_rows: u64,
     pending: Option<Pending>,
     key_prefix: Vec<u8>,
     hits: Vec<Hit>,
@@ -392,6 +402,7 @@ impl Spark {
             &self.hits,
             self.history_older,
             rolling.unwrap_or(0.0),
+            self.input_last,
         )?;
         match kind {
             EffectKind::Rollup => self.paired_yank = Some(EffectKind::Unroll),
@@ -630,6 +641,30 @@ impl Overlay for Spark {
         };
         let (row, col) = screen.grid().cursor_position();
         let to = (col.min(cx.cols - 1), row);
+        let scrolled = screen.scrolled_rows();
+        let shift = scrolled
+            .saturating_sub(self.scrolled_rows)
+            .min(u64::from(cx.rows)) as u16;
+        self.scrolled_rows = scrolled;
+        let first = span::first_row(screen.grid(), row);
+        let last = span::last_row(screen.grid(), row);
+        if self.cursor.is_none() {
+            self.input_first = first;
+            self.input_last = last;
+        } else {
+            self.input_first = self.input_first.saturating_sub(shift).min(first);
+            self.input_last = self.input_last.saturating_sub(shift).max(last);
+        }
+        if shift > 0 {
+            if let Some(before) = self
+                .pending
+                .as_mut()
+                .filter(|p| p.gesture == Gesture::History)
+                .and_then(|p| p.prefix.as_mut())
+            {
+                before.scroll_up(shift, cx.cols);
+            }
+        }
         if let Some(from) = self.cursor.replace(to) {
             if from != to && self.pending.is_none() {
                 self.last_hit = None;
@@ -642,7 +677,7 @@ impl Overlay for Spark {
             }
             if let Some(pending) = self
                 .pending
-                .take_if(|p| p.triggered(screen.grid(), from, to))
+                .take_if(|p| p.triggered(screen.grid(), from, to, self.input_last))
             {
                 let effect = self.effect(pending, screen.grid(), from, to);
                 if let Some(effect) = effect {
@@ -693,10 +728,13 @@ impl Overlay for Spark {
                 let (row, col) = screen.grid().cursor_position();
                 pending.space_origin = Some((col, row));
             }
+            if pending.gesture == Gesture::History && pending.prefix.is_none() {
+                pending.prefix = Some(CellSpan::capture_history(screen.grid(), self.input_first));
+            }
             if pending.before.is_none()
                 && !matches!(
                     pending.gesture,
-                    Gesture::Jump | Gesture::Step | Gesture::Space
+                    Gesture::Jump | Gesture::Step | Gesture::Space | Gesture::History
                 )
             {
                 pending.before = Some(edited_line(screen.grid(), row));
@@ -705,11 +743,6 @@ impl Overlay for Spark {
                     Gesture::CutWord | Gesture::Yank | Gesture::Complete
                 ) || (pending.gesture == Gesture::Transpose
                     && self.settings.enabled(EffectKind::CubeTurn))
-                    || (pending.gesture == Gesture::History
-                        && (self.settings.enabled(EffectKind::TapeSeek)
-                            || self.settings.enabled(EffectKind::Etching)
-                            || self.settings.enabled(EffectKind::HardCut)
-                            || self.settings.enabled(EffectKind::DitherDrift)))
                 {
                     pending.prefix = Some(CellSpan::capture(screen.grid(), pending.gesture));
                 }
@@ -814,9 +847,9 @@ mod tests {
             prefix: None,
             space_origin: Some((8, 0)),
         };
-        assert!(!pending.triggered(term.grid(), (7, 0), (7, 0)));
+        assert!(!pending.triggered(term.grid(), (7, 0), (7, 0), 0));
         term.feed(b" ");
-        assert!(pending.triggered(term.grid(), (7, 0), (1, 1)));
+        assert!(pending.triggered(term.grid(), (7, 0), (1, 1), 1));
     }
 
     #[test]
@@ -883,14 +916,65 @@ mod tests {
         let pending = Pending {
             gesture: Gesture::History,
             when: Instant::now(),
-            before: Some(edited_line(shell.grid(), 1)),
-            prefix: None,
+            before: None,
+            prefix: Some(CellSpan::capture_history(shell.grid(), 0)),
             space_origin: None,
         };
-        assert!(!pending.triggered(shell.grid(), (3, 1), (0, 0)));
+        assert!(!pending.triggered(shell.grid(), (3, 1), (0, 0), 1));
         // Replace a character on the first row, leaving the suffix and cursor intact.
         shell.feed(b"\x1b[1;6HZ\x1b[2;4H");
-        assert!(pending.triggered(shell.grid(), (3, 1), (3, 1)));
+        assert!(pending.triggered(shell.grid(), (3, 1), (3, 1), 1));
+    }
+
+    #[test]
+    fn multiline_history_animates_only_changed_command_text() {
+        let now = Instant::now();
+        let mut screen = Screen::new(5, 24, (1, 1));
+        screen.as_mut().unwrap().feed(b"old output\r\n$ ");
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols: 24,
+            rows: 5,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut out = Vec::new();
+        let mut spark = Spark::default();
+        spark.shell(ShellEvent::Prompt);
+        for &kind in EffectKind::ALL {
+            spark
+                .settings
+                .overrides
+                .insert(kind, kind == EffectKind::TapeSeek);
+        }
+        spark.draw(&mut cx, &mut out).unwrap();
+        cx.screen.as_mut().unwrap().feed(b"echo one\r\n> two");
+        spark.draw(&mut cx, &mut out).unwrap();
+
+        for (key, redraw, expected) in [
+            (&b"\x1b[A"[..], &b"\x1b[2;5H"[..], false),
+            (b"\x1b[B", b"\x1b[3;1H\x1b[32m> two\x1b[0m", false),
+            (b"\x1b[A", b"\x1b[1;1Hnew output\x1b[2;5H", false),
+            // Recall an equal-width entry with the same first line and caret.
+            (b"\x1b[A", b"\x1b[3;3Hsix\x1b[2;5H", true),
+        ] {
+            spark.input(key);
+            spark.hide(&mut cx, &mut out);
+            cx.screen.as_mut().unwrap().feed(redraw);
+            spark.draw(&mut cx, &mut out).unwrap();
+            assert_eq!(!spark.strokes.is_empty(), expected);
+        }
+        let Effect::TapeSeek { span, width, .. } = &spark.strokes[0].effect else {
+            panic!("expected tape-seek");
+        };
+        assert_eq!(span.point(0, cx.cols), (2, 2));
+        assert_eq!(*width, 3);
     }
 
     #[test]
