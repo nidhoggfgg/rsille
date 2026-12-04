@@ -1,6 +1,6 @@
 //! Paint at Braille-dot resolution. Merge subcell samples before touching the
 //! terminal so crossing filaments share a glyph and each cell is restored once.
-use super::{Effect, Point, Stroke};
+use super::{CellSpan, Effect, Point, Stroke};
 use rsille::canvas::braille::{Pixel, PixelOp};
 use std::{
     collections::BTreeMap,
@@ -17,10 +17,12 @@ const ROSE: Color = [246, 116, 160];
 const VIOLET: Color = [180, 138, 255];
 const PEARL: Color = [255, 249, 212];
 
-#[derive(Clone, Copy)]
 pub(super) enum Glyph {
     Dots(Pixel),
     Block(char),
+    Echo(rsille_overlay::vt100::Cell),
+    Tint,
+    Crocodile,
 }
 
 impl Default for Glyph {
@@ -43,13 +45,20 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    pub(super) fn cells(&self) -> impl Iterator<Item = (Point, Glyph, Color)> + '_ {
+    pub(super) fn cells(self) -> impl Iterator<Item = (Point, Glyph, Color)> {
         self.cells
-            .iter()
-            .map(|(&(y, x), cell)| ((x, y), cell.glyph, cell.color))
+            .into_iter()
+            .map(|((y, x), cell)| ((x, y), cell.glyph, cell.color))
     }
 
-    pub(super) fn paint(&mut self, stroke: &Stroke, t: f32, cols: u16, rows: u16) {
+    pub(super) fn paint(
+        &mut self,
+        stroke: &Stroke,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+    ) {
+        let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
         let (x, y) = stroke.to;
         let up = y >= 3 || y >= rows - 1 - y;
         let mut brush = Brush {
@@ -61,11 +70,14 @@ impl Frame {
             // Keep the last few dots visible through the decay, then extinguish.
             exposure: (1.0 - t.powi(3)).max(0.0),
         };
-        match stroke.effect {
+        match &stroke.effect {
+            Effect::Relay(hits) => brush.relay(hits, x, t),
+            Effect::Highlight(span) => self.highlight(span, t, cols),
+            Effect::Swallow(span) => self.chomp(span, true, t, screen),
+            Effect::Release(span) => self.chomp(span, false, t, screen),
             Effect::Fountain => brush.fountain(t, (x % 5) as f32 * 0.09),
             Effect::Vortex => brush.vortex(t),
             Effect::Shatter => brush.shatter(t, if cols - x > 3 { 1.0 } else { -1.0 }),
-            Effect::Bloom => brush.bloom(t),
             Effect::Ripples => brush.ripples(t),
             Effect::Shadow => self.shadow(stroke.from, stroke.to, t, cols),
             Effect::Comet => brush.comet(stroke.from, stroke.to, t),
@@ -74,8 +86,109 @@ impl Frame {
                 brush.chevron(t, if forward { 1.0 } else { -1.0 });
             }
             Effect::Pages => brush.pages(t),
-            Effect::Ribbon => brush.ribbon(t, if x >= 7 { -1.0 } else { 1.0 }),
             Effect::Crossing => brush.crossing(t),
+        }
+    }
+
+    fn ink(&mut self, x: u16, y: u16, glyph: Glyph, color: Color, light: f32) {
+        self.cells.insert(
+            (y, x),
+            Cell {
+                glyph,
+                color: color.map(|v| (f32::from(v) * light) as u8),
+                light,
+            },
+        );
+    }
+
+    fn highlight(&mut self, span: &CellSpan, t: f32, cols: u16) {
+        let head = ((span.cells.len() - 1) as f32 * t).round() as usize;
+        for i in head.saturating_sub(7)..=head {
+            let cell = &span.cells[i];
+            if !cell.has_contents() {
+                continue;
+            }
+            let (x, y) = span.point(i, cols);
+            let lag = (head - i).saturating_sub(usize::from(cell.is_wide()));
+            let color = if lag == 0 { PEARL } else { VIOLET };
+            self.ink(
+                x,
+                y,
+                Glyph::Tint,
+                color,
+                (1.0 - t.powi(4)) / (1.0 + 0.22 * lag as f32),
+            );
+        }
+    }
+
+    fn chomp(
+        &mut self,
+        span: &CellSpan,
+        swallow: bool,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+    ) {
+        let cols = screen.size().1.get();
+        let len = span.cells.len();
+        let travel = t * t * (3.0 - 2.0 * t);
+        let progress = if swallow { 1.0 - travel } else { travel };
+        let mut mouth = (len as f32 * progress).round() as usize;
+        if span
+            .cells
+            .get(mouth)
+            .is_some_and(|c| c.is_wide_continuation())
+        {
+            mouth = mouth.saturating_sub(1);
+        }
+        // The same boundary runs backwards on yank. Mask the shell's already
+        // restored letters ahead of it and leave each revealed glyph in place.
+        let color = if swallow { AMBER } else { MINT };
+        for i in 0..len {
+            let cell = &span.cells[i];
+            if !cell.has_contents() {
+                continue;
+            }
+            let glyph = if i < mouth && swallow {
+                Glyph::Echo(cell.clone())
+            } else if i >= mouth && !swallow {
+                Glyph::Block(' ')
+            } else if !swallow && (mouth - i) <= 4 {
+                Glyph::Tint
+            } else {
+                continue;
+            };
+            let (x, y) = span.point(i, cols);
+            self.ink(x, y, glyph, color, 1.0);
+        }
+
+        let (x, y) = span.point(mouth, cols);
+        if cols < 2 {
+            return;
+        }
+        let x = x.min(cols - 2);
+        let (cy, cx) = screen.cursor_position();
+        // Prefer the bite point. When it straddles the cursor, a wide glyph
+        // or a soft wrap, perch in two empty cells just above or below it.
+        for row in [Some(y), y.checked_sub(1), y.checked_add(1)]
+            .into_iter()
+            .flatten()
+        {
+            let (Some(left), Some(right)) = (screen.cell(row, x), screen.cell(row, x + 1)) else {
+                continue;
+            };
+            if left.is_wide_continuation()
+                || right.is_wide()
+                || (cy == row && (x..=x + 1).contains(&cx.min(cols - 1)))
+                || (x + 2 == cols && screen.row_wrapped(row))
+                || (row != y
+                    && [left, right]
+                        .iter()
+                        .any(|c| c.has_contents() && c.contents() != " "))
+            {
+                continue;
+            }
+            self.ink(x, row, Glyph::Crocodile, color, 1.0);
+            break;
         }
     }
 
@@ -178,6 +291,46 @@ impl Brush<'_> {
         self.dot((x, y), PEARL, 1.0);
     }
 
+    fn relay(&mut self, hits: &[u16], cursor: u16, t: f32) {
+        const BLUE: Color = [82, 158, 255];
+        let height = |col: u16| [3.0, 8.0, 5.0, 10.0, 4.0][usize::from(col) % 5];
+        let last = hits.len() as f32;
+        let pulse = last * (0.25 + 0.75 * (t / 0.72).min(1.0));
+        let tail = last * ((t - 0.23) / 0.72).clamp(0.0, 1.0);
+        for (i, (&left, right)) in hits
+            .iter()
+            .zip(hits.iter().copied().skip(1).chain([cursor]))
+            .enumerate()
+        {
+            let dx = 2.0 * (f32::from(left) - f32::from(cursor));
+            let width = 2.0 * f32::from(right - left);
+            // Each contact shares a vertex with the next bolt. Its height stays
+            // tied to the typed column as the burst slides along the line.
+            let (a, b) = (height(left), height(right));
+            for step in 0..=12 {
+                let u = step as f32 / 12.0;
+                let phase = i as f32 + u;
+                if phase < tail {
+                    continue;
+                }
+                let y = a + (b - a) * u;
+                let point = (dx + width * u, y);
+                self.dot(point, BLUE, 0.88);
+                if (phase - pulse).abs() < 0.8 {
+                    self.dot(point, ICE, 1.0);
+                }
+                if left % 4 == 1 {
+                    self.dot((dx - 3.0 * u, a + 3.5 * u), VIOLET, 0.72);
+                }
+            }
+        }
+        let height = height(cursor);
+        self.filament(12, ICE, |u| (1.5 * (PI * u).sin(), height * (1.0 - u) + u));
+        if t > 0.5 {
+            self.star((0.0, 2.0), 3.0 * (PI * (t - 0.5) * 2.0).sin(), ICE);
+        }
+    }
+
     fn fountain(&mut self, t: f32, tilt: f32) {
         // Unequal velocities keep successive key strikes from forming a comb.
         for (i, (vx, vy)) in [(-9.0, 20.0), (-3.5, 27.0), (6.0, 22.0), (11.0, 15.0)]
@@ -223,19 +376,6 @@ impl Brush<'_> {
                     )
                 });
             }
-        }
-    }
-
-    fn ribbon(&mut self, t: f32, side: f32) {
-        // Unspool two strands toward the restored text, then pull the tails free.
-        let head = 1.0 - (1.0 - t).powi(3);
-        let tail = t * t;
-        for (phase, color) in [(0.0, MINT), (PI, ICE)] {
-            self.filament(32, color, |s| {
-                let u = tail + (head - tail) * s;
-                let wave = (TAU * u + phase).sin();
-                (side * 14.0 * u, 2.0 + 6.0 * u + 3.2 * wave)
-            });
         }
     }
 
@@ -293,26 +433,6 @@ impl Brush<'_> {
         }
     }
 
-    fn bloom(&mut self, t: f32) {
-        let open = 1.0 - (1.0 - t).powi(3);
-        for i in 0..5 {
-            let angle = PI * (0.08 + 0.21 * i as f32);
-            let (sin, cos) = angle.sin_cos();
-            let length = (10.0 + 3.0 * sin) * open;
-            for edge in [-1.0, 1.0] {
-                self.filament(20, [ICE, VIOLET, ROSE, VIOLET, ICE][i], |s| {
-                    let u = s + (1.0 - s) * t.powi(3);
-                    let bulge = edge * (PI * u).sin() * 2.3 * open;
-                    (
-                        cos * length * u - sin * bulge,
-                        1.0 + sin * length * u + cos * bulge,
-                    )
-                });
-            }
-            self.star((cos * length, 1.0 + sin * length), 1.8 * open, VIOLET);
-        }
-    }
-
     fn ripples(&mut self, t: f32) {
         for (delay, color) in [(0.0, ICE), (0.22, VIOLET)] {
             if t < delay {
@@ -349,5 +469,34 @@ impl Brush<'_> {
             self.filament(samples, color, |s| path(tail + (head - tail) * s, offset));
         }
         self.star(path(head, 0.0), 3.7 * (1.0 - t), ICE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::spark::Gesture;
+    use rsille_overlay::Screen;
+
+    #[test]
+    fn completion_tints_only_letters_and_yank_reveals_them_behind_the_emoji() {
+        let mut shell = Screen::new(3, 24, (1, 1)).unwrap();
+        shell.feed(b"say ");
+        let before = CellSpan::before_cursor(shell.grid());
+        shell.feed("ab水cd".as_bytes());
+        let screen = shell.grid();
+        let span = before.edit(screen, Gesture::Complete).unwrap();
+        let mut flash = Frame::default();
+        flash.highlight(&span, 0.65, 24);
+        assert!(!flash.cells.is_empty());
+        assert!(flash.cells().all(|((x, y), glyph, _)| y == 0
+            && (4..10).contains(&x)
+            && matches!(glyph, Glyph::Tint)));
+
+        let mut frame = Frame::default();
+        frame.chomp(&span, false, 0.5, screen);
+        assert!(matches!(frame.cells[&(0, 4)].glyph, Glyph::Tint));
+        assert!(matches!(frame.cells[&(0, 6)].glyph, Glyph::Crocodile));
+        assert!(matches!(frame.cells[&(0, 8)].glyph, Glyph::Block(' ')));
     }
 }

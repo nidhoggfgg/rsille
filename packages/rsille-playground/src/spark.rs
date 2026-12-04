@@ -1,5 +1,8 @@
 //! Brief editing effects anchored to the shell's actual cursor.
 mod effects;
+mod span;
+
+use span::CellSpan;
 
 use rsille::render::area::Area;
 use rsille_overlay::{Attach, Context, Overlay, Session, ShellEvent};
@@ -22,7 +25,7 @@ pub fn run(splash: bool) -> io::Result<()> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Gesture {
-    LineJump,
+    CutWord,
     Jump,
     Type,
     Backspace,
@@ -39,10 +42,7 @@ enum Gesture {
 // cursor in place, as do edits to combining marks and some shell redraws.
 fn edited_line(screen: &rsille_overlay::vt100::Screen, row: u16) -> String {
     let (rows, cols) = screen.size();
-    let mut start = row;
-    while start > 0 && screen.row_wrapped(start - 1) {
-        start -= 1;
-    }
+    let start = span::first_row(screen, row);
     let mut end = row;
     while end + 1 < rows.get() && screen.row_wrapped(end) {
         end += 1;
@@ -71,6 +71,7 @@ struct Pending {
     gesture: Gesture,
     when: Instant,
     before: Option<String>,
+    prefix: Option<CellSpan>,
 }
 
 impl Pending {
@@ -84,61 +85,69 @@ impl Pending {
                 .is_some_and(|before| *before != edited_line(screen, to.1))
         };
         match self.gesture {
-            Gesture::LineJump | Gesture::Jump => cells.abs() >= 3,
+            Gesture::Jump => cells.abs() >= 3,
             Gesture::Step => cells != 0,
             Gesture::Space => cells == 1,
-            Gesture::Type | Gesture::Complete => cells > 0 || changed(),
-            Gesture::Backspace => cells < 0 || changed(),
-            Gesture::Delete | Gesture::History | Gesture::Yank | Gesture::Transpose => changed(),
+            Gesture::Type | Gesture::Complete | Gesture::Yank => cells > 0 || changed(),
+            Gesture::Backspace | Gesture::CutWord => cells < 0 || changed(),
+            Gesture::Delete | Gesture::History | Gesture::Transpose => changed(),
         }
     }
 }
 
 impl Gesture {
-    fn effects(self) -> &'static [Effect] {
-        match self {
-            Self::LineJump => &[Effect::Comet, Effect::Shadow],
-            Self::Jump => &[Effect::Comet],
-            Self::Type => &[Effect::Fountain],
-            Self::Backspace => &[Effect::Vortex],
-            Self::Delete => &[Effect::Shatter],
-            Self::Complete => &[Effect::Bloom],
-            Self::Space => &[Effect::Ripples],
-            Self::Step => &[Effect::Chevron],
-            Self::History => &[Effect::Pages],
-            Self::Yank => &[Effect::Ribbon],
-            Self::Transpose => &[Effect::Crossing],
-        }
+    fn effect(self, span: Option<CellSpan>) -> Option<Effect> {
+        Some(match self {
+            Self::Jump => {
+                if fastrand::bool() {
+                    Effect::Comet
+                } else {
+                    Effect::Shadow
+                }
+            }
+            Self::CutWord => Effect::Swallow(span?),
+            Self::Complete => Effect::Highlight(span?),
+            Self::Yank => Effect::Release(span?),
+            Self::Type => Effect::Fountain,
+            Self::Backspace => Effect::Vortex,
+            Self::Delete => Effect::Shatter,
+            Self::Space => Effect::Ripples,
+            Self::Step => Effect::Chevron,
+            Self::History => Effect::Pages,
+            Self::Transpose => Effect::Crossing,
+        })
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Effect {
+    Relay(Vec<u16>),
+    Swallow(CellSpan),
+    Release(CellSpan),
+    Highlight(CellSpan),
     Comet,
     Shadow,
     Fountain,
     Vortex,
     Shatter,
-    Bloom,
     Ripples,
     Chevron,
     Pages,
-    Ribbon,
     Crossing,
 }
 
 impl Effect {
-    fn lifetime(self) -> Duration {
+    fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
+            Self::Relay(_) => 300,
+            Self::Swallow(s) | Self::Release(s) => 260 + 15 * s.cells.len().min(36) as u64,
+            Self::Highlight(s) => 150 + 15 * s.cells.len().min(32) as u64,
             Self::Fountain => 340,
             Self::Comet => 310,
             Self::Shadow => 560,
             Self::Vortex | Self::Shatter => 340,
             Self::Ripples => 400,
-            Self::Bloom => 490,
             Self::Chevron => 190,
             Self::Pages => 390,
-            Self::Ribbon => 420,
             Self::Crossing => 320,
         })
     }
@@ -159,6 +168,8 @@ struct Spark {
     cursor: Option<Point>,
     pending: Option<Pending>,
     key_prefix: Vec<u8>,
+    hits: Vec<u16>,
+    last_hit: Option<(Point, Instant)>,
     strokes: Vec<Stroke>,
     painted: Vec<Area>,
     next_frame: Option<Instant>,
@@ -169,8 +180,34 @@ impl Spark {
         self.key_prefix.clear();
         self.pending = None;
         self.cursor = None;
+        self.hits.clear();
+        self.last_hit = None;
         self.strokes.clear();
         self.next_frame = None;
+    }
+
+    fn type_effect(&mut self, from: Point, to: Point, when: Instant) -> Effect {
+        let consecutive = self.last_hit.is_some_and(|(point, time)| {
+            point == from && when.saturating_duration_since(time) <= Duration::from_millis(145)
+        });
+        if !consecutive {
+            self.hits.clear();
+        }
+        self.last_hit = None;
+        if from.1 != to.1 || !(1..=2).contains(&to.0.saturating_sub(from.0)) {
+            self.hits.clear();
+            return Effect::Fountain;
+        }
+        self.last_hit = Some((to, when));
+        if self.hits.len() == 9 {
+            self.hits.remove(0);
+        }
+        self.hits.push(from.0);
+        if self.hits.len() >= 3 {
+            Effect::Relay(self.hits.clone())
+        } else {
+            Effect::Fountain
+        }
     }
 
     fn mark(
@@ -189,7 +226,34 @@ impl Spark {
             return;
         };
         // A mark must never split a glyph or repaint either half of the cursor cell.
-        let width = if cell.is_wide() { 2 } else { 1 };
+        let blank = |cell: &rsille_overlay::vt100::Cell| {
+            !cell.is_wide_continuation() && (!cell.has_contents() || cell.contents() == " ")
+        };
+        let width = match &glyph {
+            effects::Glyph::Echo(echo) => {
+                let width = if echo.is_wide() { 2 } else { 1 };
+                // A cut in mid-line shifts the suffix underneath the old word.
+                // Cover complete glyphs only, so restoring the suffix stays lossless.
+                if (width == 1 && cell.is_wide())
+                    || (width == 2 && !grid.cell(y, x + 1).is_some_and(|next| !next.is_wide()))
+                {
+                    return;
+                }
+                width
+            }
+            effects::Glyph::Crocodile => 2,
+            effects::Glyph::Tint if blank(cell) => return,
+            _ if cell.is_wide() => 2,
+            _ => 1,
+        };
+        // A two-column echo from the old line can cover two currently blank cells.
+        if self
+            .painted
+            .last()
+            .is_some_and(|area| area.y() == y && x < area.x() + area.width())
+        {
+            return;
+        }
         // Erasing the rightmost cell can sever the terminal's soft wrap,
         // even if the original character is subsequently painted back.
         if (x + width == cx.cols && grid.row_wrapped(y))
@@ -200,12 +264,14 @@ impl Spark {
         {
             return;
         }
-        let blank = !cell.has_contents() || cell.contents() == " ";
         let mut utf8 = [0; 4];
-        let text = match glyph {
-            effects::Glyph::Dots(dots) if blank => dots.to_char().encode_utf8(&mut utf8),
+        let text = match &glyph {
+            effects::Glyph::Dots(dots) if blank(cell) => dots.to_char().encode_utf8(&mut utf8),
             effects::Glyph::Dots(_) => cell.contents(),
             effects::Glyph::Block(block) => block.encode_utf8(&mut utf8),
+            effects::Glyph::Crocodile => "🐊",
+            effects::Glyph::Tint => cell.contents(),
+            effects::Glyph::Echo(echo) => echo.contents(),
         };
         write!(
             out,
@@ -245,10 +311,11 @@ impl Overlay for Spark {
     }
 
     fn shell(&mut self, event: ShellEvent<'_>) {
-        if !matches!(event, ShellEvent::Edit(_)) {
-            self.editing = matches!(event, ShellEvent::Prompt);
-            self.reset();
+        if matches!(event, ShellEvent::Edit(_)) {
+            return;
         }
+        self.reset();
+        self.editing = matches!(event, ShellEvent::Prompt);
     }
 
     fn input(&mut self, bytes: &[u8]) {
@@ -281,7 +348,7 @@ impl Overlay for Spark {
         let ctrl = kitty_ctrl(key);
         let key = ctrl.as_ref().map_or(key, std::slice::from_ref);
         let gesture = match key {
-            b"\x01" | b"\x05" => Some(Gesture::LineJump),
+            b"\x01" | b"\x05" => Some(Gesture::Jump),
             b"\x1b[D" | b"\x1bOD" | b"\x02" | b"\x1b[C" | b"\x1bOC" | b"\x06" => {
                 Some(Gesture::Step)
             }
@@ -290,11 +357,12 @@ impl Overlay for Spark {
             }
             b"\x19" => Some(Gesture::Yank),
             b"\x14" => Some(Gesture::Transpose),
-            b"\x1bb" | b"\x1bf" | b"\x1b[1;5C" | b"\x1b[1;5D" | b"\x1b[H" | b"\x1b[F"
-            | b"\x1bOH" | b"\x1bOF" => Some(Gesture::Jump),
+            b"\x1bb" | b"\x1bf" | b"\x1b[1;5C" | b"\x1b[1;5D" => Some(Gesture::Jump),
+            b"\x1b[H" | b"\x1b[F" | b"\x1bOH" | b"\x1bOF" => Some(Gesture::Jump),
             b"\x04" | b"\x1b[3~" | b"\x0b" => Some(Gesture::Delete),
             b"\t" => Some(Gesture::Complete),
-            b"\x17" | b"\x15" => Some(Gesture::Backspace),
+            b"\x17" => Some(Gesture::CutWord),
+            b"\x15" => Some(Gesture::Backspace),
             b"\x08" | b"\x7f" => Some(Gesture::Backspace),
             b" " if self.splash && bytes == b" " => {
                 self.spaces = (self.spaces + 1) % 3;
@@ -309,10 +377,14 @@ impl Overlay for Spark {
             [32..=126 | 128..=255] => Some(Gesture::Type),
             _ => None,
         };
+        if gesture != Some(Gesture::Type) {
+            self.last_hit = None;
+        }
         self.pending = gesture.map(|gesture| Pending {
             gesture,
             when: Instant::now(),
             before: None,
+            prefix: None,
         });
     }
 
@@ -326,6 +398,7 @@ impl Overlay for Spark {
         let to = (col.min(cx.cols - 1), row);
         if let Some(from) = self.cursor.replace(to) {
             if from != to && self.pending.is_none() {
+                self.last_hit = None;
                 self.strokes.clear();
             }
             if self.pending.as_ref().is_some_and(|p| {
@@ -333,26 +406,34 @@ impl Overlay for Spark {
             }) {
                 self.pending = None;
             }
-            if let Some(pending) = &self.pending {
-                if pending.triggered(screen.grid(), from, to) {
-                    // Keep a few overlapping type strikes so a fast phrase
-                    // leaves a continuous wake. Other gestures start cleanly.
-                    if pending.gesture == Gesture::Type && from.1 == to.1 {
-                        self.strokes.retain(|s| s.effect == Effect::Fountain);
-                        if self.strokes.len() == MAX_STROKES {
-                            self.strokes.remove(0);
-                        }
-                    } else {
-                        self.strokes.clear();
+            if let Some(pending) = self
+                .pending
+                .take_if(|p| p.triggered(screen.grid(), from, to))
+            {
+                let effect = if pending.gesture == Gesture::Type {
+                    Some(self.type_effect(from, to, pending.when))
+                } else {
+                    let span = pending
+                        .prefix
+                        .and_then(|before| before.edit(screen.grid(), pending.gesture));
+                    pending.gesture.effect(span)
+                };
+                if matches!(effect, Some(Effect::Fountain)) && from.1 == to.1 {
+                    self.strokes
+                        .retain(|s| matches!(s.effect, Effect::Fountain));
+                    if self.strokes.len() == MAX_STROKES {
+                        self.strokes.remove(0);
                     }
+                } else {
+                    self.strokes.clear();
+                }
+                if let Some(effect) = effect {
                     self.strokes.push(Stroke {
                         from,
                         to,
                         start: cx.now,
-                        effect: *fastrand::choice(pending.gesture.effects())
-                            .expect("every gesture has an effect"),
+                        effect,
                     });
-                    self.pending = None;
                 }
             }
         }
@@ -364,7 +445,7 @@ impl Overlay for Spark {
         for stroke in &self.strokes {
             let life = stroke.effect.lifetime();
             let t = cx.now.duration_since(stroke.start).as_secs_f32() / life.as_secs_f32();
-            frame.paint(stroke, t, cx.cols, cx.rows);
+            frame.paint(stroke, t, screen.grid());
             let next = (cx.now + FRAME).min(stroke.start + life);
             self.next_frame = Some(self.next_frame.unwrap_or(next).min(next));
         }
@@ -386,10 +467,16 @@ impl Overlay for Spark {
             if pending.before.is_none()
                 && !matches!(
                     pending.gesture,
-                    Gesture::LineJump | Gesture::Jump | Gesture::Step | Gesture::Space
+                    Gesture::Jump | Gesture::Step | Gesture::Space
                 )
             {
                 pending.before = Some(edited_line(screen.grid(), row));
+                if matches!(
+                    pending.gesture,
+                    Gesture::CutWord | Gesture::Yank | Gesture::Complete
+                ) {
+                    pending.prefix = Some(CellSpan::before_cursor(screen.grid()));
+                }
             }
         }
         for area in self.painted.drain(..) {
@@ -413,9 +500,35 @@ mod tests {
     use rsille_overlay::{CellPixels, Graphics, Screen};
 
     #[test]
+    fn relay_needs_three_adjacent_strikes_and_restarts_after_a_pause_or_wrap() {
+        let mut spark = Spark::default();
+        let start = Instant::now();
+        let mut hit = |from, to, ms| spark.type_effect(from, to, start + Duration::from_millis(ms));
+        assert!(matches!(hit((3, 0), (4, 0), 0), Effect::Fountain));
+        assert!(matches!(hit((4, 0), (6, 0), 50), Effect::Fountain));
+        assert!(matches!(hit((6, 0), (7, 0), 100), Effect::Relay(cols) if cols == [3, 4, 6]));
+        assert!(matches!(hit((7, 0), (8, 0), 400), Effect::Fountain));
+        assert!(matches!(hit((8, 0), (0, 1), 450), Effect::Fountain));
+        assert!(matches!(hit((0, 1), (1, 1), 500), Effect::Fountain));
+    }
+
+    #[test]
+    fn returning_to_the_prompt_leaves_the_animation_idle() {
+        for status in [0, 1] {
+            let mut spark = Spark::default();
+            spark.shell(ShellEvent::Exec("command"));
+            spark.shell(ShellEvent::Done(status));
+            spark.shell(ShellEvent::Prompt);
+            assert!(spark.editing);
+            assert!(spark.strokes.is_empty());
+            assert!(spark.wake_at(Instant::now()).is_none());
+        }
+    }
+
+    #[test]
     fn fish_ctrl_reports_survive_split_writes_and_optional_fields() {
         for (report, expected) in [
-            (&b"\x1b[119;5u"[..], Some(Gesture::Backspace)),
+            (&b"\x1b[119;5u"[..], Some(Gesture::CutWord)),
             (b"\x1b[116::116;5u", Some(Gesture::Transpose)),
             (b"\x1b[121;133:2u", Some(Gesture::Yank)), // Ctrl + Num Lock, repeat
             (b"\x1b[116;5:3u", None),                  // release
@@ -446,11 +559,71 @@ mod tests {
             gesture: Gesture::History,
             when: Instant::now(),
             before: Some(edited_line(shell.grid(), 1)),
+            prefix: None,
         };
         assert!(!pending.triggered(shell.grid(), (3, 1), (0, 0)));
         // Replace a character on the first row, leaving the suffix and cursor intact.
         shell.feed(b"\x1b[1;6HZ\x1b[2;4H");
         assert!(pending.triggered(shell.grid(), (3, 1), (3, 1)));
+    }
+
+    #[test]
+    fn swallowing_leaves_a_wide_afterimage_and_restores_the_underlying_cells() {
+        let (cols, rows) = (16, 3);
+        let mut shell = Screen::new(rows, cols, (1, 1)).unwrap();
+        shell.feed("echo a水e\u{301}".as_bytes());
+        let before = CellSpan::before_cursor(shell.grid());
+        // The post-cut shell line has a styled blank underneath the wide ghost.
+        let cut = b"\x1b[1;6H\x1b[K\x1b[1C\x1b[44m  \x1b[0m\x1b[1;6H";
+        shell.feed(cut);
+        let span = before.edit(shell.grid(), Gesture::CutWord).unwrap();
+        let mut display = Screen::new(rows, cols, (1, 1)).unwrap();
+        display.feed("echo a水e\u{301}".as_bytes());
+        display.feed(cut);
+        let now = Instant::now();
+        let mut spark = Spark {
+            editing: true,
+            strokes: vec![Stroke {
+                from: (9, 0),
+                to: (5, 0),
+                start: now,
+                effect: Effect::Swallow(span),
+            }],
+            ..Spark::default()
+        };
+        let mut screen = Some(shell);
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols,
+            rows,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut bytes = Vec::new();
+        spark.draw(&mut cx, &mut bytes).unwrap();
+        display.consume(&bytes);
+        assert_eq!(display.grid().cell(0, 6).unwrap().contents(), "水");
+        assert!(display.grid().cell(0, 7).unwrap().is_wide_continuation());
+        assert_eq!(display.grid().cell(0, 8).unwrap().contents(), "e\u{301}");
+        assert_eq!(display.grid().cell(0, 9).unwrap().contents(), "🐊");
+        assert!(display.grid().cell(0, 10).unwrap().is_wide_continuation());
+        cx.now += Duration::from_secs(1);
+        bytes.clear();
+        spark.draw(&mut cx, &mut bytes).unwrap();
+        display.consume(&bytes);
+        let shell = cx.screen.as_ref().unwrap().grid();
+        assert_eq!(display.grid().cursor_position(), shell.cursor_position());
+        for y in 0..rows {
+            for x in 0..cols {
+                assert_eq!(display.grid().cell(y, x), shell.cell(y, x));
+            }
+        }
     }
 
     #[test]

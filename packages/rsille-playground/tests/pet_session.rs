@@ -540,7 +540,9 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         std::fs::write(home_path.join("spark-example"), "").unwrap();
         let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
         term.wait_for_any("spark prompt", &["SPARK>"]);
-        expect_spark(&mut term, b"echo ~/spark-ex", [94, 238, 177]);
+        term.type_slowly(b"ech");
+        expect_spark(&mut term, b"o", [82, 158, 255]);
+        expect_spark(&mut term, b" ~/spark-ex", [94, 238, 177]);
         expect_spark(&mut term, b"\t", [180, 138, 255]);
         assert!(term.text().contains("spark-example"), "{name} completion");
         term.master.write_all(b"\x15").unwrap(); // clear line
