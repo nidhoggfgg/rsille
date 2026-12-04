@@ -28,9 +28,19 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
 
-Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. For example, disabling `portals` silences wrapped-line jumps while same-row jumps can still show a comet or shadow.
+Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. Both `portals` and `lightcycle` support wrapped-line jumps.
 
 Four optional effects are available in the picker. `grapple` casts a hook on same-row jumps, and `inkbrush` sweeps across a Tab completion. `etching` dissolves the changed part of a history entry into monochrome dots while its common prefix stays still. Enable both `gravity-well` (Cut word) and `gravity-return` (Yank) to see letters spiral inward on Ctrl+W and fly back on Ctrl+Y.
+
+Five more optional effects have live previews in the picker.
+
+| Effect | Action and animation |
+| --- | --- |
+| `rollup` / `unroll` | Ctrl+W rolls a ball from the end of the word, picking up its letters. Enable the matching Ctrl+Y effect to roll them back into place. |
+| `terrain-scan` | Tab sweeps a cyan scanner over the completed text and plants amber markers at newly added path separators. |
+| `hard-cut` | Up/Down reveals the next history entry through cobalt lettering and two opposing bands. Switching direction reverses the cut. |
+| `lightcycle` | Home/End or a word jump sends a bright dot around two right angles. Its cyan wall recedes from the starting point, including on wrapped lines. |
+| `scope` | Type consecutive characters to trace a green waveform. The peak spacing follows your keystroke timing and the trace settles when you pause. |
 
 Space ripples are off by default. To enable them, select `ripples` in the Space group. The picker saves only your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly.
 
@@ -49,7 +59,7 @@ Try these edits at the `rsille spark` prompt with your shell's usual key binding
 | Type several characters quickly | The newest letter glows warm white. A short trail of older letters cools to amber and red, then returns to its shell colors. |
 | Move one character with ← / → or `Ctrl+B` / `Ctrl+F` | An ice-blue chevron points in the direction of travel. |
 | Recall history with ↑ / ↓ or `Ctrl+P` / `Ctrl+N` | A tape tracking band sweeps up or down with the key and rolls through repeated recalls (`tape-seek`). Colored page edges can also appear (`pages`). |
-| Jump with `Ctrl+A` / `Ctrl+E`, Home / End, or a word movement | A white spark enters a violet portal on the starting cursor row and emerges from a mint portal on the destination row. Each ring extends one row above and below its center. Wrapped-line jumps always use portals. Same-row jumps can also show the comet or block shadow. |
+| Jump with `Ctrl+A` / `Ctrl+E`, Home / End, or a word movement | A white spark enters a violet portal on the starting cursor row and emerges from a mint portal on the destination row. Each ring extends one row above and below its center. Portals are the default for wrapped-line jumps. Same-row jumps can also show the comet or block shadow. |
 | Cut a word with `Ctrl+W`, then yank it back with `Ctrl+Y` | A white slash splits a red impression of the word (`slash`). On yank the halves join again (`rejoin`). The crocodile effects are also available for these actions. |
 | Complete a path or argument with Tab | The added text snaps into register in magenta and cyan (`overprint`) or flips into place from left to right (`flipboard`). |
 | Press `Ctrl+T` at the end of a line to swap two distinct characters | Rose and amber sparks trade places along opposite arcs. |

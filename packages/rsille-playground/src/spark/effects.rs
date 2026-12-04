@@ -1,4 +1,6 @@
 //! Compose text, block shapes and Braille strokes into one restorable cell layer.
+mod arcade;
+
 use super::{CellSpan, Effect, Point, Stroke};
 use rsille::canvas::braille::{Pixel, PixelOp};
 use std::{
@@ -69,6 +71,13 @@ impl Frame {
         let (x, y) = stroke.to;
         let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
+            Effect::Roll { span, returning } => self.roll(span, *returning, t, screen),
+            Effect::TerrainScan(span) => self.terrain_scan(span, t, screen),
+            Effect::HardCut { span, width, older } => {
+                self.hard_cut(span, *width, *older, t, screen)
+            }
+            Effect::Lightcycle => brush.lightcycle(stroke.from, stroke.to, t),
+            Effect::Scope(ages) => brush.on_blank(screen).scope(ages, x, t),
             Effect::Gravity { span, returning } => self.gravity(span, *returning, t, screen),
             Effect::Inkbrush(span) => self.inkbrush(span, t, screen),
             Effect::Etching { span, width } => self.etching(span, *width, t, screen),

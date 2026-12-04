@@ -28,9 +28,19 @@
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |
 | `rsille doctor` | 一键查看当前终端的图形支持情况，并同屏对比盲文、半块、四分块与原生像素渲染（支持 `--plain` 纯文本输出）。 | 任意终端 |
 
-用 `rsille spark config` 按操作浏览和预览特效。按 ↑ / ↓ 选择，空格开关当前特效，`r` 让当前项恢复默认设置，Enter 保存，Esc 放弃。下次启动 Spark 时，只有已开启且适用的特效会播放。比如关掉 `portals` 后，跨行长跳就没有动画，同一行仍可出现彗星或方块拖影。
+用 `rsille spark config` 按操作浏览和预览特效。按 ↑ / ↓ 选择，空格开关当前特效，`r` 让当前项恢复默认设置，Enter 保存，Esc 放弃。下次启动 Spark 时，只有已开启且适用的特效会播放。跨行长跳支持 `portals` 和 `lightcycle`。
 
 以下四种特效默认关闭，可在选择器中逐项预览和开启。同一行内长跳可用 `grapple` 甩出钩索，Tab 补全可用 `inkbrush` 以飞白笔触扫出新增字符。切换历史记录时，`etching` 保留相同前缀，让变化部分以黑白网点显影。将剪词组的 `gravity-well` 与取回组的 `gravity-return` 一起开启，可用 Ctrl+W 和 Ctrl+Y 看到字符旋入和飞回。
+
+以下五组也可在选择器中开启。
+
+| 特效 | 操作与画面 |
+| --- | --- |
+| `rollup` / `unroll` | Ctrl+W 时小球从右往左卷起词里的字母。一起开启 Ctrl+Y 的 `unroll`，即可反向滚动，逐字铺回。 |
+| `terrain-scan` | Tab 补全时，青色扫描线扫过新增文字，在每个新出现的 `/` 处竖起琥珀色短标。 |
+| `hard-cut` | ↑ / ↓ 切换历史时，钴蓝色旧字和相向运动的橙黄条带切出新命令。反向翻找时条带换向。 |
+| `lightcycle` | Home / End 或按词长跳时，光点沿直角路线抵达新光标，青色光墙随后从起点收回。支持跨行。 |
+| `scope` | 连打两个以上字符，绿色波形按实际击键间隔出峰。停手后波形变平并淡出。 |
 
 空格涟漪默认关闭，可在选择器的 Space 分组勾选 `ripples`。选择器只保存改过的项，文件位于 `$XDG_CONFIG_HOME/rsille/spark.toml`（默认 `~/.config/rsille/spark.toml`），也可手动编辑：
 

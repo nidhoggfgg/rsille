@@ -15,7 +15,7 @@ use std::{
 };
 
 const MAX_STROKES: usize = 4;
-const RELAY_CONTACTS: usize = 9;
+const MAX_HITS: usize = 9;
 const FRAME: Duration = Duration::from_millis(16);
 type Point = (u16, u16); // (column, row), zero-based
 
@@ -116,7 +116,33 @@ impl Pending {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Hit {
+    col: u16,
+    when: Instant,
+}
+
+fn relay_hits(hits: &[Hit]) -> &[Hit] {
+    let start = hits
+        .windows(2)
+        .rposition(|w| w[1].when.saturating_duration_since(w[0].when) > Duration::from_millis(145))
+        .map_or(0, |i| i + 1);
+    &hits[start..]
+}
+
 enum Effect {
+    Roll {
+        span: CellSpan,
+        returning: bool,
+    },
+    TerrainScan(CellSpan),
+    HardCut {
+        span: CellSpan,
+        width: usize,
+        older: bool,
+    },
+    Lightcycle,
+    Scope(Vec<f32>), // Seconds before the most recent keystroke.
     Gravity {
         span: CellSpan,
         returning: bool,
@@ -157,6 +183,11 @@ enum Effect {
 impl Effect {
     fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
+            Self::Roll { span, .. } => 430 + 14 * span.cells.len().min(22) as u64,
+            Self::TerrainScan(_) => 550,
+            Self::HardCut { .. } => 270,
+            Self::Lightcycle => 540,
+            Self::Scope(_) => 660,
             Self::Ember => 350,
             Self::Gravity { .. } => 720,
             Self::Inkbrush(_) => 420,
@@ -199,7 +230,7 @@ struct Spark {
     cursor: Option<Point>,
     pending: Option<Pending>,
     key_prefix: Vec<u8>,
-    hits: Vec<u16>,
+    hits: Vec<Hit>,
     last_hit: Option<(Point, Instant)>,
     strokes: Vec<Stroke>,
     painted: Vec<Area>,
@@ -220,7 +251,7 @@ impl Spark {
 
     fn track_typing(&mut self, from: Point, to: Point, when: Instant) {
         let consecutive = self.last_hit.is_some_and(|(point, time)| {
-            point == from && when.saturating_duration_since(time) <= Duration::from_millis(145)
+            point == from && when.saturating_duration_since(time) <= Duration::from_millis(650)
         });
         if !consecutive {
             self.hits.clear();
@@ -231,10 +262,10 @@ impl Spark {
             return;
         }
         self.last_hit = Some((to, when));
-        if self.hits.len() == RELAY_CONTACTS {
+        if self.hits.len() == MAX_HITS {
             self.hits.remove(0);
         }
-        self.hits.push(from.0);
+        self.hits.push(Hit { col: from.0, when });
     }
 
     fn effect(
@@ -244,10 +275,13 @@ impl Spark {
         from: Point,
         to: Point,
     ) -> Option<Effect> {
-        if pending.gesture == Gesture::Type && self.settings.enabled(EffectKind::Relay) {
+        if pending.gesture == Gesture::Type
+            && (self.settings.enabled(EffectKind::Relay)
+                || self.settings.enabled(EffectKind::Scope))
+        {
             self.track_typing(from, to, pending.when);
         }
-        let relay = self.settings.enabled(EffectKind::Relay) && self.hits.len() >= 3;
+        let relay = self.settings.enabled(EffectKind::Relay) && relay_hits(&self.hits).len() >= 3;
         // Keep the tape rolling while a history key repeats. The final key
         // gets a complete settling phase after the shell stops changing.
         let rolling = self.strokes.last().and_then(|stroke| match stroke.effect {
@@ -261,18 +295,30 @@ impl Spark {
             }
             _ => None,
         });
+        let continuing = self
+            .strokes
+            .last()
+            .filter(|s| pending.when.saturating_duration_since(s.start) < s.effect.lifetime());
+        let keep_cut = continuing.is_some_and(|s| matches!(s.effect, Effect::HardCut { .. }));
+        let keep_scope = self.hits.len() >= 2
+            && continuing.is_some_and(|s| matches!(s.effect, Effect::Scope(_)));
         let paired_yank = self.paired_yank.filter(|&kind| self.settings.enabled(kind));
         if pending.gesture == Gesture::CutWord {
             self.paired_yank = None;
         }
         let kind = self.settings.choose(pending.gesture, |kind| match kind {
-            EffectKind::Release | EffectKind::Rejoin | EffectKind::GravityReturn => {
-                paired_yank.is_none_or(|pair| pair == kind)
-            }
+            EffectKind::Release
+            | EffectKind::Rejoin
+            | EffectKind::GravityReturn
+            | EffectKind::Unroll => paired_yank.is_none_or(|pair| pair == kind),
             EffectKind::Comet | EffectKind::Shadow | EffectKind::Grapple => from.1 == to.1,
-            EffectKind::Pages | EffectKind::Etching => rolling.is_none(),
-            EffectKind::Relay => relay,
-            EffectKind::Fountain => !relay,
+            EffectKind::HardCut => rolling.is_none(),
+            EffectKind::TapeSeek => !keep_cut,
+            EffectKind::Pages | EffectKind::Etching => rolling.is_none() && !keep_cut,
+            EffectKind::Scope => self.hits.len() >= 2,
+            EffectKind::Ember => !keep_scope,
+            EffectKind::Relay => relay && !keep_scope,
+            EffectKind::Fountain => !relay && !keep_scope,
             _ => true,
         })?;
         let effect = kind.build(
@@ -283,6 +329,7 @@ impl Spark {
             rolling.unwrap_or(0.0),
         )?;
         match kind {
+            EffectKind::Rollup => self.paired_yank = Some(EffectKind::Unroll),
             EffectKind::GravityWell => self.paired_yank = Some(EffectKind::GravityReturn),
             EffectKind::Slash => self.paired_yank = Some(EffectKind::Rejoin),
             EffectKind::Swallow => self.paired_yank = Some(EffectKind::Release),
@@ -569,7 +616,8 @@ impl Overlay for Spark {
                     Gesture::CutWord | Gesture::Yank | Gesture::Complete
                 ) || (pending.gesture == Gesture::History
                     && (self.settings.enabled(EffectKind::TapeSeek)
-                        || self.settings.enabled(EffectKind::Etching)))
+                        || self.settings.enabled(EffectKind::Etching)
+                        || self.settings.enabled(EffectKind::HardCut)))
                 {
                     pending.prefix = Some(CellSpan::capture(screen.grid(), pending.gesture));
                 }
@@ -713,6 +761,10 @@ mod tests {
         let short = "$ cd ";
         let long = "$ cd \x1b[32;44m水e\u{301}xyz\x1b[0m";
         for (kind, key, old, new, caret, next_caret) in [
+            (EffectKind::Rollup, &b"\x17"[..], long, short, 12, 6),
+            (EffectKind::Unroll, &b"\x19"[..], short, long, 6, 12),
+            (EffectKind::TerrainScan, &b"\t"[..], short, long, 6, 12),
+            (EffectKind::HardCut, &b"\x1b[A"[..], long, short, 6, 6),
             (EffectKind::GravityWell, &b"\x17"[..], long, short, 12, 6),
             (EffectKind::GravityReturn, &b"\x19"[..], short, long, 6, 12),
             (EffectKind::Inkbrush, &b"\t"[..], short, long, 6, 12),

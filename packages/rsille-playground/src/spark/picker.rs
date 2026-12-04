@@ -124,6 +124,7 @@ impl EffectKind {
     fn shell_keys(self) -> &'static str {
         match self.gesture() {
             Gesture::Type if self == Self::Relay => "Type 3+ letters quickly",
+            Gesture::Type if self == Self::Scope => "Type a few letters",
             Gesture::Type => "Type a letter",
             Gesture::Jump => "Home/End or Ctrl+A/Ctrl+E",
             Gesture::Step => "Left/Right",
@@ -286,6 +287,22 @@ impl Preview {
             rows,
             history_older: true,
             sample: match kind {
+                EffectKind::Rollup => Sample {
+                    before: CommandLine::end("cat README.md"),
+                    after: CommandLine::end("cat "),
+                },
+                EffectKind::Unroll => Sample {
+                    before: CommandLine::end("cat "),
+                    after: CommandLine::end("cat README.md"),
+                },
+                EffectKind::TerrainScan => Sample {
+                    before: CommandLine::end("cd src/pla"),
+                    after: CommandLine::end("cd src/playground/spark/"),
+                },
+                EffectKind::Scope => Sample {
+                    before: CommandLine::end(""),
+                    after: CommandLine::end("echo spark"),
+                },
                 EffectKind::Etching => Sample {
                     before: CommandLine::end("git log --stat"),
                     after: CommandLine::end("git log --oneline"),
@@ -380,7 +397,11 @@ impl Preview {
         let to = (next_col, row);
         self.spark.cursor = Some(to);
         let next_key = match gesture {
-            Gesture::Type if next_col < target_col => Some(BETWEEN_KEYS),
+            Gesture::Type if next_col < target_col => Some(if self.kind == EffectKind::Scope {
+                Duration::from_millis([74, 90, 230, 65, 190][usize::from(col - COMMAND_COL) % 5])
+            } else {
+                BETWEEN_KEYS
+            }),
             Gesture::Step if next_col != target_col => Some(Duration::from_millis(160)),
             Gesture::Backspace | Gesture::Delete
                 if grid.contents_between(row, COMMAND_COL, row, self.cols) != target.text =>
@@ -389,18 +410,23 @@ impl Preview {
             }
             _ => None,
         };
-        let mut hits = Vec::new();
-        if self.kind == EffectKind::Relay {
-            let first = COMMAND_COL + self.sample.before.caret as u16;
-            hits.extend(first.max(to.0.saturating_sub(super::RELAY_CONTACTS as u16))..to.0);
-            if hits.len() < 3 {
-                self.phase = Phase::EditAt(now + BETWEEN_KEYS);
+        if matches!(self.kind, EffectKind::Scope | EffectKind::Relay) {
+            self.spark.track_typing((col, row), to, now);
+            let required_hits = if self.kind == EffectKind::Relay { 3 } else { 2 };
+            if self.spark.hits.len() < required_hits {
+                self.phase = Phase::EditAt(now + next_key.unwrap_or(BETWEEN_KEYS));
                 return Ok(());
             }
         }
         let effect = self
             .kind
-            .build(Some(before), grid, &hits, self.history_older, 0.0)
+            .build(
+                Some(before),
+                grid,
+                &self.spark.hits,
+                self.history_older,
+                0.0,
+            )
             .unwrap();
         self.phase = match next_key {
             Some(delay) => Phase::EditAt(now + delay),
@@ -420,7 +446,10 @@ impl Preview {
             Phase::ReplayAt(at) if now < at => {}
             Phase::ReplayAt(_)
                 if matches!(self.kind.gesture(), Gesture::Jump | Gesture::Step)
-                    || matches!(self.kind, EffectKind::TapeSeek | EffectKind::Etching) =>
+                    || matches!(
+                        self.kind,
+                        EffectKind::TapeSeek | EffectKind::Etching | EffectKind::HardCut
+                    ) =>
             {
                 self.history_older = !self.history_older;
                 std::mem::swap(&mut self.sample.before, &mut self.sample.after);
@@ -437,7 +466,10 @@ impl Preview {
         // Drive the existing renderer with preview time while polling keys in real time.
         let frame_time = self.spark.strokes.first().map_or(now, |stroke| {
             // Overlapping typing strokes share one clock, including their start times.
-            if matches!(stroke.effect, Effect::Ember | Effect::Fountain) {
+            if matches!(
+                stroke.effect,
+                Effect::Ember | Effect::Fountain | Effect::Scope(_)
+            ) {
                 return now;
             }
             let life = stroke.effect.lifetime();
@@ -482,7 +514,7 @@ fn preview_context(now: Instant, cols: u16, rows: u16, screen: &mut Option<Scree
 
 fn preview_lifetime(effect: &Effect) -> Duration {
     match effect {
-        Effect::Ember | Effect::Fountain => effect.lifetime(),
+        Effect::Ember | Effect::Fountain | Effect::Scope(_) => effect.lifetime(),
         _ => effect
             .lifetime()
             .mul_f64(1.6)

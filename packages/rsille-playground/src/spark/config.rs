@@ -1,4 +1,4 @@
-use super::{CellSpan, Effect, Gesture};
+use super::{relay_hits, CellSpan, Effect, Gesture, Hit};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -34,16 +34,16 @@ macro_rules! catalog {
 }
 
 catalog! {
-    Type ("Typing") => { Ember: "ember", Fountain: "fountain", Relay: "relay" },
-    Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow", Grapple: "grapple" },
-    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush" },
+    Type ("Typing") => { Ember: "ember", Fountain: "fountain", Relay: "relay", Scope: "scope" },
+    Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow", Grapple: "grapple", Lightcycle: "lightcycle" },
+    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush", TerrainScan: "terrain-scan" },
     Backspace ("Backspace") => { Vortex: "vortex" },
     Delete ("Delete") => { Shatter: "shatter" },
-    CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash", GravityWell: "gravity-well" },
-    Yank ("Yank") => { Release: "release", Rejoin: "rejoin", GravityReturn: "gravity-return" },
+    CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash", GravityWell: "gravity-well", Rollup: "rollup" },
+    Yank ("Yank") => { Release: "release", Rejoin: "rejoin", GravityReturn: "gravity-return", Unroll: "unroll" },
     Space ("Space") => { Ripples: "ripples" },
     Step ("Cursor step") => { Chevron: "chevron" },
-    History ("History") => { Pages: "pages", TapeSeek: "tape-seek", Etching: "etching" },
+    History ("History") => { Pages: "pages", TapeSeek: "tape-seek", Etching: "etching", HardCut: "hard-cut" },
     Transpose ("Transpose") => { Crossing: "crossing" },
 }
 
@@ -52,12 +52,30 @@ impl EffectKind {
         self,
         before: Option<CellSpan>,
         screen: &rsille_overlay::vt100::Screen,
-        hits: &[u16],
+        hits: &[Hit],
         older: bool,
         phase: f32,
     ) -> Option<Effect> {
         let span = || before.as_ref()?.edit(screen, self.gesture());
         Some(match self {
+            Self::Rollup | Self::Unroll => Effect::Roll {
+                span: span()?,
+                returning: self == Self::Unroll,
+            },
+            Self::TerrainScan => Effect::TerrainScan(span()?),
+            Self::HardCut => {
+                let (span, width) = before?.history_band(screen)?;
+                Effect::HardCut { span, width, older }
+            }
+            Self::Lightcycle => Effect::Lightcycle,
+            Self::Scope => {
+                let latest = hits.last()?.when;
+                Effect::Scope(
+                    hits.iter()
+                        .map(|h| latest.saturating_duration_since(h.when).as_secs_f32())
+                        .collect(),
+                )
+            }
             Self::Ember => Effect::Ember,
             Self::Grapple => Effect::Grapple,
             Self::GravityWell | Self::GravityReturn => Effect::Gravity {
@@ -70,7 +88,7 @@ impl EffectKind {
                 Effect::Etching { span, width }
             }
             Self::Fountain => Effect::Fountain,
-            Self::Relay => Effect::Relay(hits.to_vec()),
+            Self::Relay => Effect::Relay(relay_hits(hits).iter().map(|h| h.col).collect()),
             Self::Portals => Effect::Portals,
             Self::Comet => Effect::Comet,
             Self::Shadow => Effect::Shadow,
@@ -170,6 +188,12 @@ impl Settings {
                 | EffectKind::Grapple
                 | EffectKind::GravityWell
                 | EffectKind::GravityReturn
+                | EffectKind::Scope
+                | EffectKind::Rollup
+                | EffectKind::Unroll
+                | EffectKind::HardCut
+                | EffectKind::Lightcycle
+                | EffectKind::TerrainScan
                 | EffectKind::Inkbrush
                 | EffectKind::Etching
         ))

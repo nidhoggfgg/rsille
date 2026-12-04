@@ -688,3 +688,46 @@ fn spark_animates_history_yank_and_transpose_at_the_end_of_a_line() {
         b"dc\n"
     );
 }
+
+#[test]
+fn spark_arcade_effects_follow_live_edits_and_wrapped_jumps() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".zshrc"),
+        "bindkey -e\nprint -s 'echo previous'\nPROMPT='SPARK> '\n",
+    )
+    .unwrap();
+    std::fs::create_dir(home.path().join("spark-path")).unwrap();
+    std::fs::create_dir(home.path().join("rsille")).unwrap();
+    std::fs::write(
+        home.path().join("rsille/spark.toml"),
+        "[effects]\nember=false\nscope=true\nportals=false\nlightcycle=true\n\
+         flipboard=false\noverprint=false\nterrain-scan=true\npages=false\ntape-seek=false\nhard-cut=true\n\
+         swallow=false\nslash=false\nrollup=true\nunroll=true\n",
+    )
+    .unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+    term.wait_for_any("spark prompt", &["SPARK>"]);
+    term.type_slowly(b"ec");
+    expect_spark(&mut term, b"h", [94, 238, 177]);
+    term.type_slowly(b"o ~/spark-pa");
+    expect_spark(&mut term, b"\t", [255, 166, 80]);
+    assert!(term.text().contains("spark-path/"));
+    term.type_slowly(b" README");
+    expect_spark(&mut term, b"\x17", [94, 238, 177]);
+    expect_spark(&mut term, b"\x19", [94, 238, 177]); // paired even with other yanks enabled
+    assert!(term.text().contains("README"));
+    expect_spark(&mut term, b"\x1b[A", [77, 115, 254]);
+    assert!(term.text().contains("echoprevious"));
+    term.master.write_all(&[b'x'; COLS as usize]).unwrap();
+    term.wait_for_any("wrapped suffix", &[&"x".repeat(COLS as usize)]);
+    let end = term.grid.screen().cursor_position();
+    expect_spark(&mut term, b"\x01", [124, 221, 255]);
+    assert!(term.grid.screen().cursor_position().0 < end.0);
+    expect_spark(&mut term, b"\x05", [124, 221, 255]);
+    assert_eq!(term.grid.screen().cursor_position(), end);
+    assert!(term.text().contains(&"x".repeat(COLS as usize)));
+    term.master.write_all(&[0x1d]).unwrap();
+    assert_eq!(term.exit_status(), 0);
+}
