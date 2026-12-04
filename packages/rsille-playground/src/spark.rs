@@ -29,17 +29,25 @@ enum Gesture {
     Delete,
     Complete,
     Space,
+    Step,
+    History,
+    Yank,
+    Transpose,
 }
 
 // Look at the text around the edit as well as the cursor. Delete leaves the
 // cursor in place, as do edits to combining marks and some shell redraws.
 fn edited_line(screen: &rsille_overlay::vt100::Screen, row: u16) -> String {
     let (rows, cols) = screen.size();
+    let mut start = row;
+    while start > 0 && screen.row_wrapped(start - 1) {
+        start -= 1;
+    }
     let mut end = row;
     while end + 1 < rows.get() && screen.row_wrapped(end) {
         end += 1;
     }
-    screen.contents_between(row, 0, end, cols.get())
+    screen.contents_between(start, 0, end, cols.get())
 }
 
 struct Pending {
@@ -56,14 +64,15 @@ impl Pending {
         let changed = || {
             self.before
                 .as_ref()
-                .is_some_and(|before| *before != edited_line(screen, from.1))
+                .is_some_and(|before| *before != edited_line(screen, to.1))
         };
         match self.gesture {
             Gesture::LineJump | Gesture::Jump => cells.abs() >= 3,
+            Gesture::Step => cells != 0,
             Gesture::Space => cells == 1,
             Gesture::Type | Gesture::Complete => cells > 0 || changed(),
             Gesture::Backspace => cells < 0 || changed(),
-            Gesture::Delete => changed(),
+            Gesture::Delete | Gesture::History | Gesture::Yank | Gesture::Transpose => changed(),
         }
     }
 }
@@ -78,6 +87,10 @@ impl Gesture {
             Self::Delete => &[Effect::Shatter],
             Self::Complete => &[Effect::Bloom],
             Self::Space => &[Effect::Ripples],
+            Self::Step => &[Effect::Chevron],
+            Self::History => &[Effect::Pages],
+            Self::Yank => &[Effect::Ribbon],
+            Self::Transpose => &[Effect::Crossing],
         }
     }
 }
@@ -91,6 +104,10 @@ enum Effect {
     Shatter,
     Bloom,
     Ripples,
+    Chevron,
+    Pages,
+    Ribbon,
+    Crossing,
 }
 
 impl Effect {
@@ -102,6 +119,10 @@ impl Effect {
             Self::Vortex | Self::Shatter => 340,
             Self::Ripples => 400,
             Self::Bloom => 490,
+            Self::Chevron => 190,
+            Self::Pages => 390,
+            Self::Ribbon => 420,
+            Self::Crossing => 320,
         })
     }
 }
@@ -223,6 +244,14 @@ impl Overlay for Spark {
             .unwrap_or_else(|| bytes.len().saturating_sub(1));
         let gesture = match &bytes[start..] {
             b"\x01" | b"\x05" => Some(Gesture::LineJump),
+            b"\x1b[D" | b"\x1bOD" | b"\x02" | b"\x1b[C" | b"\x1bOC" | b"\x06" => {
+                Some(Gesture::Step)
+            }
+            b"\x1b[A" | b"\x1bOA" | b"\x10" | b"\x1b[B" | b"\x1bOB" | b"\x0e" => {
+                Some(Gesture::History)
+            }
+            b"\x19" => Some(Gesture::Yank),
+            b"\x14" => Some(Gesture::Transpose),
             b"\x1bb" | b"\x1bf" | b"\x1b[1;5C" | b"\x1b[1;5D" | b"\x1b[H" | b"\x1b[F"
             | b"\x1bOH" | b"\x1bOF" => Some(Gesture::Jump),
             b"\x04" | b"\x1b[3~" | b"\x0b" => Some(Gesture::Delete),
@@ -317,9 +346,9 @@ impl Overlay for Spark {
             (&mut self.pending, cx.screen.as_ref(), self.cursor)
         {
             if pending.before.is_none()
-                && matches!(
+                && !matches!(
                     pending.gesture,
-                    Gesture::Delete | Gesture::Backspace | Gesture::Type | Gesture::Complete
+                    Gesture::LineJump | Gesture::Jump | Gesture::Step | Gesture::Space
                 )
             {
                 pending.before = Some(edited_line(screen.grid(), row));
@@ -344,6 +373,21 @@ impl Overlay for Spark {
 mod tests {
     use super::*;
     use rsille_overlay::{CellPixels, Graphics, Screen};
+
+    #[test]
+    fn history_ignores_movement_within_a_wrapped_line_but_sees_a_same_width_edit() {
+        let mut shell = Screen::new(3, 8, (1, 1)).unwrap();
+        shell.feed(b"echo abcdef");
+        let pending = Pending {
+            gesture: Gesture::History,
+            when: Instant::now(),
+            before: Some(edited_line(shell.grid(), 1)),
+        };
+        assert!(!pending.triggered(shell.grid(), (3, 1), (0, 0)));
+        // Replace a character on the first row, leaving the suffix and cursor intact.
+        shell.feed(b"\x1b[1;6HZ\x1b[2;4H");
+        assert!(pending.triggered(shell.grid(), (3, 1), (3, 1)));
+    }
 
     #[test]
     fn block_shadow_crosses_styled_wide_text_and_restores_its_soft_wrap() {

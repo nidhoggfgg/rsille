@@ -51,7 +51,7 @@ enum Experience {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Animate typing, erasing, and cursor jumps at your shell prompt
+    /// Animate shell edits, cursor movement, and history recall at your prompt
     #[cfg(unix)]
     Spark {
         /// Send out an occasional pair of ripples on Space

@@ -69,6 +69,13 @@ impl Frame {
             Effect::Ripples => brush.ripples(t),
             Effect::Shadow => self.shadow(stroke.from, stroke.to, t, cols),
             Effect::Comet => brush.comet(stroke.from, stroke.to, t),
+            Effect::Chevron => {
+                let forward = (y, x) > (stroke.from.1, stroke.from.0);
+                brush.chevron(t, if forward { 1.0 } else { -1.0 });
+            }
+            Effect::Pages => brush.pages(t),
+            Effect::Ribbon => brush.ribbon(t, if x >= 7 { -1.0 } else { 1.0 }),
+            Effect::Crossing => brush.crossing(t),
         }
     }
 
@@ -184,6 +191,63 @@ impl Brush<'_> {
             if i == 1 {
                 self.star(path(t), 1.6 * (1.0 - t), MINT);
             }
+        }
+    }
+
+    fn chevron(&mut self, t: f32, direction: f32) {
+        // The arrow rises just above the caret so repeated steps stay legible.
+        let tip = -2.0 + 5.0 * t;
+        for wing in [-1.0, 1.0] {
+            self.filament(8, ICE, |s| {
+                (
+                    direction * (tip - 3.0 * (1.0 - s)),
+                    3.0 + wing * 2.5 * (1.0 - s),
+                )
+            });
+        }
+    }
+
+    fn pages(&mut self, t: f32) {
+        // Three page edges lift in succession, curling at the corners.
+        for (delay, color) in [(0.0, VIOLET), (0.13, ICE), (0.26, MINT)] {
+            if t < delay {
+                continue;
+            }
+            let u = (t - delay) / (1.0 - delay);
+            for side in [-1.0, 1.0] {
+                self.filament(16, color, |s| {
+                    let edge = 1.0 - s;
+                    (
+                        side * edge * (2.0 + 8.0 * u),
+                        2.0 + 10.0 * u + 2.5 * edge * edge,
+                    )
+                });
+            }
+        }
+    }
+
+    fn ribbon(&mut self, t: f32, side: f32) {
+        // Unspool two strands toward the restored text, then pull the tails free.
+        let head = 1.0 - (1.0 - t).powi(3);
+        let tail = t * t;
+        for (phase, color) in [(0.0, MINT), (PI, ICE)] {
+            self.filament(32, color, |s| {
+                let u = tail + (head - tail) * s;
+                let wave = (TAU * u + phase).sin();
+                (side * 14.0 * u, 2.0 + 6.0 * u + 3.2 * wave)
+            });
+        }
+    }
+
+    fn crossing(&mut self, t: f32) {
+        // The sparks trade places on opposite sides of a small ellipse.
+        for (phase, color) in [(0.0, ROSE), (PI, AMBER)] {
+            let path = |u: f32| {
+                let (sin, cos) = (PI * u + phase).sin_cos();
+                (-1.5 + 5.0 * cos, 4.0 + 2.8 * sin)
+            };
+            self.filament(14, color, |s| path((t - 0.35 * (1.0 - s)).max(0.0)));
+            self.star(path(t), 1.5 * (1.0 - t), color);
         }
     }
 

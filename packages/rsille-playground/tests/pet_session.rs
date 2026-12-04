@@ -546,7 +546,7 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         // One write mixes insertion and repeated deletion as in a fast edit.
         expect_spark(&mut term, b"x\x7f\x7f", [255, 166, 80]);
         assert!(term.text().contains("echo水a"));
-        term.type_slowly(b"\x02"); // go back one character
+        expect_spark(&mut term, b"\x02", [124, 221, 255]); // go back one character
         let pos = term.grid.screen().cursor_position();
         expect_spark(&mut term, b"\x1b[3~", [246, 116, 160]);
         assert_eq!(
@@ -564,4 +564,38 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn spark_animates_history_yank_and_transpose_at_the_end_of_a_line() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".zshrc"),
+        "bindkey -e\nprint -s 'echo ab'\nprint -s 'echo cd'\nPROMPT='SPARK> '\n",
+    )
+    .unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &[]);
+    term.wait_for_any("spark prompt", &["SPARK>"]);
+    for (key, command) in [
+        (&b"\x1b[A"[..], "echo cd"),
+        (&b"\x10"[..], "echo ab"),
+        (&b"\x1b[B"[..], "echo cd"),
+    ] {
+        expect_spark(&mut term, key, [180, 138, 255]);
+        assert!(term.grid.screen().contents().contains(command));
+    }
+    let end = term.grid.screen().cursor_position();
+    expect_spark(&mut term, b"\x17", [255, 166, 80]);
+    expect_spark(&mut term, b"\x19", [94, 238, 177]);
+    assert!(term.grid.screen().contents().contains("echo cd"));
+    expect_spark(&mut term, b"\x14", [246, 116, 160]);
+    assert!(term.grid.screen().contents().contains("echo dc"));
+    assert_eq!(term.grid.screen().cursor_position(), end);
+    term.master.write_all(b" > ~/received\rexit\r").unwrap();
+    assert_eq!(term.exit_status(), 0);
+    assert_eq!(
+        std::fs::read(home.path().join("received")).unwrap(),
+        b"dc\n"
+    );
 }

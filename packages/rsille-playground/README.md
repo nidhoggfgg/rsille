@@ -28,6 +28,15 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
 
+Try these edits at the `rsille spark` prompt with your shell's usual key bindings.
+
+| Action | Effect |
+| --- | --- |
+| Move one character with ← / → or `Ctrl+B` / `Ctrl+F` | An ice-blue chevron points in the direction of travel. |
+| Recall history with ↑ / ↓ or `Ctrl+P` / `Ctrl+N` | Three colored page edges curl away from the cursor in succession. |
+| Cut a word with `Ctrl+W`, then yank it back with `Ctrl+Y` | Mint and ice-blue ribbons unfurl beside the restored text. |
+| Press `Ctrl+T` at the end of a line to swap two distinct characters | Rose and amber sparks trade places along opposite arcs. |
+
 In foot and Windows Terminal 1.22+, the pet hides when you open a fullscreen app such as Neovim and reappears at the shell prompt.
 
 **Using another terminal?** Run `rsille doctor` in your session to check graphics support. Video playback and pets over Neovim require the Kitty graphics protocol. In WezTerm, make sure `enable_kitty_graphics` is turned on. At the shell prompt, `pet` and `draw` also work with Sixel.

@@ -28,6 +28,15 @@
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |
 | `rsille doctor` | 一键查看当前终端的图形支持情况，并同屏对比盲文、半块、四分块与原生像素渲染（支持 `--plain` 纯文本输出）。 | 任意终端 |
 
+在 `rsille spark` 的提示符下试试这些编辑动作（按键取决于 shell 绑定）：
+
+| 操作 | 特效 |
+| --- | --- |
+| 按 ← / → 或 `Ctrl+B` / `Ctrl+F` 逐字移动 | 冰蓝色小箭头朝移动方向一闪 |
+| 按 ↑ / ↓ 或 `Ctrl+P` / `Ctrl+N` 切换历史命令 | 三层弯曲的彩色光纹从光标旁依次翻起 |
+| 用 `Ctrl+W` 剪掉一个词，再按 `Ctrl+Y` 取回 | 青绿与冰蓝两股丝带在文字旁展开 |
+| 在两个不同字符后按 `Ctrl+T` 交换字符 | 玫红与琥珀色的两点光沿弧线交换位置 |
+
 在 foot 和 Windows Terminal 1.22+ 中，打开 Neovim 等全屏程序时，宠物会暂时隐藏，回到 shell 后重新出现。
 
 **其他终端**也可以在当前会话中运行 `rsille doctor` 检查兼容性。`watch` 和 Neovim 上方的宠物需要 Kitty 图形协议。使用 WezTerm 时，请确保已启用 `enable_kitty_graphics`。在 shell 里运行 `pet` 或 `draw` 也可以使用 Sixel。
