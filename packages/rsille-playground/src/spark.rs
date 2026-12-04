@@ -97,7 +97,8 @@ impl Effect {
     fn lifetime(self) -> Duration {
         Duration::from_millis(match self {
             Self::Fountain => 340,
-            Self::Comet | Self::Shadow => 310,
+            Self::Comet => 310,
+            Self::Shadow => 560,
             Self::Vortex | Self::Shatter => 340,
             Self::Ripples => 400,
             Self::Bloom => 490,
@@ -381,7 +382,8 @@ mod tests {
             screen: &mut screen,
         };
         let mut crossed = [false; 2];
-        for ms in (0..=320).step_by(16) {
+        let duration = Effect::Shadow.lifetime().as_millis() as u64;
+        for ms in (0..duration).step_by(16).chain([duration]) {
             cx.now = now + Duration::from_millis(ms);
             let mut bytes = Vec::new();
             spark.draw(&mut cx, &mut bytes).unwrap();

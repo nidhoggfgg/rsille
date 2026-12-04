@@ -80,21 +80,24 @@ impl Frame {
         let start = index(from);
         let delta = index(to) - start;
         let distance = delta.abs();
-        let travel = (t / 0.80).min(1.0);
+        const ARRIVAL: f32 = 0.75;
+        let travel = (t / ARRIVAL).min(1.0);
         let head =
             (distance as f64 * f64::from(travel * travel * (3.0 - 2.0 * travel))).round() as i64;
-        const TRAIL: [(char, Color); 7] = [
-            ('█', [79, 84, 108]),
-            ('█', [62, 65, 85]),
-            ('▓', [64, 67, 87]),
-            ('▓', [53, 55, 72]),
-            ('▒', [56, 58, 76]),
-            ('▒', [42, 45, 59]),
-            ('░', [45, 48, 65]),
-        ];
-        let remaining = ((1.0 - t) / 0.20).clamp(0.0, 1.0);
-        let length = (TRAIL.len() as f32 * remaining).ceil() as usize;
-        for (lag, &(block, color)) in TRAIL.iter().take(length).enumerate() {
+        // Let the dense core thin into smoke. After arrival the same gradient
+        // flows through each remaining cell, revealing the command underneath.
+        const LENGTH: usize = 14;
+        let dissolve = ((t - ARRIVAL) / (1.0 - ARRIVAL)).max(0.0);
+        for lag in 0..LENGTH {
+            let depth = lag as f32 / LENGTH as f32 + dissolve;
+            let block = match depth {
+                d if d < 0.17 => '█',
+                d if d < 0.40 => '▓',
+                d if d < 0.69 => '▒',
+                d if d < 1.0 => '░',
+                _ => break,
+            };
+            let color = [82.0, 85.0, 108.0].map(|v| (v * (1.0 - 0.53 * depth)) as u8);
             let offset = head - lag as i64;
             if offset < 0 {
                 break;
