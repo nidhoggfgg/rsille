@@ -34,6 +34,9 @@ yaml_serde = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+toml_edit = "0.22"
+unicode-width.workspace = true
+tempfile = "3"
 
 [dev-dependencies]
 tempfile = "3"

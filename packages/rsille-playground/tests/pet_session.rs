@@ -428,6 +428,67 @@ fn pet_scrolls_shell_history_and_hands_the_wheel_to_neovim() {
 }
 
 #[test]
+fn spark_config_previews_saves_cancels_and_restores_an_override() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("rsille/spark.toml");
+    // A picker works even when the user's shell cannot be spawned.
+    let open = || Terminal::spawn(&["spark", "config"], "/no-shell", home.path(), &[]);
+    let mut picker = open();
+    picker.wait_for_any("effects", &["Typing [x] ember"]);
+    for _ in 1..16 {
+        picker.type_slowly(b"j");
+    }
+    picker.type_slowly(b" q");
+    assert_eq!(picker.exit_status(), 0);
+    assert!(!path.exists());
+
+    let mut picker = open();
+    picker.wait_for_any("effects", &["Typing [ ] fountain"]);
+    picker.type_slowly(b" j \r");
+    assert_eq!(picker.exit_status(), 0);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("ember = false") && saved.contains("fountain = true"));
+
+    if let Some(shell) = find("zsh") {
+        std::fs::write(home.path().join(".zshrc"), "PROMPT='SPARK> '\n").unwrap();
+        let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &[]);
+        term.wait_for_any("spark prompt", &["SPARK>"]);
+        expect_spark(&mut term, b"a", [94, 238, 177]);
+        term.master.write_all(&[0x1d]).unwrap();
+        assert_eq!(term.exit_status(), 0);
+    }
+
+    let mut picker = open();
+    picker.wait_for_any("saved effect", &["Typing [ ] ember *"]);
+    picker.type_slowly(b"r\r");
+    assert_eq!(picker.exit_status(), 0);
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(!saved.contains("ember"));
+    assert!(saved.contains("fountain = true"));
+}
+
+#[test]
+fn spark_starts_with_defaults_when_config_is_broken_and_keeps_the_file() {
+    let Some(shell) = find("bash") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".bashrc"), "PS1='SPARK> '\n").unwrap();
+    let dir = home.path().join("rsille");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("spark.toml");
+    let broken = "[effects\nember = false";
+    std::fs::write(&path, broken).unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+    term.wait_for_any("shell after config error", &["SPARK>"]);
+    expect_spark(&mut term, b"a", [255, 249, 212]);
+    term.master.write_all(&[0x1d]).unwrap();
+    assert_eq!(term.exit_status(), 0);
+    let mut picker = Terminal::spawn(&["spark", "config"], &shell, home.path(), &[]);
+    assert_ne!(picker.exit_status(), 0);
+    assert!(picker.text().contains("spark.toml"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+}
+
+#[test]
 fn spark_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
     let Some(shell) = find("zsh") else { return };
     let home = tempfile::tempdir().unwrap();
@@ -538,12 +599,11 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         )
         .unwrap();
         std::fs::write(home_path.join("spark-example"), "").unwrap();
-        let mut term = Terminal::spawn(
-            &["spark", "--classic"],
-            &shell,
-            home_path,
-            &["LANG=en_US.UTF-8"],
-        );
+        std::fs::create_dir(home_path.join("rsille")).unwrap();
+        std::fs::write(home_path.join("rsille/spark.toml"),
+            "[effects]\nember = false\nfountain = true\nrelay = true\nflipboard = false\nzipper = true\n",
+        ).unwrap();
+        let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
         term.wait_for_any("spark prompt", &["SPARK>"]);
         term.type_slowly(b"ech");
         expect_spark(&mut term, b"o", [82, 158, 255]);

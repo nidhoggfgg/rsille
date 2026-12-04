@@ -22,11 +22,23 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
 | `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
 | `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
-| `rsille spark` | Freshly typed letters cool from warm white through gold to red. Backspace curls into an amber vortex and forward Delete throws rose shards. Long jumps can open twin portals. Tab flips the new letters into place like a split-flap board. Use `--classic` for the original typing sparks and zipper. Try `--splash` for ripples on Space. Exit with `Ctrl+]`. | macOS or Linux, bash/fish/zsh, terminal with Braille glyphs |
+| `rsille spark` | Freshly typed letters cool from warm white through gold to red. Backspace curls into an amber vortex and forward Delete throws rose shards. Long jumps can open twin portals. Tab flips the new letters into place like a split-flap board. Enable the original typing sparks (`fountain`), rapid typing arcs (`relay`) and completion zipper (`zipper`) in `rsille spark config`. Exit with `Ctrl+]`. | macOS or Linux, bash/fish/zsh, terminal with Braille glyphs |
 | `rsille hud` | Practical draggable HUD over your live shell: folder tree with one-click `cd here`, live command timer & exit badge, task checklist, and quick macros (`Ctrl+]` to exit). | Any terminal |
 | [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, iTerm2, Rio, WezTerm, foot, Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
+
+Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. For example, disabling `portals` silences wrapped-line jumps while same-row jumps can still show a comet or shadow.
+
+Space ripples are off by default. To enable them, select `ripples` in the Space group. The picker saves only your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly.
+
+```toml
+[effects]
+shadow = false
+ripples = true
+```
+
+New effects use their defaults when you upgrade. Older versions ignore unknown effect names and preserve their entries when saving. If Spark cannot read or parse the config, it reports the error and starts with defaults. Run `rsille spark config` to see the file path and correct the error before editing your settings.
 
 Try these edits at the `rsille spark` prompt with your shell's usual key bindings.
 

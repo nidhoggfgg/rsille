@@ -1,0 +1,671 @@
+use super::{
+    CellSpan, Context, Effect, EffectKind, Gesture, Overlay, Settings, Spark, Stroke, FRAME,
+};
+use crossterm::{
+    cursor::{Hide, MoveTo, Show},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute, queue,
+    style::{Attribute, Print, SetAttribute},
+    terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use rsille_overlay::{CellPixels, Graphics, Screen};
+use std::{
+    io::{self, Write},
+    path::Path,
+    time::{Duration, Instant},
+};
+
+fn preview_rows(rows: u16) -> u16 {
+    (rows / 3).clamp(5, 9)
+}
+
+struct TerminalGuard;
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = execute!(
+            io::stdout(),
+            SetAttribute(Attribute::Reset),
+            Show,
+            LeaveAlternateScreen
+        );
+        let _ = terminal::disable_raw_mode();
+    }
+}
+
+pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
+    let original = settings.clone();
+    terminal::enable_raw_mode()?;
+    let guard = TerminalGuard;
+    let mut out = io::stdout();
+    execute!(out, EnterAlternateScreen, Hide)?;
+    let mut selected = 0;
+    let mut redraw = true;
+    let mut preview = None;
+    let mut bytes = Vec::new();
+    loop {
+        let kind = EffectKind::ALL[selected];
+        if redraw {
+            let (cols, rows) = terminal::size()?;
+            bytes.clear();
+            queue!(bytes, Hide, Clear(ClearType::All), MoveTo(0, 0))?;
+            preview = if cols >= 36 && rows >= 11 {
+                menu(&mut bytes, cols, rows, selected, &settings, path)?;
+                Some(Preview::new(kind, cols.min(80), preview_rows(rows)))
+            } else {
+                queue!(bytes, Print("Resize to 36 x 11 (Esc to exit)"))?;
+                None
+            };
+            out.write_all(&bytes)?;
+            redraw = false;
+        }
+        let timeout = if let Some(sample) = &mut preview {
+            bytes.clear();
+            let delay = sample.draw(Instant::now(), &mut bytes)?;
+            out.write_all(&bytes)?;
+            delay
+        } else {
+            Duration::from_secs(60)
+        };
+        out.flush()?;
+        if !event::poll(timeout)? {
+            continue;
+        }
+        match event::read()? {
+            Event::Resize(..) => redraw = true,
+            Event::Key(key) if key.kind != KeyEventKind::Release => {
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('q') => return Ok(()),
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        return Ok(())
+                    }
+                    _ if preview.is_none() => continue,
+                    KeyCode::Up | KeyCode::Char('k') => selected = selected.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        selected = (selected + 1).min(EffectKind::ALL.len() - 1)
+                    }
+                    KeyCode::Char(' ') => {
+                        settings.overrides.insert(kind, !settings.enabled(kind));
+                    }
+                    KeyCode::Char('r') => {
+                        settings.overrides.remove(&kind);
+                    }
+                    KeyCode::Enter => {
+                        drop(guard);
+                        return settings.save_changes(path, &original).map_err(|e| {
+                            io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+                        });
+                    }
+                    _ => continue,
+                }
+                redraw = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+// Leave the final column free to avoid wrapping the help or a long config path.
+fn line(out: &mut Vec<u8>, row: u16, cols: u16, text: &str) -> io::Result<()> {
+    use unicode_width::UnicodeWidthChar;
+    let mut width = 1;
+    queue!(out, MoveTo(1, row))?;
+    for ch in text.chars().filter(|ch| !ch.is_control()) {
+        width += ch.width().unwrap_or(0);
+        if width >= usize::from(cols) {
+            break;
+        }
+        write!(out, "{ch}")?;
+    }
+    Ok(())
+}
+
+impl EffectKind {
+    fn shell_keys(self) -> &'static str {
+        match self.gesture() {
+            Gesture::Type if self == Self::Relay => "Type 3+ letters quickly",
+            Gesture::Type => "Type a letter",
+            Gesture::Jump => "Home/End or Ctrl+A/Ctrl+E",
+            Gesture::Step => "Left/Right",
+            Gesture::Complete => "Tab",
+            Gesture::Backspace => "Backspace",
+            Gesture::Delete => "Delete or Ctrl+D",
+            Gesture::CutWord => "Ctrl+W",
+            Gesture::Yank => "Ctrl+Y after a cut",
+            Gesture::Space => "Space (every third press)",
+            Gesture::History => "Up/Down",
+            Gesture::Transpose => "Ctrl+T",
+        }
+    }
+}
+
+fn menu(
+    out: &mut Vec<u8>,
+    cols: u16,
+    rows: u16,
+    selected: usize,
+    settings: &Settings,
+    path: &Path,
+) -> io::Result<()> {
+    let header = preview_rows(rows);
+    let stacked = cols < 60;
+    let row_height = if stacked { 2 } else { 1 };
+    let heading = if stacked {
+        "Spark effects   [x] on   * override"
+    } else {
+        "Spark effects   * override     Shell keys"
+    };
+    line(out, header, cols, heading)?;
+    let visible = usize::from((rows - header - 4) / row_height).min(EffectKind::ALL.len());
+    let start = selected
+        .saturating_sub(visible / 2)
+        .min(EffectKind::ALL.len() - visible);
+    for (index, &kind) in EffectKind::ALL[start..start + visible].iter().enumerate() {
+        let active = start + index == selected;
+        if active {
+            queue!(out, SetAttribute(Attribute::Reverse))?;
+        }
+        let checked = if settings.enabled(kind) { 'x' } else { ' ' };
+        let overridden = if settings.overrides.contains_key(&kind) {
+            '*'
+        } else {
+            ' '
+        };
+        let item = format!(
+            "{:<12} [{checked}] {:<10}{overridden}",
+            kind.gesture().label(),
+            kind.name()
+        );
+        let row = header + 1 + index as u16 * row_height;
+        if stacked {
+            line(out, row, cols, &item)?;
+            line(
+                out,
+                row + 1,
+                cols,
+                &format!("  Keys  {}", kind.shell_keys()),
+            )?;
+        } else {
+            line(out, row, cols, &format!("{item}  {}", kind.shell_keys()))?;
+        }
+        if active {
+            queue!(out, SetAttribute(Attribute::Reset))?;
+        }
+    }
+    line(out, rows - 3, cols, "Up/Down move   Space toggle")?;
+    line(out, rows - 2, cols, "r default   Enter save   Esc cancel")?;
+    line(out, rows - 1, cols, &path.display().to_string())
+}
+
+const COMMAND_COL: u16 = 5;
+const BEFORE_EDIT: Duration = Duration::from_millis(310);
+const BETWEEN_KEYS: Duration = Duration::from_millis(85);
+const AFTER_EFFECT: Duration = Duration::from_millis(320);
+
+// All sample commands are ASCII, so byte offsets are also terminal columns.
+#[derive(Clone, Copy)]
+struct CommandLine {
+    text: &'static str,
+    caret: usize,
+}
+
+impl CommandLine {
+    fn end(text: &'static str) -> Self {
+        Self {
+            text,
+            caret: text.len(),
+        }
+    }
+
+    fn at(self, caret: usize) -> Self {
+        Self { caret, ..self }
+    }
+}
+
+struct Sample {
+    before: CommandLine,
+    after: CommandLine,
+}
+
+impl Sample {
+    fn new(gesture: Gesture, cols: u16) -> Self {
+        let end = CommandLine::end;
+        // Leave space beyond the destination for the arriving particles.
+        let command = end(if cols >= 54 {
+            "cat spark-terminal-animation-preview.rs"
+        } else {
+            "cat spark-preview.rs"
+        });
+        let (before, after) = match gesture {
+            Gesture::Complete => (end("cat spa"), command),
+            Gesture::Jump => (command.at(0), command),
+            Gesture::Step => (command.at(0), command),
+            Gesture::Type => (
+                end(""),
+                end(if cols >= 54 {
+                    "cargo test -p rsille-playground --bin rsille"
+                } else {
+                    "cargo test --workspace"
+                }),
+            ),
+            Gesture::Backspace => (end("echo debug:spark").at(11), end("echo spark").at(5)),
+            Gesture::Delete => (end("echo debug:spark").at(5), end("echo spark").at(5)),
+            Gesture::CutWord => (command, end("cat ")),
+            Gesture::Yank => (end("cat "), command),
+            Gesture::Space => (end("echo"), end("echo ")),
+            Gesture::History => (end(""), end("cargo test --lib")),
+            Gesture::Transpose => (end("git statsu"), end("git status")),
+        };
+        Self { before, after }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    Start,
+    EditAt(Instant),
+    ReplayAt(Instant),
+}
+
+struct Preview {
+    kind: EffectKind,
+    cols: u16,
+    rows: u16,
+    sample: Sample,
+    screen: Option<Screen>,
+    spark: Spark,
+    phase: Phase,
+}
+
+impl Preview {
+    fn new(kind: EffectKind, cols: u16, rows: u16) -> Self {
+        Self {
+            kind,
+            cols,
+            rows,
+            sample: Sample::new(kind.gesture(), cols),
+            screen: Screen::new(rows, cols, (1, 1)),
+            spark: Spark::default(),
+            phase: Phase::Start,
+        }
+    }
+
+    fn show_line(&mut self, line: CommandLine, out: &mut Vec<u8>) -> io::Result<()> {
+        let row = self.rows / 2;
+        let start = out.len();
+        for y in 0..self.rows {
+            queue!(out, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
+        }
+        let col = COMMAND_COL + line.caret as u16;
+        queue!(
+            out,
+            MoveTo(COMMAND_COL - 2, row),
+            Print("$ "),
+            Print(line.text),
+            MoveTo(col, row),
+            Show
+        )?;
+        self.screen.as_mut().unwrap().feed(&out[start..]);
+        self.spark = Spark {
+            editing: true,
+            cursor: Some((col, row)),
+            ..Spark::default()
+        };
+        Ok(())
+    }
+
+    fn apply_edit(&mut self, now: Instant, out: &mut Vec<u8>) -> io::Result<()> {
+        let gesture = self.kind.gesture();
+        let grid = self.screen.as_ref().unwrap().grid();
+        let (row, col) = grid.cursor_position();
+        let before = CellSpan::before_cursor(grid);
+        let target = self.sample.after;
+        // Restore the real command before changing its cells, just as a shell echo does.
+        self.spark.hide(
+            &mut preview_context(now, self.cols, self.rows, &mut self.screen),
+            out,
+        );
+        let start = out.len();
+        let target_col = COMMAND_COL + target.caret as u16;
+        queue!(out, MoveTo(col, row))?;
+        match gesture {
+            Gesture::Type => {
+                let i = usize::from(col - COMMAND_COL);
+                queue!(out, Print(&target.text[i..i + 1]))?;
+            }
+            Gesture::Step => {
+                let next = if col < target_col { col + 1 } else { col - 1 };
+                queue!(out, MoveTo(next, row))?;
+            }
+            Gesture::Backspace | Gesture::Delete => {
+                let next = col - u16::from(gesture == Gesture::Backspace);
+                queue!(out, MoveTo(next, row))?;
+                out.extend_from_slice(b"\x1b[P"); // DCH shifts the suffix one cell to the left.
+            }
+            Gesture::Jump => queue!(out, MoveTo(target_col, row))?,
+            _ => {
+                queue!(
+                    out,
+                    MoveTo(COMMAND_COL, row),
+                    Clear(ClearType::UntilNewLine),
+                    Print(target.text),
+                    MoveTo(target_col, row)
+                )?;
+            }
+        }
+        let screen = self.screen.as_mut().unwrap();
+        screen.feed(&out[start..]);
+        let grid = screen.grid();
+        let (_, next_col) = grid.cursor_position();
+        let to = (next_col, row);
+        self.spark.cursor = Some(to);
+        let span = before.edit(grid, gesture);
+        let next_key = match gesture {
+            Gesture::Type if next_col < target_col => Some(BETWEEN_KEYS),
+            Gesture::Step if next_col != target_col => Some(Duration::from_millis(160)),
+            Gesture::Backspace | Gesture::Delete
+                if grid.contents_between(row, COMMAND_COL, row, self.cols) != target.text =>
+            {
+                Some(Duration::from_millis(225))
+            }
+            _ => None,
+        };
+        let mut hits = Vec::new();
+        if self.kind == EffectKind::Relay {
+            let first = COMMAND_COL + self.sample.before.caret as u16;
+            hits.extend(first.max(to.0.saturating_sub(super::RELAY_CONTACTS as u16))..to.0);
+            if hits.len() < 3 {
+                self.phase = Phase::EditAt(now + BETWEEN_KEYS);
+                return Ok(());
+            }
+        }
+        let effect = self.kind.build(span, &hits).unwrap();
+        self.phase = match next_key {
+            Some(delay) => Phase::EditAt(now + delay),
+            None => Phase::ReplayAt(now + preview_lifetime(&effect) + AFTER_EFFECT),
+        };
+        self.spark.push_stroke(Stroke {
+            from: (col, row),
+            to,
+            start: now,
+            effect,
+        });
+        Ok(())
+    }
+
+    fn draw(&mut self, now: Instant, out: &mut Vec<u8>) -> io::Result<Duration> {
+        match self.phase {
+            Phase::ReplayAt(at) if now < at => {}
+            Phase::ReplayAt(_) if matches!(self.kind.gesture(), Gesture::Jump | Gesture::Step) => {
+                std::mem::swap(&mut self.sample.before, &mut self.sample.after);
+                self.apply_edit(now, out)?;
+            }
+            Phase::Start | Phase::ReplayAt(_) => {
+                self.show_line(self.sample.before, out)?;
+                self.phase = Phase::EditAt(now + BEFORE_EDIT);
+                return Ok(BEFORE_EDIT);
+            }
+            Phase::EditAt(at) if now >= at => self.apply_edit(now, out)?,
+            Phase::EditAt(_) => {}
+        }
+        // Drive the existing renderer with preview time while polling keys in real time.
+        let frame_time = self.spark.strokes.first().map_or(now, |stroke| {
+            // Overlapping typing strokes share one clock, including their start times.
+            if matches!(stroke.effect, Effect::Ember | Effect::Fountain) {
+                return now;
+            }
+            let life = stroke.effect.lifetime();
+            let elapsed = now.duration_since(stroke.start);
+            let progress = elapsed.as_secs_f64() / preview_lifetime(&stroke.effect).as_secs_f64();
+            stroke.start + life.mul_f64(progress.min(1.0))
+        });
+        let mut cx = preview_context(frame_time, self.cols, self.rows, &mut self.screen);
+        self.spark.draw(&mut cx, out)?;
+        // Marks move the terminal cursor as they paint. Return it to the sample caret.
+        if let Some((col, row)) = self.spark.cursor {
+            queue!(out, MoveTo(col, row))?;
+        }
+        let deadline = match self.phase {
+            Phase::EditAt(at) | Phase::ReplayAt(at) => at,
+            Phase::Start => unreachable!(),
+        };
+        let wait = deadline.saturating_duration_since(now);
+        Ok(if self.spark.next_frame.is_some() {
+            FRAME.min(wait)
+        } else {
+            wait
+        })
+    }
+}
+
+fn preview_context(now: Instant, cols: u16, rows: u16, screen: &mut Option<Screen>) -> Context<'_> {
+    Context {
+        now,
+        epoch: now,
+        cols,
+        rows,
+        cell: CellPixels {
+            width: 8,
+            height: 16,
+        },
+        graphics: Graphics::Text,
+        alternate: false,
+        screen,
+    }
+}
+
+fn preview_lifetime(effect: &Effect) -> Duration {
+    match effect {
+        Effect::Ember | Effect::Fountain => effect.lifetime(),
+        _ => effect
+            .lifetime()
+            .mul_f64(1.6)
+            .max(Duration::from_millis(850)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn completion_shows_the_prefix_before_animating_only_the_added_text() {
+        for (cols, rows) in [(36, 11), (80, 30)] {
+            let rows = preview_rows(rows);
+            let mut preview = Preview::new(EffectKind::Flipboard, cols, rows);
+            let mut display = Screen::new(rows, cols, (1, 1)).unwrap();
+            let start = Instant::now();
+            let mut frame = |preview: &mut Preview, at| {
+                let mut bytes = Vec::new();
+                preview.draw(at, &mut bytes).unwrap();
+                display.feed(&bytes);
+                display.grid().contents().trim().to_owned()
+            };
+            assert_eq!(frame(&mut preview, start), "$ cat spa");
+            let edit = start + BEFORE_EDIT;
+            assert_eq!(
+                frame(&mut preview, edit - Duration::from_millis(1)),
+                "$ cat spa"
+            );
+            assert!(frame(&mut preview, edit).starts_with("$ cat spa"));
+            let stroke = &preview.spark.strokes[0];
+            let super::super::Effect::Flipboard(span) = &stroke.effect else {
+                panic!("expected flipboard");
+            };
+            assert_eq!(span.point(0, cols), stroke.from);
+            assert_eq!(
+                span.cells.len(),
+                preview.sample.after.caret - "cat spa".len()
+            );
+            assert!(stroke.to.0 + 4 < cols);
+            let end = edit + preview_lifetime(&stroke.effect);
+            let expected = format!("$ {}", preview.sample.after.text);
+            assert_eq!(frame(&mut preview, end), expected);
+            assert_eq!(frame(&mut preview, end + AFTER_EFFECT), "$ cat spa");
+        }
+    }
+
+    #[test]
+    fn long_jump_effects_keep_animating_between_the_two_ends() {
+        for &kind in &[EffectKind::Portals, EffectKind::Comet, EffectKind::Shadow] {
+            let mut preview = Preview::new(kind, 80, 9);
+            let mut out = Vec::new();
+            let start = Instant::now();
+            preview.draw(start, &mut out).unwrap();
+            let home = COMMAND_COL;
+            let end = home + preview.sample.after.text.len() as u16;
+            let mut at = start + BEFORE_EDIT;
+            for (from, to) in [(home, end), (end, home), (home, end)] {
+                out.clear();
+                preview.draw(at, &mut out).unwrap();
+                let stroke = &preview.spark.strokes[0];
+                assert_eq!((stroke.from.0, stroke.to.0), (from, to));
+                let Phase::ReplayAt(next) = preview.phase else {
+                    panic!("expected another jump");
+                };
+                at = next;
+            }
+        }
+    }
+
+    #[test]
+    fn each_typed_letter_lights_immediately_while_the_previous_letters_cool() {
+        use rsille_overlay::vt100::Color;
+        let mut preview = Preview::new(EffectKind::Ember, 36, 5);
+        let mut display = Screen::new(5, 36, (1, 1)).unwrap();
+        let mut out = Vec::new();
+        let start = Instant::now();
+        preview.draw(start, &mut out).unwrap();
+        display.feed(&out);
+        let warm_white = Color::Rgb(255, 249, 212);
+        for (i, ch) in "cargo".char_indices() {
+            let Phase::EditAt(at) = preview.phase else {
+                panic!("expected another key");
+            };
+            out.clear();
+            preview.draw(at, &mut out).unwrap();
+            display.feed(&out);
+            let x = COMMAND_COL + i as u16;
+            let cell = display.grid().cell(2, x).unwrap();
+            assert_eq!(cell.contents(), ch.to_string());
+            assert_eq!(cell.fgcolor(), warm_white);
+            if i > 0 {
+                let color = display.grid().cell(2, x - 1).unwrap().fgcolor();
+                assert!(matches!(color, Color::Rgb(..)) && color != warm_white);
+            }
+        }
+        // The trail is bounded just as it is in a real Spark session.
+        assert_eq!(
+            display.grid().cell(2, COMMAND_COL).unwrap().fgcolor(),
+            Color::Default
+        );
+    }
+
+    #[test]
+    fn cursor_step_visits_every_column_in_both_directions() {
+        let mut preview = Preview::new(EffectKind::Chevron, 36, 5);
+        let mut out = Vec::new();
+        let start = Instant::now();
+        preview.draw(start, &mut out).unwrap();
+        let length = preview.sample.after.caret as u16;
+        let mut previous = 0;
+        for next in (1..=length).chain((0..length).rev()).chain([1]) {
+            let (Phase::EditAt(at) | Phase::ReplayAt(at)) = preview.phase else {
+                panic!("expected cursor movement");
+            };
+            out.clear();
+            preview.draw(at, &mut out).unwrap();
+            let stroke = &preview.spark.strokes[0];
+            assert_eq!(
+                (stroke.from.0, stroke.to.0),
+                (COMMAND_COL + previous, COMMAND_COL + next)
+            );
+            previous = next;
+        }
+    }
+
+    #[test]
+    fn backspace_and_delete_remove_the_same_word_one_character_at_a_time() {
+        for kind in [EffectKind::Vortex, EffectKind::Shatter] {
+            let mut preview = Preview::new(kind, 36, 5);
+            let mut out = Vec::new();
+            preview.draw(Instant::now(), &mut out).unwrap();
+            let word = "debug:";
+            for deleted in 1..=word.len() {
+                let Phase::EditAt(at) = preview.phase else {
+                    panic!("expected another deletion");
+                };
+                out.clear();
+                preview.draw(at, &mut out).unwrap();
+                let (remaining, caret) = if kind == EffectKind::Vortex {
+                    (&word[..word.len() - deleted], 11 - deleted)
+                } else {
+                    (&word[deleted..], 5)
+                };
+                let grid = preview.screen.as_ref().unwrap().grid();
+                assert_eq!(grid.contents().trim(), format!("$ echo {remaining}spark"));
+                assert_eq!(grid.cursor_position(), (2, COMMAND_COL + caret as u16));
+            }
+            assert!(matches!(preview.phase, Phase::ReplayAt(_)));
+        }
+    }
+
+    #[test]
+    fn shell_keys_are_readable_for_each_selection_even_at_minimum_size() {
+        for (cols, rows) in [(36, 11), (60, 24), (80, 30)] {
+            for (selected, &kind) in EffectKind::ALL.iter().enumerate() {
+                let mut out = Vec::new();
+                menu(
+                    &mut out,
+                    cols,
+                    rows,
+                    selected,
+                    &Settings::default(),
+                    Path::new("spark.toml"),
+                )
+                .unwrap();
+                let mut screen = Screen::new(rows, cols, (1, 1)).unwrap();
+                screen.feed(&out);
+                let contents = screen.grid().contents();
+                let lines: Vec<_> = contents.lines().collect();
+                let i = lines.iter().position(|l| l.contains(kind.name())).unwrap();
+                let hint = lines[if cols < 60 { i + 1 } else { i }];
+                assert!(hint.contains(kind.shell_keys()), "{kind:?}: {hint}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_sample_reaches_its_final_command_and_caret() {
+        for &kind in EffectKind::ALL {
+            let mut preview = Preview::new(kind, 36, 5);
+            let start = Instant::now();
+            let mut out = Vec::new();
+            preview.draw(start, &mut out).unwrap();
+            let mut edits = 0;
+            while let Phase::EditAt(at) = preview.phase {
+                edits += 1;
+                assert!(edits <= preview.sample.after.text.len().max(1));
+                out.clear();
+                preview.draw(at, &mut out).unwrap();
+                if kind.gesture() == Gesture::Type {
+                    let typed = &preview.sample.after.text[..edits];
+                    assert_eq!(
+                        preview.screen.as_ref().unwrap().grid().contents().trim(),
+                        format!("$ {typed}").trim_end()
+                    );
+                }
+            }
+            let grid = preview.screen.as_ref().unwrap().grid();
+            assert_eq!(
+                grid.contents().trim(),
+                format!("$ {}", preview.sample.after.text).trim()
+            );
+            assert_eq!(
+                grid.cursor_position(),
+                (2, COMMAND_COL + preview.sample.after.caret as u16)
+            );
+            assert!(!preview.spark.strokes.is_empty());
+        }
+    }
+}

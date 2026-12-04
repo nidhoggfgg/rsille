@@ -1,7 +1,10 @@
 //! Brief editing effects anchored to the shell's actual cursor.
+mod config;
 mod effects;
+mod picker;
 mod span;
 
+use config::{EffectKind, Settings};
 use span::CellSpan;
 
 use rsille::render::area::Area;
@@ -12,13 +15,30 @@ use std::{
 };
 
 const MAX_STROKES: usize = 4;
+const RELAY_CONTACTS: usize = 9;
 const FRAME: Duration = Duration::from_millis(16);
 type Point = (u16, u16); // (column, row), zero-based
 
-pub fn run(splash: bool, classic: bool) -> io::Result<()> {
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Preview effects and choose which ones can play
+    Config,
+}
+
+pub fn run(command: Option<Command>) -> io::Result<()> {
+    let path = config::path();
+    if matches!(command, Some(Command::Config)) {
+        let path = path?;
+        return picker::run(&path, Settings::load(&path)?);
+    }
+    let settings = path
+        .and_then(|path| Settings::load(&path))
+        .unwrap_or_else(|error| {
+            eprintln!("rsille spark: {error}\nStarting with default effect settings.");
+            Settings::default()
+        });
     Session::new().name("rsille spark").run(Spark {
-        splash,
-        classic,
+        settings,
         ..Spark::default()
     })?;
     Ok(())
@@ -96,36 +116,6 @@ impl Pending {
     }
 }
 
-impl Gesture {
-    fn effect(
-        self,
-        span: Option<CellSpan>,
-        from: Point,
-        to: Point,
-        classic: bool,
-    ) -> Option<Effect> {
-        Some(match self {
-            Self::Jump if from.1 != to.1 => Effect::Portals,
-            Self::Jump => match fastrand::u8(0..3) {
-                0 => Effect::Portals,
-                1 => Effect::Comet,
-                _ => Effect::Shadow,
-            },
-            Self::CutWord => Effect::Swallow(span?),
-            Self::Complete if classic => Effect::Zipper(span?),
-            Self::Complete => Effect::Flipboard(span?),
-            Self::Yank => Effect::Release(span?),
-            Self::Type => Effect::Ember,
-            Self::Backspace => Effect::Vortex,
-            Self::Delete => Effect::Shatter,
-            Self::Space => Effect::Ripples,
-            Self::Step => Effect::Chevron,
-            Self::History => Effect::Pages,
-            Self::Transpose => Effect::Crossing,
-        })
-    }
-}
-
 enum Effect {
     Ember,
     Flipboard(CellSpan),
@@ -175,8 +165,7 @@ struct Stroke {
 
 #[derive(Default)]
 struct Spark {
-    splash: bool,
-    classic: bool,
+    settings: Settings,
     editing: bool,
     spaces: u8,
     cursor: Option<Point>,
@@ -200,7 +189,7 @@ impl Spark {
         self.next_frame = None;
     }
 
-    fn type_effect(&mut self, from: Point, to: Point, when: Instant) -> Effect {
+    fn track_typing(&mut self, from: Point, to: Point, when: Instant) {
         let consecutive = self.last_hit.is_some_and(|(point, time)| {
             point == from && when.saturating_duration_since(time) <= Duration::from_millis(145)
         });
@@ -210,18 +199,53 @@ impl Spark {
         self.last_hit = None;
         if from.1 != to.1 || !(1..=2).contains(&to.0.saturating_sub(from.0)) {
             self.hits.clear();
-            return Effect::Fountain;
+            return;
         }
         self.last_hit = Some((to, when));
-        if self.hits.len() == 9 {
+        if self.hits.len() == RELAY_CONTACTS {
             self.hits.remove(0);
         }
         self.hits.push(from.0);
-        if self.hits.len() >= 3 {
-            Effect::Relay(self.hits.clone())
-        } else {
-            Effect::Fountain
+    }
+
+    fn effect(
+        &mut self,
+        pending: Pending,
+        screen: &rsille_overlay::vt100::Screen,
+        from: Point,
+        to: Point,
+    ) -> Option<Effect> {
+        if pending.gesture == Gesture::Type && self.settings.enabled(EffectKind::Relay) {
+            self.track_typing(from, to, pending.when);
         }
+        let relay = self.settings.enabled(EffectKind::Relay) && self.hits.len() >= 3;
+        let kind = self.settings.choose(pending.gesture, |kind| match kind {
+            EffectKind::Comet | EffectKind::Shadow => from.1 == to.1,
+            EffectKind::Relay => relay,
+            EffectKind::Fountain => !relay,
+            _ => true,
+        })?;
+        kind.build(
+            pending
+                .prefix
+                .and_then(|before| before.edit(screen, pending.gesture)),
+            &self.hits,
+        )
+    }
+
+    fn push_stroke(&mut self, stroke: Stroke) {
+        if matches!(stroke.effect, Effect::Ember)
+            || (matches!(stroke.effect, Effect::Fountain) && stroke.from.1 == stroke.to.1)
+        {
+            self.strokes
+                .retain(|s| matches!(s.effect, Effect::Ember | Effect::Fountain));
+            if self.strokes.len() == MAX_STROKES {
+                self.strokes.remove(0);
+            }
+        } else {
+            self.strokes.clear();
+        }
+        self.strokes.push(stroke);
     }
 
     fn mark(
@@ -383,7 +407,7 @@ impl Overlay for Spark {
             b"\x17" => Some(Gesture::CutWord),
             b"\x15" => Some(Gesture::Backspace),
             b"\x08" | b"\x7f" => Some(Gesture::Backspace),
-            b" " if self.splash && bytes == b" " => {
+            b" " if self.settings.enabled(EffectKind::Ripples) && bytes == b" " => {
                 self.spaces = (self.spaces + 1) % 3;
                 Some(if self.spaces == 1 {
                     Gesture::Space
@@ -429,27 +453,9 @@ impl Overlay for Spark {
                 .pending
                 .take_if(|p| p.triggered(screen.grid(), from, to))
             {
-                let effect = if self.classic && pending.gesture == Gesture::Type {
-                    Some(self.type_effect(from, to, pending.when))
-                } else {
-                    let span = pending
-                        .prefix
-                        .and_then(|before| before.edit(screen.grid(), pending.gesture));
-                    pending.gesture.effect(span, from, to, self.classic)
-                };
-                if matches!(effect, Some(Effect::Ember))
-                    || (matches!(effect, Some(Effect::Fountain)) && from.1 == to.1)
-                {
-                    self.strokes
-                        .retain(|s| matches!(s.effect, Effect::Ember | Effect::Fountain));
-                    if self.strokes.len() == MAX_STROKES {
-                        self.strokes.remove(0);
-                    }
-                } else {
-                    self.strokes.clear();
-                }
+                let effect = self.effect(pending, screen.grid(), from, to);
                 if let Some(effect) = effect {
-                    self.strokes.push(Stroke {
+                    self.push_stroke(Stroke {
                         from,
                         // The VT caret can sit one column past the right edge before wrapping.
                         to: if matches!(effect, Effect::Ember) {
@@ -460,6 +466,8 @@ impl Overlay for Spark {
                         start: cx.now,
                         effect,
                     });
+                } else {
+                    self.strokes.clear();
                 }
             }
         }
@@ -528,14 +536,59 @@ mod tests {
     #[test]
     fn relay_needs_three_adjacent_strikes_and_restarts_after_a_pause_or_wrap() {
         let mut spark = Spark::default();
+        spark.settings.overrides.extend([
+            (EffectKind::Ember, false),
+            (EffectKind::Fountain, true),
+            (EffectKind::Relay, true),
+        ]);
+        let screen = Screen::new(2, 24, (1, 1)).unwrap();
         let start = Instant::now();
-        let mut hit = |from, to, ms| spark.type_effect(from, to, start + Duration::from_millis(ms));
+        let mut hit = |from, to, ms| {
+            spark
+                .effect(
+                    Pending {
+                        gesture: Gesture::Type,
+                        when: start + Duration::from_millis(ms),
+                        before: None,
+                        prefix: None,
+                    },
+                    screen.grid(),
+                    from,
+                    to,
+                )
+                .unwrap()
+        };
         assert!(matches!(hit((3, 0), (4, 0), 0), Effect::Fountain));
         assert!(matches!(hit((4, 0), (6, 0), 50), Effect::Fountain));
         assert!(matches!(hit((6, 0), (7, 0), 100), Effect::Relay(cols) if cols == [3, 4, 6]));
         assert!(matches!(hit((7, 0), (8, 0), 400), Effect::Fountain));
         assert!(matches!(hit((8, 0), (0, 1), 450), Effect::Fountain));
         assert!(matches!(hit((0, 1), (1, 1), 500), Effect::Fountain));
+    }
+
+    #[test]
+    fn disabled_portals_leave_only_same_row_candidates() {
+        let mut spark = Spark::default();
+        spark.settings.overrides.insert(EffectKind::Portals, false);
+        spark.settings.overrides.insert(EffectKind::Shadow, false);
+        let shell = Screen::new(2, 24, (1, 1)).unwrap();
+        let jump = || Pending {
+            gesture: Gesture::Jump,
+            when: Instant::now(),
+            before: None,
+            prefix: None,
+        };
+        assert!(spark
+            .effect(jump(), shell.grid(), (12, 1), (0, 0))
+            .is_none());
+        assert!(matches!(
+            spark.effect(jump(), shell.grid(), (12, 1), (0, 1)),
+            Some(Effect::Comet)
+        ));
+        spark.settings.overrides.insert(EffectKind::Comet, false);
+        assert!(spark
+            .effect(jump(), shell.grid(), (12, 1), (0, 1))
+            .is_none());
     }
 
     #[test]
@@ -663,9 +716,7 @@ mod tests {
         let mut display = Screen::new(3, 24, (1, 1)).unwrap();
         display.feed(completed);
         let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
-        let effect = Gesture::Complete
-            .effect(Some(span), (4, 0), (7, 0), false)
-            .unwrap();
+        let effect = Effect::Flipboard(span);
         let life = effect.lifetime();
         let now = Instant::now();
         let mut spark = Spark {

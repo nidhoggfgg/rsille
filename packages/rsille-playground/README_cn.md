@@ -22,11 +22,23 @@
 | `rsille voxel` *（别名 `craft`）* | 第一人称 3D 方块沙盒：漫步山丘、湖泊与木屋，挖掘搭建、自由飞行、切换昼夜。 | 任意真彩色终端 |
 | `rsille desk` *（别名 `lumen`）* | 桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、实时 3D 画布、流光特效、命令面板（`Ctrl+K`）与多主题。 | 任意真彩色终端 |
 | `rsille clockwork` | 132 个黄铜、钢与陶瓷零件实时拆解重组为步行机、扑翼机与机械花，支持磁力脉冲震散与拖拽旋转视角。 | 任意真彩色终端 |
-| `rsille spark` | 打字时，刚敲下的字符从暖白渐变至金黄、暗红。退格会卷起琥珀色旋涡，向前删除甩出玫红碎片。长跳时光点可以穿过双端传送门。Tab 补入的字符像车站翻字牌一样依次落定。加 `--classic` 可切回打字火花、电弧和补全拉链。加 `--splash` 开启空格涟漪，按 `Ctrl+]` 退出。 | macOS 或 Linux，bash、fish 或 zsh，支持盲文字符的终端 |
+| `rsille spark` | 打字时，刚敲下的字符从暖白渐变至金黄、暗红。退格会卷起琥珀色旋涡，向前删除甩出玫红碎片。长跳时光点可以穿过双端传送门。Tab 补入的字符像车站翻字牌一样依次落定。在 `rsille spark config` 中可以开启经典打字火花（`fountain`）、连击电弧（`relay`）和补全拉链（`zipper`）。按 `Ctrl+]` 退出。 | macOS 或 Linux，bash、fish 或 zsh，支持盲文字符的终端 |
 | `rsille hud` | 浮在真实 shell 角落的实用工具栏：可拖拽目录树（一键 `cd here`）、命令耗时徽章、待办清单与快捷宏（按 `Ctrl+]` 退出）。 | 任意终端 |
 | [`rsille draw`](function-plotter/README_cn.md) | 内联 2D/3D 数学函数绘图 REPL，支持极坐标、参数方程、旋转 3D 曲面与 `:grid` 多图布局*（`function-plotter` 别名）*。 | kitty、Ghostty、iTerm2、Rio、WezTerm、foot、Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |
 | `rsille doctor` | 一键查看当前终端的图形支持情况，并同屏对比盲文、半块、四分块与原生像素渲染（支持 `--plain` 纯文本输出）。 | 任意终端 |
+
+用 `rsille spark config` 按操作浏览和预览特效。按 ↑ / ↓ 选择，空格开关当前特效，`r` 让当前项恢复默认设置，Enter 保存，Esc 放弃。下次启动 Spark 时，只有已开启且适用的特效会播放。比如关掉 `portals` 后，跨行长跳就没有动画，同一行仍可出现彗星或方块拖影。
+
+空格涟漪默认关闭，可在选择器的 Space 分组勾选 `ripples`。选择器只保存改过的项，文件位于 `$XDG_CONFIG_HOME/rsille/spark.toml`（默认 `~/.config/rsille/spark.toml`），也可手动编辑：
+
+```toml
+[effects]
+shadow = false
+ripples = true
+```
+
+升级后，新特效会使用各自的默认值。旧版本会跳过不认识的特效名，并在保存时保留这些设置。如果读取或解析配置出错，Spark 会提示原因并按默认设置启动。此时运行 `rsille spark config` 可查看出错的文件路径，修正后即可继续编辑。
 
 在 `rsille spark` 的提示符下试试这些编辑动作（按键取决于 shell 绑定）：
 
