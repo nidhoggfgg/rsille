@@ -28,7 +28,7 @@
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |
 | `rsille doctor` | 一键查看当前终端的图形支持情况，并同屏对比盲文、半块、四分块与原生像素渲染（支持 `--plain` 纯文本输出）。 | 任意终端 |
 
-用 `rsille spark config` 按操作浏览和预览特效。按 ↑ / ↓ 选择，空格开关当前特效，`r` 让当前项恢复默认设置，Enter 保存，Esc 放弃。下次启动 Spark 时，只有已开启且适用的特效会播放。跨行长跳支持 `portals`、`lightcycle` 和 `comic-panels`。
+用 `rsille spark config` 按操作浏览和预览特效。按 ↑ / ↓ 选择，PgUp / PgDn 翻页，空格开关当前特效，`r` 让当前项恢复默认设置，Enter 保存，Esc 放弃。下次启动 Spark 时，只有已开启且适用的特效会播放。跨行长跳支持 `portals`、`lightcycle` 和 `comic-panels`。
 
 以下四种特效默认关闭，可在选择器中逐项预览和开启。同一行内长跳可用 `grapple` 甩出钩索，Tab 补全可用 `inkbrush` 以飞白笔触扫出新增字符。切换历史记录时，`etching` 保留相同前缀，让变化部分以黑白网点显影。将剪词组的 `gravity-well` 与取回组的 `gravity-return` 一起开启，可用 Ctrl+W 和 Ctrl+Y 看到字符旋入和飞回。
 

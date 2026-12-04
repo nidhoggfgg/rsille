@@ -28,7 +28,7 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
 
-Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. `portals`, `lightcycle`, and `comic-panels` support wrapped-line jumps.
+Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓ or page through the list with PgUp / PgDn, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. `portals`, `lightcycle`, and `comic-panels` support wrapped-line jumps.
 
 Four optional effects are available in the picker. `grapple` casts a hook on same-row jumps, and `inkbrush` sweeps across a Tab completion. `etching` dissolves the changed part of a history entry into monochrome dots while its common prefix stays still. Enable both `gravity-well` (Cut word) and `gravity-return` (Yank) to see letters spiral inward on Ctrl+W and fly back on Ctrl+Y.
 

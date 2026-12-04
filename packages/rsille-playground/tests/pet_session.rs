@@ -435,9 +435,10 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
     let open = || Terminal::spawn(&["spark", "config"], "/no-shell", home.path(), &[]);
     let mut picker = open();
     picker.wait_for_any("effects", &["Typing [x] ember"]);
-    for _ in 1..16 {
-        picker.type_slowly(b"j");
-    }
+    picker.master.write_all(b"\x1b[6~").unwrap();
+    picker.wait_for_any("one page down", &["Spark effects 18/"]);
+    picker.master.write_all(b"\x1b[5~").unwrap();
+    picker.wait_for_any("first page", &["Spark effects 1/"]);
     picker.type_slowly(b" q");
     assert_eq!(picker.exit_status(), 0);
     assert!(!path.exists());

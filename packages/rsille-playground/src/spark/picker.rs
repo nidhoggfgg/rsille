@@ -40,6 +40,7 @@ pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
     let mut out = io::stdout();
     execute!(out, EnterAlternateScreen, Hide)?;
     let mut selected = 0;
+    let mut page_size = 0;
     let mut redraw = true;
     let mut preview = None;
     let mut bytes = Vec::new();
@@ -50,7 +51,7 @@ pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
             bytes.clear();
             queue!(bytes, Hide, Clear(ClearType::All), MoveTo(0, 0))?;
             preview = if cols >= 36 && rows >= 11 {
-                menu(&mut bytes, cols, rows, selected, &settings, path)?;
+                page_size = menu(&mut bytes, cols, rows, selected, &settings, path)?;
                 Some(Preview::new(kind, cols.min(80), preview_rows(rows)))
             } else {
                 queue!(bytes, Print("Resize to 36 x 11 (Esc to exit)"))?;
@@ -84,6 +85,10 @@ pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
                     KeyCode::Down | KeyCode::Char('j') => {
                         selected = (selected + 1).min(EffectKind::ALL.len() - 1)
                     }
+                    KeyCode::PageUp => selected = selected.saturating_sub(page_size),
+                    KeyCode::PageDown => {
+                        selected = (selected + page_size).min(EffectKind::ALL.len() - 1)
+                    }
                     KeyCode::Char(' ') => {
                         settings.overrides.insert(kind, !settings.enabled(kind));
                     }
@@ -106,10 +111,10 @@ pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
 }
 
 // Leave the final column free to avoid wrapping the help or a long config path.
-fn line(out: &mut Vec<u8>, row: u16, cols: u16, text: &str) -> io::Result<()> {
+fn line(out: &mut Vec<u8>, col: u16, row: u16, cols: u16, text: &str) -> io::Result<()> {
     use unicode_width::UnicodeWidthChar;
-    let mut width = 1;
-    queue!(out, MoveTo(1, row))?;
+    let mut width = usize::from(col);
+    queue!(out, MoveTo(col, row))?;
     for ch in text.chars().filter(|ch| !ch.is_control()) {
         width += ch.width().unwrap_or(0);
         if width >= usize::from(cols) {
@@ -149,20 +154,68 @@ fn menu(
     selected: usize,
     settings: &Settings,
     path: &Path,
-) -> io::Result<()> {
+) -> io::Result<usize> {
     let header = preview_rows(rows);
-    let stacked = cols < 60;
+    let effects = EffectKind::ALL;
+    let total = effects.len();
+    // Catalog names and key hints are ASCII. Measure the whole list so paging
+    // never shifts columns when a longer name enters or leaves the viewport.
+    let name_width = effects.iter().map(|kind| kind.name().len()).max().unwrap();
+    let hint_width = effects
+        .iter()
+        .map(|kind| kind.shell_keys().len())
+        .max()
+        .unwrap();
+    let gesture_width = effects
+        .iter()
+        .map(|kind| kind.gesture().label().len())
+        .max()
+        .unwrap();
+    // Gesture + " [x] " + name + " *  " precede the shell keys.
+    let hint_offset = gesture_width + 5 + name_width + 4;
+    let stacked = usize::from(cols) < 2 + hint_offset + hint_width + 1;
     let row_height = if stacked { 2 } else { 1 };
-    let heading = if stacked {
-        "Spark effects   [x] on   * override"
+    let visible = usize::from((rows - header - 4) / row_height).min(total);
+    let start = selected.saturating_sub(visible / 2).min(total - visible);
+    let item_col = if visible < total { 2 } else { 1 };
+    let position = selected + 1;
+    if stacked {
+        line(
+            out,
+            1,
+            header,
+            cols,
+            &format!("Spark {position}/{total}   [x] on   * override"),
+        )?;
     } else {
-        "Spark effects   * override     Shell keys"
-    };
-    line(out, header, cols, heading)?;
-    let visible = usize::from((rows - header - 4) / row_height).min(EffectKind::ALL.len());
-    let start = selected
-        .saturating_sub(visible / 2)
-        .min(EffectKind::ALL.len() - visible);
+        line(
+            out,
+            1,
+            header,
+            cols,
+            &format!("Spark effects {position}/{total}   * override"),
+        )?;
+        line(
+            out,
+            item_col + hint_offset as u16,
+            header,
+            cols,
+            "Shell keys",
+        )?;
+    }
+    if visible < total {
+        let track = visible * usize::from(row_height);
+        let thumb = (track * visible / total).max(1);
+        let top = start * (track - thumb) / (total - visible);
+        for offset in 0..track {
+            let mark = if (top..top + thumb).contains(&offset) {
+                '█'
+            } else {
+                '│'
+            };
+            queue!(out, MoveTo(0, header + 1 + offset as u16), Print(mark))?;
+        }
+    }
     for (index, &kind) in EffectKind::ALL[start..start + visible].iter().enumerate() {
         let active = start + index == selected;
         if active {
@@ -175,29 +228,37 @@ fn menu(
             ' '
         };
         let item = format!(
-            "{:<12} [{checked}] {:<10}{overridden}",
+            "{:<gesture_width$} [{checked}] {:<name_width$} {overridden}",
             kind.gesture().label(),
             kind.name()
         );
         let row = header + 1 + index as u16 * row_height;
         if stacked {
-            line(out, row, cols, &item)?;
+            line(out, item_col, row, cols, &item)?;
             line(
                 out,
+                item_col,
                 row + 1,
                 cols,
                 &format!("  Keys  {}", kind.shell_keys()),
             )?;
         } else {
-            line(out, row, cols, &format!("{item}  {}", kind.shell_keys()))?;
+            line(
+                out,
+                item_col,
+                row,
+                cols,
+                &format!("{item}  {}", kind.shell_keys()),
+            )?;
         }
         if active {
             queue!(out, SetAttribute(Attribute::Reset))?;
         }
     }
-    line(out, rows - 3, cols, "Up/Down move   Space toggle")?;
-    line(out, rows - 2, cols, "r default   Enter save   Esc cancel")?;
-    line(out, rows - 1, cols, &path.display().to_string())
+    line(out, 1, rows - 3, cols, "↑/↓ move  PgUp/PgDn  Space toggle")?;
+    line(out, 1, rows - 2, cols, "r default  Enter save  Esc cancel")?;
+    line(out, 1, rows - 1, cols, &path.display().to_string())?;
+    Ok(visible)
 }
 
 const COMMAND_COL: u16 = 5;
@@ -716,11 +777,47 @@ mod tests {
     }
 
     #[test]
-    fn shell_keys_are_readable_for_each_selection_even_at_minimum_size() {
-        for (cols, rows) in [(36, 11), (60, 24), (80, 30)] {
+    fn effect_columns_stay_aligned_and_readable_across_pages() {
+        for (cols, rows) in [(36, 11), (60, 24), (80, 30), (80, 60)] {
+            let mut marker_col = None;
             for (selected, &kind) in EffectKind::ALL.iter().enumerate() {
+                let mut settings = Settings::default();
+                settings.overrides.insert(kind, true);
                 let mut out = Vec::new();
                 menu(
+                    &mut out,
+                    cols,
+                    rows,
+                    selected,
+                    &settings,
+                    Path::new("spark.toml"),
+                )
+                .unwrap();
+                let mut screen = Screen::new(rows, cols, (1, 1)).unwrap();
+                screen.feed(&out);
+                let contents = screen.grid().contents();
+                let lines: Vec<_> = contents.lines().collect();
+                let i = lines.iter().position(|l| l.contains(kind.name())).unwrap();
+                let col = lines[i].chars().position(|ch| ch == '*').unwrap();
+                assert_eq!(col, *marker_col.get_or_insert(col), "{kind:?}");
+                let heading = lines[usize::from(preview_rows(rows))];
+                if let Some(hint_col) = heading.find("Shell keys") {
+                    let hint: String = lines[i].chars().skip(hint_col).collect();
+                    assert_eq!(hint.trim_end(), kind.shell_keys());
+                } else {
+                    assert!(lines[i + 1].contains(kind.shell_keys()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn scrollbar_tracks_the_list_at_both_ends_and_hides_when_every_item_fits() {
+        let last = EffectKind::ALL.len() - 1;
+        for (cols, rows) in [(36, 11), (80, 24), (80, 60)] {
+            for selected in [0, last] {
+                let mut out = Vec::new();
+                let visible = menu(
                     &mut out,
                     cols,
                     rows,
@@ -731,11 +828,21 @@ mod tests {
                 .unwrap();
                 let mut screen = Screen::new(rows, cols, (1, 1)).unwrap();
                 screen.feed(&out);
-                let contents = screen.grid().contents();
-                let lines: Vec<_> = contents.lines().collect();
-                let i = lines.iter().position(|l| l.contains(kind.name())).unwrap();
-                let hint = lines[if cols < 60 { i + 1 } else { i }];
-                assert!(hint.contains(kind.shell_keys()), "{kind:?}: {hint}");
+                let grid = screen.grid();
+                if visible == EffectKind::ALL.len() {
+                    assert!(!grid.contents().contains(['█', '│']));
+                    continue;
+                }
+                let first_row = preview_rows(rows) + 1;
+                let last_row = rows - 4;
+                let ends = if selected == 0 {
+                    ["█", "│"]
+                } else {
+                    ["│", "█"]
+                };
+                for (row, mark) in [first_row, last_row].into_iter().zip(ends) {
+                    assert_eq!(grid.cell(row, 0).unwrap().contents(), mark);
+                }
             }
         }
     }
