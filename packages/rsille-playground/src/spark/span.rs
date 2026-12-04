@@ -32,7 +32,7 @@ impl CellSpan {
         let (row, col) = screen.cursor_position();
         let cols = u32::from(screen.size().1.get());
         let first = u32::from(first_row(screen, row)) * cols;
-        let end = if gesture == Gesture::History {
+        let end = if matches!(gesture, Gesture::History | Gesture::Transpose) {
             let mut last = row;
             while last + 1 < screen.size().0.get() && screen.row_wrapped(last) {
                 last += 1;
@@ -44,7 +44,7 @@ impl CellSpan {
         let mut cells: Vec<Cell> = (first..end)
             .filter_map(|i| screen.cell((i / cols) as u16, (i % cols) as u16).cloned())
             .collect();
-        if gesture == Gesture::History {
+        if matches!(gesture, Gesture::History | Gesture::Transpose) {
             while cells
                 .last()
                 .is_some_and(|c| !c.has_contents() && !c.is_wide_continuation())
@@ -76,6 +76,23 @@ impl CellSpan {
             cells: old[..width.min(old.len())].to_vec(),
         };
         (width > 0).then_some((span, width))
+    }
+
+    pub fn transposed(&self, screen: &Screen) -> Option<Self> {
+        let after = Self::capture(screen, Gesture::Transpose);
+        let start = self.common_prefix(&after);
+        // In the middle of a command the second letter can be beyond the old caret.
+        let end = self
+            .cells
+            .iter()
+            .zip(&after.cells)
+            .rposition(|(a, b)| !same_text(&(a, b)))?
+            + 1;
+        let end = end + usize::from(self.cells.get(end).is_some_and(Cell::is_wide_continuation));
+        Some(Self {
+            first: after.first + start as u32,
+            cells: self.cells[start..end].to_vec(),
+        })
     }
 
     pub fn edit(&self, screen: &Screen, gesture: Gesture) -> Option<Self> {

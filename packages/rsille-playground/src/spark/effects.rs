@@ -1,5 +1,8 @@
 //! Compose text, block shapes and Braille strokes into one restorable cell layer.
 mod arcade;
+mod cinema;
+
+pub(super) const CHOMPS_PER_SECOND: f32 = 5.0;
 
 use super::{CellSpan, Effect, Point, Stroke};
 use rsille::canvas::braille::{Pixel, PixelOp};
@@ -28,6 +31,8 @@ pub(super) fn flipboard_millis(span: &CellSpan) -> u64 {
 pub(super) enum Glyph {
     Dots(Pixel),
     Block(char),
+    Paper(char),
+    PaperEcho(rsille_overlay::vt100::Cell),
     Flap(char),
     Echo(rsille_overlay::vt100::Cell),
     Tint,
@@ -71,6 +76,22 @@ impl Frame {
         let (x, y) = stroke.to;
         let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
+            Effect::ComicPanels => self.comic_panels(stroke, t, screen),
+            Effect::HardDrop(span) => self.hard_drop(span, t, screen),
+            Effect::Chomp { phase } => brush.chomp(*phase, t),
+            Effect::Seismic => {
+                let (row, col) = screen.cursor_position();
+                let space = if col == 0 {
+                    (cols - 1, row.saturating_sub(1))
+                } else {
+                    (col - 1, row)
+                };
+                Brush::new(self, space, cols, rows, t).seismic(t);
+            }
+            Effect::DitherDrift { span, width, older } => {
+                self.dither_drift(span, *width, *older, t, screen)
+            }
+            Effect::CubeTurn(span) => self.cube_turn(span, t, screen),
             Effect::Roll { span, returning } => self.roll(span, *returning, t, screen),
             Effect::TerrainScan(span) => self.terrain_scan(span, t, screen),
             Effect::HardCut { span, width, older } => {

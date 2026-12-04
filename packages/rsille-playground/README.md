@@ -28,11 +28,11 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
 | `rsille doctor` | Inspect your terminal's graphics support and compare Braille, Half-Block, Quadrant, and native pixel rendering live side-by-side (`--plain` for text output). | Any terminal |
 
-Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. Both `portals` and `lightcycle` support wrapped-line jumps.
+Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. `portals`, `lightcycle`, and `comic-panels` support wrapped-line jumps.
 
 Four optional effects are available in the picker. `grapple` casts a hook on same-row jumps, and `inkbrush` sweeps across a Tab completion. `etching` dissolves the changed part of a history entry into monochrome dots while its common prefix stays still. Enable both `gravity-well` (Cut word) and `gravity-return` (Yank) to see letters spiral inward on Ctrl+W and fly back on Ctrl+Y.
 
-Five more optional effects have live previews in the picker.
+These effects also have live previews in the picker and are off by default.
 
 | Effect | Action and animation |
 | --- | --- |
@@ -41,6 +41,12 @@ Five more optional effects have live previews in the picker.
 | `hard-cut` | Up/Down reveals the next history entry through cobalt lettering and two opposing bands. Switching direction reverses the cut. |
 | `lightcycle` | Home/End or a word jump sends a bright dot around two right angles. Its cyan wall recedes from the starting point, including on wrapped lines. |
 | `scope` | Type consecutive characters to trace a green waveform. The peak spacing follows your keystroke timing and the trace settles when you pause. |
+| `hard-drop` | Tab drops staggered blocks into outlined landing slots and reveals the added characters. |
+| `chomp` | Backspace bites once. Holding the key walks one chomping mouth back along the text. |
+| `seismic` | Space after four or more consecutive non-whitespace characters pulls points inward, pauses, then sends an icy shockwave across the line. |
+| `cube-turn` | Ctrl+T rotates the transposed characters past a bright edge onto their new face. |
+| `dither-drift` | Up/Down sweeps a moving dither across the changed history text in opposite directions using the terminal foreground. |
+| `comic-panels` | On a wrapped-line jump, speed lines mark the departure and a diagonal gutter and star mark the landing. |
 
 Space ripples are off by default. To enable them, select `ripples` in the Space group. The picker saves only your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly.
 

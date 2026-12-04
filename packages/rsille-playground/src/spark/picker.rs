@@ -126,6 +126,8 @@ impl EffectKind {
             Gesture::Type if self == Self::Relay => "Type 3+ letters quickly",
             Gesture::Type if self == Self::Scope => "Type a few letters",
             Gesture::Type => "Type a letter",
+            Gesture::Jump if self == Self::ComicPanels => "Home/End across rows",
+            Gesture::Space if self == Self::Seismic => "Space after 4+ chars",
             Gesture::Jump => "Home/End or Ctrl+A/Ctrl+E",
             Gesture::Step => "Left/Right",
             Gesture::Complete => "Tab",
@@ -287,6 +289,31 @@ impl Preview {
             rows,
             history_older: true,
             sample: match kind {
+                EffectKind::HardDrop => Sample {
+                    before: CommandLine::end("git che"),
+                    after: CommandLine::end("git checkout"),
+                },
+                EffectKind::ComicPanels => {
+                    let commands = [
+                        "cargo test --workspace --release --all-features",
+                        "cargo test --workspace --release --all-features --no-fail-fast",
+                        "cargo test --workspace --release --all-features --no-fail-fast -- --show-output --test-threads=1",
+                    ];
+                    let line = CommandLine::end(
+                        commands
+                            .into_iter()
+                            .find(|cmd| cmd.len() >= usize::from(cols) + 3)
+                            .expect("preview width is at most 80 columns"),
+                    );
+                    Sample {
+                        before: line.at(0),
+                        after: line,
+                    }
+                }
+                EffectKind::Seismic => Sample {
+                    before: CommandLine::end("echo supernova"),
+                    after: CommandLine::end("echo supernova "),
+                },
                 EffectKind::Rollup => Sample {
                     before: CommandLine::end("cat README.md"),
                     after: CommandLine::end("cat "),
@@ -327,25 +354,30 @@ impl Preview {
         }
     }
 
+    fn caret(&self, line: CommandLine) -> (u16, u16) {
+        let offset = COMMAND_COL + line.caret as u16;
+        (offset % self.cols, self.rows / 2 + offset / self.cols)
+    }
+
     fn show_line(&mut self, line: CommandLine, out: &mut Vec<u8>) -> io::Result<()> {
         let row = self.rows / 2;
         let start = out.len();
         for y in 0..self.rows {
             queue!(out, MoveTo(0, y), Clear(ClearType::CurrentLine))?;
         }
-        let col = COMMAND_COL + line.caret as u16;
+        let (col, caret_row) = self.caret(line);
         queue!(
             out,
             MoveTo(COMMAND_COL - 2, row),
             Print("$ "),
             Print(line.text),
-            MoveTo(col, row),
+            MoveTo(col, caret_row),
             Show
         )?;
         self.screen.as_mut().unwrap().feed(&out[start..]);
         self.spark = Spark {
             editing: true,
-            cursor: Some((col, row)),
+            cursor: Some((col, caret_row)),
             ..Spark::default()
         };
         Ok(())
@@ -363,7 +395,7 @@ impl Preview {
             out,
         );
         let start = out.len();
-        let target_col = COMMAND_COL + target.caret as u16;
+        let (target_col, target_row) = self.caret(target);
         queue!(out, MoveTo(col, row))?;
         match gesture {
             Gesture::Type => {
@@ -379,7 +411,7 @@ impl Preview {
                 queue!(out, MoveTo(next, row))?;
                 out.extend_from_slice(b"\x1b[P"); // DCH shifts the suffix one cell to the left.
             }
-            Gesture::Jump => queue!(out, MoveTo(target_col, row))?,
+            Gesture::Jump => queue!(out, MoveTo(target_col, target_row))?,
             _ => {
                 queue!(
                     out,
@@ -393,8 +425,8 @@ impl Preview {
         let screen = self.screen.as_mut().unwrap();
         screen.feed(&out[start..]);
         let grid = screen.grid();
-        let (_, next_col) = grid.cursor_position();
-        let to = (next_col, row);
+        let (next_row, next_col) = grid.cursor_position();
+        let to = (next_col, next_row);
         self.spark.cursor = Some(to);
         let next_key = match gesture {
             Gesture::Type if next_col < target_col => Some(if self.kind == EffectKind::Scope {
@@ -406,7 +438,11 @@ impl Preview {
             Gesture::Backspace | Gesture::Delete
                 if grid.contents_between(row, COMMAND_COL, row, self.cols) != target.text =>
             {
-                Some(Duration::from_millis(225))
+                Some(if self.kind == EffectKind::Chomp {
+                    BETWEEN_KEYS
+                } else {
+                    Duration::from_millis(225)
+                })
             }
             _ => None,
         };
@@ -448,7 +484,10 @@ impl Preview {
                 if matches!(self.kind.gesture(), Gesture::Jump | Gesture::Step)
                     || matches!(
                         self.kind,
-                        EffectKind::TapeSeek | EffectKind::Etching | EffectKind::HardCut
+                        EffectKind::TapeSeek
+                            | EffectKind::Etching
+                            | EffectKind::HardCut
+                            | EffectKind::DitherDrift
                     ) =>
             {
                 self.history_older = !self.history_older;
@@ -468,7 +507,7 @@ impl Preview {
             // Overlapping typing strokes share one clock, including their start times.
             if matches!(
                 stroke.effect,
-                Effect::Ember | Effect::Fountain | Effect::Scope(_)
+                Effect::Ember | Effect::Fountain | Effect::Scope(_) | Effect::Chomp { .. }
             ) {
                 return now;
             }
@@ -514,7 +553,9 @@ fn preview_context(now: Instant, cols: u16, rows: u16, screen: &mut Option<Scree
 
 fn preview_lifetime(effect: &Effect) -> Duration {
     match effect {
-        Effect::Ember | Effect::Fountain | Effect::Scope(_) => effect.lifetime(),
+        Effect::Ember | Effect::Fountain | Effect::Scope(_) | Effect::Chomp { .. } => {
+            effect.lifetime()
+        }
         _ => effect
             .lifetime()
             .mul_f64(1.6)
@@ -724,10 +765,8 @@ mod tests {
                 grid.contents().trim(),
                 format!("$ {}", preview.sample.after.text).trim()
             );
-            assert_eq!(
-                grid.cursor_position(),
-                (2, COMMAND_COL + preview.sample.after.caret as u16)
-            );
+            let (col, row) = preview.caret(preview.sample.after);
+            assert_eq!(grid.cursor_position(), (row, col));
             assert!(!preview.spark.strokes.is_empty());
         }
     }

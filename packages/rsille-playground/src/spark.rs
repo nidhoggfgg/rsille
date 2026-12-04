@@ -71,6 +71,32 @@ fn edited_line(screen: &rsille_overlay::vt100::Screen, row: u16) -> String {
     screen.contents_between(start, 0, end, cols.get())
 }
 
+// Look back from the inserted space, following only soft-wrapped rows.
+fn long_word_before(screen: &rsille_overlay::vt100::Screen, (mut x, mut y): Point) -> bool {
+    let mut count = 0;
+    while count < 4 {
+        if x == 0 {
+            if y == 0 || !screen.row_wrapped(y - 1) {
+                return false;
+            }
+            y -= 1;
+            x = screen.size().1.get();
+        }
+        x -= 1;
+        let Some(cell) = screen.cell(y, x) else {
+            return false;
+        };
+        if cell.is_wide_continuation() {
+            continue;
+        }
+        if cell.contents().trim().is_empty() {
+            return false;
+        }
+        count += 1;
+    }
+    true
+}
+
 // fish negotiates the Kitty keyboard protocol. A Ctrl+letter press can then
 // arrive as CSI <codepoint>[:alternate keys];5u instead of a C0 byte.
 fn kitty_ctrl(key: &[u8]) -> Option<u8> {
@@ -93,6 +119,7 @@ struct Pending {
     when: Instant,
     before: Option<String>,
     prefix: Option<CellSpan>,
+    space_origin: Option<Point>, // Raw VT position, including delayed wrap.
 }
 
 impl Pending {
@@ -108,7 +135,13 @@ impl Pending {
         match self.gesture {
             Gesture::Jump => cells.abs() >= 3,
             Gesture::Step => cells != 0,
-            Gesture::Space => cells == 1,
+            Gesture::Space => {
+                let (row, col) = screen.cursor_position();
+                let (x, y) = self.space_origin.unwrap_or(from);
+                (i64::from(row) - i64::from(y)) * i64::from(screen.size().1.get()) + i64::from(col)
+                    - i64::from(x)
+                    == 1
+            }
             Gesture::Type | Gesture::Complete | Gesture::Yank => cells > 0 || changed(),
             Gesture::Backspace | Gesture::CutWord => cells < 0 || changed(),
             Gesture::Delete | Gesture::History | Gesture::Transpose => changed(),
@@ -131,6 +164,18 @@ fn relay_hits(hits: &[Hit]) -> &[Hit] {
 }
 
 enum Effect {
+    ComicPanels,
+    HardDrop(CellSpan),
+    Chomp {
+        phase: f32,
+    },
+    Seismic,
+    DitherDrift {
+        span: CellSpan,
+        width: usize,
+        older: bool,
+    },
+    CubeTurn(CellSpan),
     Roll {
         span: CellSpan,
         returning: bool,
@@ -183,6 +228,12 @@ enum Effect {
 impl Effect {
     fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
+            Self::ComicPanels => 480,
+            Self::HardDrop(_) => 490,
+            Self::Chomp { .. } => 275,
+            Self::Seismic => 510,
+            Self::DitherDrift { .. } => 580,
+            Self::CubeTurn(_) => 370,
             Self::Roll { span, .. } => 430 + 14 * span.cells.len().min(22) as u64,
             Self::TerrainScan(_) => 550,
             Self::HardCut { .. } => 270,
@@ -270,11 +321,18 @@ impl Spark {
 
     fn effect(
         &mut self,
-        pending: Pending,
+        mut pending: Pending,
         screen: &rsille_overlay::vt100::Screen,
         from: Point,
         to: Point,
     ) -> Option<Effect> {
+        let seismic = pending.gesture == Gesture::Space
+            && self.settings.enabled(EffectKind::Seismic)
+            && long_word_before(screen, pending.space_origin.unwrap_or(from));
+        let ripple = self.spaces == 1 && self.settings.enabled(EffectKind::Ripples);
+        if pending.gesture == Gesture::Space && !seismic && !ripple {
+            pending.gesture = Gesture::Type;
+        }
         if pending.gesture == Gesture::Type
             && (self.settings.enabled(EffectKind::Relay)
                 || self.settings.enabled(EffectKind::Scope))
@@ -311,10 +369,17 @@ impl Spark {
             | EffectKind::Rejoin
             | EffectKind::GravityReturn
             | EffectKind::Unroll => paired_yank.is_none_or(|pair| pair == kind),
+            EffectKind::ComicPanels => from.1 != to.1,
+            EffectKind::Seismic => seismic,
+            EffectKind::Ripples => ripple,
+            EffectKind::Vortex => !continuing
+                .is_some_and(|s| matches!(s.effect, Effect::Chomp { .. }) && s.to == from),
             EffectKind::Comet | EffectKind::Shadow | EffectKind::Grapple => from.1 == to.1,
             EffectKind::HardCut => rolling.is_none(),
             EffectKind::TapeSeek => !keep_cut,
-            EffectKind::Pages | EffectKind::Etching => rolling.is_none() && !keep_cut,
+            EffectKind::Pages | EffectKind::Etching | EffectKind::DitherDrift => {
+                rolling.is_none() && !keep_cut
+            }
             EffectKind::Scope => self.hits.len() >= 2,
             EffectKind::Ember => !keep_scope,
             EffectKind::Relay => relay && !keep_scope,
@@ -338,7 +403,18 @@ impl Spark {
         Some(effect)
     }
 
-    fn push_stroke(&mut self, stroke: Stroke) {
+    fn push_stroke(&mut self, mut stroke: Stroke) {
+        if let Effect::Chomp { phase } = &mut stroke.effect {
+            if let Some(previous) = self.strokes.last().filter(|s| s.to == stroke.from) {
+                if let Effect::Chomp { phase: last } = previous.effect {
+                    let elapsed = stroke.start.saturating_duration_since(previous.start);
+                    if elapsed < previous.effect.lifetime() {
+                        *phase =
+                            (last + elapsed.as_secs_f32() * effects::CHOMPS_PER_SECOND).fract();
+                    }
+                }
+            }
+        }
         if matches!(stroke.effect, Effect::Ember)
             || (matches!(stroke.effect, Effect::Fountain) && stroke.from.1 == stroke.to.1)
         {
@@ -373,12 +449,12 @@ impl Spark {
             !cell.is_wide_continuation() && (!cell.has_contents() || cell.contents() == " ")
         };
         let width = match &glyph {
-            effects::Glyph::Echo(echo) => {
+            effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => {
                 let width = if echo.is_wide() { 2 } else { 1 };
                 // A cut in mid-line shifts the suffix underneath the old word.
                 // Cover complete glyphs only, so restoring the suffix stays lossless.
                 if (width == 1 && cell.is_wide())
-                    || (width == 2 && !grid.cell(y, x + 1).is_some_and(|next| !next.is_wide()))
+                    || (width == 2 && grid.cell(y, x + 1).is_none_or(|next| next.is_wide()))
                 {
                     return;
                 }
@@ -411,28 +487,31 @@ impl Spark {
         let text = match &glyph {
             effects::Glyph::Dots(dots) if blank(cell) => dots.to_char().encode_utf8(&mut utf8),
             effects::Glyph::Dots(_) => cell.contents(),
-            effects::Glyph::Block(block) | effects::Glyph::Flap(block) => {
-                block.encode_utf8(&mut utf8)
-            }
+            effects::Glyph::Paper(block)
+            | effects::Glyph::Block(block)
+            | effects::Glyph::Flap(block) => block.encode_utf8(&mut utf8),
             effects::Glyph::Crocodile => "🐊",
             effects::Glyph::Tint => cell.contents(),
-            effects::Glyph::Echo(echo) => echo.contents(),
+            effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => echo.contents(),
         };
-        write!(
-            out,
-            "\x1b[{};{}H\x1b[0;38;2;{};{};{}m",
-            y + 1,
-            x + 1,
-            red,
-            green,
-            blue
-        )
-        .unwrap();
+        write!(out, "\x1b[{};{}H", y + 1, x + 1).unwrap();
+        if matches!(
+            glyph,
+            effects::Glyph::Paper(_) | effects::Glyph::PaperEcho(_)
+        ) {
+            out.extend_from_slice(b"\x1b[0m");
+        } else {
+            write!(out, "\x1b[0;38;2;{red};{green};{blue}m").unwrap();
+        }
         if matches!(glyph, effects::Glyph::Flap(_)) {
             out.extend_from_slice(b"\x1b[48;2;49;39;34m");
         }
         out.extend_from_slice(text.as_bytes());
-        if matches!(glyph, effects::Glyph::Block(_) | effects::Glyph::Flap(_)) && width == 2 {
+        if matches!(
+            glyph,
+            effects::Glyph::Paper(_) | effects::Glyph::Block(_) | effects::Glyph::Flap(_)
+        ) && width == 2
+        {
             out.extend_from_slice(text.as_bytes());
         }
         // Neighboring dots often occupy one continuous strip of cells.
@@ -513,13 +592,18 @@ impl Overlay for Spark {
             b"\x17" => Some(Gesture::CutWord),
             b"\x15" => Some(Gesture::Backspace),
             b"\x08" | b"\x7f" => Some(Gesture::Backspace),
-            b" " if self.settings.enabled(EffectKind::Ripples) && bytes == b" " => {
+            b" " if bytes == b" "
+                && (self.settings.enabled(EffectKind::Ripples)
+                    || self.settings.enabled(EffectKind::Seismic)) =>
+            {
                 self.spaces = (self.spaces + 1) % 3;
-                Some(if self.spaces == 1 {
-                    Gesture::Space
-                } else {
-                    Gesture::Type
-                })
+                Some(
+                    if self.spaces == 1 || self.settings.enabled(EffectKind::Seismic) {
+                        Gesture::Space
+                    } else {
+                        Gesture::Type
+                    },
+                )
             }
             // UTF-8 may arrive across reads. Confirm text or cursor movement
             // on the child's screen before painting even for a partial read.
@@ -534,6 +618,7 @@ impl Overlay for Spark {
             when: Instant::now(),
             before: None,
             prefix: None,
+            space_origin: None,
         });
     }
 
@@ -604,6 +689,10 @@ impl Overlay for Spark {
         if let (Some(pending), Some(screen), Some((_, row))) =
             (&mut self.pending, cx.screen.as_ref(), self.cursor)
         {
+            if pending.gesture == Gesture::Space && pending.space_origin.is_none() {
+                let (row, col) = screen.grid().cursor_position();
+                pending.space_origin = Some((col, row));
+            }
             if pending.before.is_none()
                 && !matches!(
                     pending.gesture,
@@ -614,10 +703,13 @@ impl Overlay for Spark {
                 if matches!(
                     pending.gesture,
                     Gesture::CutWord | Gesture::Yank | Gesture::Complete
-                ) || (pending.gesture == Gesture::History
-                    && (self.settings.enabled(EffectKind::TapeSeek)
-                        || self.settings.enabled(EffectKind::Etching)
-                        || self.settings.enabled(EffectKind::HardCut)))
+                ) || (pending.gesture == Gesture::Transpose
+                    && self.settings.enabled(EffectKind::CubeTurn))
+                    || (pending.gesture == Gesture::History
+                        && (self.settings.enabled(EffectKind::TapeSeek)
+                            || self.settings.enabled(EffectKind::Etching)
+                            || self.settings.enabled(EffectKind::HardCut)
+                            || self.settings.enabled(EffectKind::DitherDrift)))
                 {
                     pending.prefix = Some(CellSpan::capture(screen.grid(), pending.gesture));
                 }
@@ -661,6 +753,7 @@ mod tests {
                         when: start + Duration::from_millis(ms),
                         before: None,
                         prefix: None,
+                        space_origin: None,
                     },
                     screen.grid(),
                     from,
@@ -687,6 +780,7 @@ mod tests {
             when: Instant::now(),
             before: None,
             prefix: None,
+            space_origin: None,
         };
         assert!(spark
             .effect(jump(), shell.grid(), (12, 1), (0, 0))
@@ -699,6 +793,48 @@ mod tests {
         assert!(spark
             .effect(jump(), shell.grid(), (12, 1), (0, 1))
             .is_none());
+    }
+
+    #[test]
+    fn seismic_counts_glyphs_across_soft_wraps_and_waits_for_the_space_echo() {
+        let mut term = Screen::new(3, 8, (1, 1)).unwrap();
+        term.feed("ab 水水".as_bytes());
+        assert!(!long_word_before(term.grid(), (7, 0)));
+        term.feed(b"cde");
+        assert!(long_word_before(term.grid(), (2, 1)));
+        term.feed(b"\r\nxyz");
+        assert!(!long_word_before(term.grid(), (3, 2)));
+
+        let mut term = Screen::new(3, 8, (1, 1)).unwrap();
+        term.feed(b"12345678");
+        let pending = Pending {
+            gesture: Gesture::Space,
+            when: Instant::now(),
+            before: None,
+            prefix: None,
+            space_origin: Some((8, 0)),
+        };
+        assert!(!pending.triggered(term.grid(), (7, 0), (7, 0)));
+        term.feed(b" ");
+        assert!(pending.triggered(term.grid(), (7, 0), (1, 1)));
+    }
+
+    #[test]
+    fn repeating_backspace_keeps_one_mouth_and_its_phase() {
+        let mut spark = Spark::default();
+        let start = Instant::now();
+        for (index, x) in [9, 8, 7].into_iter().enumerate() {
+            spark.push_stroke(Stroke {
+                effect: Effect::Chomp { phase: 0.0 },
+                from: (x, 0),
+                to: (x - 1, 0),
+                start: start + Duration::from_millis(index as u64 * 80),
+            });
+        }
+        assert_eq!(spark.strokes.len(), 1);
+        assert!(
+            matches!(spark.strokes[0].effect, Effect::Chomp { phase } if (phase - 0.8).abs() < 0.001)
+        );
     }
 
     #[test]
@@ -749,6 +885,7 @@ mod tests {
             when: Instant::now(),
             before: Some(edited_line(shell.grid(), 1)),
             prefix: None,
+            space_origin: None,
         };
         assert!(!pending.triggered(shell.grid(), (3, 1), (0, 0)));
         // Replace a character on the first row, leaving the suffix and cursor intact.
@@ -761,6 +898,12 @@ mod tests {
         let short = "$ cd ";
         let long = "$ cd \x1b[32;44m水e\u{301}xyz\x1b[0m";
         for (kind, key, old, new, caret, next_caret) in [
+            (EffectKind::HardDrop, &b"\t"[..], short, long, 6, 12),
+            (EffectKind::DitherDrift, &b"\x1b[A"[..], short, long, 6, 6),
+            (EffectKind::DitherDrift, &b"\x1b[B"[..], long, short, 6, 6),
+            (EffectKind::CubeTurn, &b"\x14"[..], "$ a水z", "$ az水", 5, 7),
+            (EffectKind::Seismic, &b" "[..], "$ echo", "$ echo ", 7, 8),
+            (EffectKind::Chomp, &b"\x7f"[..], "$ 12345", "$ 1234", 8, 7),
             (EffectKind::Rollup, &b"\x17"[..], long, short, 12, 6),
             (EffectKind::Unroll, &b"\x19"[..], short, long, 6, 12),
             (EffectKind::TerrainScan, &b"\t"[..], short, long, 6, 12),

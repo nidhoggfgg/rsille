@@ -35,16 +35,16 @@ macro_rules! catalog {
 
 catalog! {
     Type ("Typing") => { Ember: "ember", Fountain: "fountain", Relay: "relay", Scope: "scope" },
-    Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow", Grapple: "grapple", Lightcycle: "lightcycle" },
-    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush", TerrainScan: "terrain-scan" },
-    Backspace ("Backspace") => { Vortex: "vortex" },
+    Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow", Grapple: "grapple", Lightcycle: "lightcycle", ComicPanels: "comic-panels" },
+    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush", TerrainScan: "terrain-scan", HardDrop: "hard-drop" },
+    Backspace ("Backspace") => { Vortex: "vortex", Chomp: "chomp" },
     Delete ("Delete") => { Shatter: "shatter" },
     CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash", GravityWell: "gravity-well", Rollup: "rollup" },
     Yank ("Yank") => { Release: "release", Rejoin: "rejoin", GravityReturn: "gravity-return", Unroll: "unroll" },
-    Space ("Space") => { Ripples: "ripples" },
+    Space ("Space") => { Ripples: "ripples", Seismic: "seismic" },
     Step ("Cursor step") => { Chevron: "chevron" },
-    History ("History") => { Pages: "pages", TapeSeek: "tape-seek", Etching: "etching", HardCut: "hard-cut" },
-    Transpose ("Transpose") => { Crossing: "crossing" },
+    History ("History") => { Pages: "pages", TapeSeek: "tape-seek", Etching: "etching", HardCut: "hard-cut", DitherDrift: "dither-drift" },
+    Transpose ("Transpose") => { Crossing: "crossing", CubeTurn: "cube-turn" },
 }
 
 impl EffectKind {
@@ -58,6 +58,15 @@ impl EffectKind {
     ) -> Option<Effect> {
         let span = || before.as_ref()?.edit(screen, self.gesture());
         Some(match self {
+            Self::ComicPanels => Effect::ComicPanels,
+            Self::HardDrop => Effect::HardDrop(span()?),
+            Self::Chomp => Effect::Chomp { phase: 0.0 },
+            Self::Seismic => Effect::Seismic,
+            Self::DitherDrift => {
+                let (span, width) = before?.history_band(screen)?;
+                Effect::DitherDrift { span, width, older }
+            }
+            Self::CubeTurn => Effect::CubeTurn(before?.transposed(screen)?),
             Self::Rollup | Self::Unroll => Effect::Roll {
                 span: span()?,
                 returning: self == Self::Unroll,
@@ -181,7 +190,13 @@ impl Settings {
     pub fn enabled(&self, kind: EffectKind) -> bool {
         self.overrides.get(&kind).copied().unwrap_or(!matches!(
             kind,
-            EffectKind::Fountain
+            EffectKind::ComicPanels
+                | EffectKind::HardDrop
+                | EffectKind::Chomp
+                | EffectKind::Seismic
+                | EffectKind::DitherDrift
+                | EffectKind::CubeTurn
+                | EffectKind::Fountain
                 | EffectKind::Relay
                 | EffectKind::Zipper
                 | EffectKind::Ripples
