@@ -18,6 +18,7 @@ struct Terminal {
     grid: vt100::Parser,
     pid: i32,
     seen: Vec<u8>,
+    queried_kitty_keyboard: bool,
 }
 
 impl Terminal {
@@ -74,6 +75,7 @@ impl Terminal {
             grid: vt100::Parser::new(ROWS.try_into().unwrap(), COLS.try_into().unwrap(), 0),
             pid,
             seen: Vec::new(),
+            queried_kitty_keyboard: false,
         }
     }
 
@@ -100,6 +102,7 @@ impl Terminal {
                 .iter()
                 .find(|(q, _)| self.seen[pos..].starts_with(q))
             {
+                self.queried_kitty_keyboard |= *query == b"\x1b[?u";
                 self.master.write_all(reply).unwrap();
                 pos += query.len();
                 consumed = pos;
@@ -556,11 +559,23 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         );
         expect_spark(&mut term, b" tmp", [94, 238, 177]);
         expect_spark(&mut term, b"\x17", [255, 166, 80]); // erase the word
+
+        // Send the Ctrl keys in the form a keyboard-aware terminal sends to fish 4.
+        let (cut, yank, transpose): (&[u8], &[u8], &[u8]) =
+            if name == "fish" && term.queried_kitty_keyboard {
+                (b"\x1b[119;5u", b"\x1b[121;5u", b"\x1b[116;5u")
+            } else {
+                (b"\x17", b"\x19", b"\x14")
+            };
+        expect_spark(&mut term, b"ab", [94, 238, 177]);
+        expect_spark(&mut term, cut, [255, 166, 80]);
+        expect_spark(&mut term, yank, [94, 238, 177]);
+        expect_spark(&mut term, transpose, [246, 116, 160]);
         term.master.write_all(b" > ~/received\rexit\r").unwrap();
         assert_eq!(term.exit_status(), 0);
         assert_eq!(
             std::fs::read_to_string(home_path.join("received")).unwrap(),
-            "水\n",
+            "水 ba\n",
             "{name}"
         );
     }

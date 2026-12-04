@@ -50,6 +50,23 @@ fn edited_line(screen: &rsille_overlay::vt100::Screen, row: u16) -> String {
     screen.contents_between(start, 0, end, cols.get())
 }
 
+// fish negotiates the Kitty keyboard protocol. A Ctrl+letter press can then
+// arrive as CSI <codepoint>[:alternate keys];5u instead of a C0 byte.
+fn kitty_ctrl(key: &[u8]) -> Option<u8> {
+    let params = std::str::from_utf8(key.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?).ok()?;
+    let (codes, modifiers) = params.split_once(';')?;
+    let (modifiers, event) = modifiers.split_once(':').unwrap_or((modifiers, "1"));
+    // Caps Lock and Num Lock are independent of the shortcut modifiers.
+    let flags = modifiers.parse::<u8>().ok()?.checked_sub(1)?;
+
+    let code = codes.split(':').next()?.parse::<u8>().ok()?;
+    if code.is_ascii_lowercase() && flags & !(64 | 128) == 4 && matches!(event, "1" | "2") {
+        Some(code - b'a' + 1)
+    } else {
+        None
+    }
+}
+
 struct Pending {
     gesture: Gesture,
     when: Instant,
@@ -141,6 +158,7 @@ struct Spark {
     spaces: u8,
     cursor: Option<Point>,
     pending: Option<Pending>,
+    key_prefix: Vec<u8>,
     strokes: Vec<Stroke>,
     painted: Vec<Area>,
     next_frame: Option<Instant>,
@@ -148,6 +166,7 @@ struct Spark {
 
 impl Spark {
     fn reset(&mut self) {
+        self.key_prefix.clear();
         self.pending = None;
         self.cursor = None;
         self.strokes.clear();
@@ -238,11 +257,30 @@ impl Overlay for Spark {
         }
         // A fast edit can arrive in one PTY write. Animate its last key when
         // the shell echoes the batch, and treat escape sequences as units.
+        let mut prefix = std::mem::take(&mut self.key_prefix);
+        let bytes = if prefix.is_empty() || bytes.contains(&0x1b) {
+            bytes
+        } else {
+            prefix.extend_from_slice(bytes);
+            &prefix
+        };
         let start = bytes
             .iter()
             .rposition(|&byte| byte == 0x1b)
             .unwrap_or_else(|| bytes.len().saturating_sub(1));
-        let gesture = match &bytes[start..] {
+        let key = &bytes[start..];
+        // A PTY write may end in the middle of a key report.
+        if key == b"\x1b"
+            || key.strip_prefix(b"\x1b[").is_some_and(|params| {
+                params.len() < 64 && params.iter().all(|b| (0x20..=0x3f).contains(b))
+            })
+        {
+            self.key_prefix.extend_from_slice(key);
+            return;
+        }
+        let ctrl = kitty_ctrl(key);
+        let key = ctrl.as_ref().map_or(key, std::slice::from_ref);
+        let gesture = match key {
             b"\x01" | b"\x05" => Some(Gesture::LineJump),
             b"\x1b[D" | b"\x1bOD" | b"\x02" | b"\x1b[C" | b"\x1bOC" | b"\x06" => {
                 Some(Gesture::Step)
@@ -373,6 +411,32 @@ impl Overlay for Spark {
 mod tests {
     use super::*;
     use rsille_overlay::{CellPixels, Graphics, Screen};
+
+    #[test]
+    fn fish_ctrl_reports_survive_split_writes_and_optional_fields() {
+        for (report, expected) in [
+            (&b"\x1b[119;5u"[..], Some(Gesture::Backspace)),
+            (b"\x1b[116::116;5u", Some(Gesture::Transpose)),
+            (b"\x1b[121;133:2u", Some(Gesture::Yank)), // Ctrl + Num Lock, repeat
+            (b"\x1b[116;5:3u", None),                  // release
+            (b"\x1b[116;7u", None),                    // Ctrl + Alt
+            (b"\x1b[?5u", None),                       // terminal query reply
+        ] {
+            for split in 1..report.len() {
+                let mut spark = Spark {
+                    editing: true,
+                    ..Spark::default()
+                };
+                spark.input(&report[..split]);
+                assert!(spark.pending.is_none());
+                spark.input(&report[split..]);
+                assert!(
+                    spark.pending.map(|p| p.gesture) == expected,
+                    "split {split} in {report:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn history_ignores_movement_within_a_wrapped_line_but_sees_a_same_width_edit() {
