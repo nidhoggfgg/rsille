@@ -36,19 +36,27 @@ macro_rules! catalog {
 catalog! {
     Type ("Typing") => { Ember: "ember", Fountain: "fountain", Relay: "relay" },
     Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow" },
-    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper" },
+    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint" },
     Backspace ("Backspace") => { Vortex: "vortex" },
     Delete ("Delete") => { Shatter: "shatter" },
-    CutWord ("Cut word") => { Swallow: "swallow" },
-    Yank ("Yank") => { Release: "release" },
+    CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash" },
+    Yank ("Yank") => { Release: "release", Rejoin: "rejoin" },
     Space ("Space") => { Ripples: "ripples" },
     Step ("Cursor step") => { Chevron: "chevron" },
-    History ("History") => { Pages: "pages" },
+    History ("History") => { Pages: "pages", TapeSeek: "tape-seek" },
     Transpose ("Transpose") => { Crossing: "crossing" },
 }
 
 impl EffectKind {
-    pub fn build(self, span: Option<CellSpan>, hits: &[u16]) -> Option<Effect> {
+    pub fn build(
+        self,
+        before: Option<CellSpan>,
+        screen: &rsille_overlay::vt100::Screen,
+        hits: &[u16],
+        older: bool,
+        phase: f32,
+    ) -> Option<Effect> {
+        let span = || before.as_ref()?.edit(screen, self.gesture());
         Some(match self {
             Self::Ember => Effect::Ember,
             Self::Fountain => Effect::Fountain,
@@ -56,15 +64,27 @@ impl EffectKind {
             Self::Portals => Effect::Portals,
             Self::Comet => Effect::Comet,
             Self::Shadow => Effect::Shadow,
-            Self::Flipboard => Effect::Flipboard(span?),
-            Self::Zipper => Effect::Zipper(span?),
+            Self::Flipboard => Effect::Flipboard(span()?),
+            Self::Zipper => Effect::Zipper(span()?),
             Self::Vortex => Effect::Vortex,
             Self::Shatter => Effect::Shatter,
-            Self::Swallow => Effect::Swallow(span?),
-            Self::Release => Effect::Release(span?),
+            Self::Swallow => Effect::Swallow(span()?),
+            Self::Release => Effect::Release(span()?),
             Self::Ripples => Effect::Ripples,
             Self::Chevron => Effect::Chevron,
             Self::Pages => Effect::Pages,
+            Self::Slash => Effect::Slash(span()?),
+            Self::Rejoin => Effect::Rejoin(span()?),
+            Self::Overprint => Effect::Overprint(span()?),
+            Self::TapeSeek => {
+                let (span, width) = before?.history_band(screen)?;
+                Effect::TapeSeek {
+                    span,
+                    width,
+                    older,
+                    phase,
+                }
+            }
             Self::Crossing => Effect::Crossing,
         })
     }

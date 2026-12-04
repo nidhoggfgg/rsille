@@ -1,5 +1,4 @@
-//! Paint at Braille-dot resolution. Merge subcell samples before touching the
-//! terminal so crossing filaments share a glyph and each cell is restored once.
+//! Compose text, block shapes and Braille strokes into one restorable cell layer.
 use super::{CellSpan, Effect, Point, Stroke};
 use rsille::canvas::braille::{Pixel, PixelOp};
 use std::{
@@ -71,6 +70,15 @@ impl Frame {
         let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
             Effect::Ember => self.ember(stroke, t, screen),
+            Effect::Slash(span) => self.slash(span, t, false, screen),
+            Effect::Rejoin(span) => self.slash(span, 1.0 - t, true, screen),
+            Effect::Overprint(span) => self.overprint(span, t, screen),
+            Effect::TapeSeek {
+                span,
+                width,
+                older,
+                phase,
+            } => self.tape_seek(span, *width, *older, *phase, t, screen),
             Effect::Flipboard(span) => self.flipboard(span, t, cols),
             Effect::Relay(hits) => brush.relay(hits, x, t),
             Effect::Zipper(span) => self.zipper(span, t, screen),
@@ -136,6 +144,162 @@ impl Frame {
             });
             self.ink(x, y, Glyph::Tint, color, 1.0);
             age += 0.25;
+        }
+    }
+
+    // Offset impressions only land on empty paper, including both columns
+    // of a wide glyph. The baseline still goes through the usual mark guards.
+    fn blank_run(screen: &rsille_overlay::vt100::Screen, x: u16, y: u16, width: u16) -> bool {
+        (0..width).all(|dx| {
+            x.checked_add(dx)
+                .and_then(|col| screen.cell(y, col))
+                .is_some_and(|c| {
+                    !c.is_wide_continuation() && (!c.has_contents() || c.contents() == " ")
+                })
+        })
+    }
+
+    fn slash(
+        &mut self,
+        span: &CellSpan,
+        t: f32,
+        rejoin: bool,
+        screen: &rsille_overlay::vt100::Screen,
+    ) {
+        const RED: Color = [255, 39, 65];
+        let cols = screen.size().1.get();
+        let count = span.cells.len() as f32;
+        for (i, cell) in span.cells.iter().enumerate() {
+            if !cell.has_contents() || cell.is_wide_continuation() || cell.contents() == " " {
+                continue;
+            }
+            let (x, y) = span.point(i, cols);
+            let width = if cell.is_wide() { 2 } else { 1 };
+            let edge = x.checked_add(1).and_then(|head| {
+                [y.checked_sub(1), y.checked_add(1)]
+                    .into_iter()
+                    .flatten()
+                    .find(|&row| Self::blank_run(screen, head, row, width))
+                    .map(|row| (head, row))
+            });
+            // Give each letter the same cut, staggered by its place in the word.
+            let age = t - 0.42 * (i as f32 + 0.5) / count;
+            if age < 0.0 {
+                self.ink(x, y, Glyph::Echo(cell.clone()), RED, 1.0);
+            } else if age < 0.10 {
+                self.ink(x, y, Glyph::Block('╱'), PEARL, 1.0);
+                if let Some((tip, row)) = edge {
+                    self.ink(tip, row, Glyph::Block('╱'), PEARL, 1.0);
+                }
+            } else {
+                // The two red faces shear in opposite directions, hold, then fade.
+                let light = (1.0 - (age - 0.30).max(0.0) / 0.26).clamp(0.0, 1.0);
+                if light > 0.0 {
+                    for dx in 0..width {
+                        self.ink(x + dx, y, Glyph::Block('▄'), RED, light);
+                        if let Some((head, row)) = edge {
+                            self.ink(head + dx, row, Glyph::Block('▀'), RED, light);
+                        }
+                    }
+                } else if rejoin {
+                    // On yank the shell has already inserted the new word.
+                    // Hide it until the returning blade reaches this column.
+                    self.ink(x, y, Glyph::Block(' '), RED, 1.0);
+                }
+            }
+        }
+    }
+
+    fn overprint(&mut self, span: &CellSpan, t: f32, screen: &rsille_overlay::vt100::Screen) {
+        const MAGENTA: Color = [251, 55, 153];
+        const CYAN: Color = [28, 219, 236];
+        let cols = screen.size().1.get();
+        for (i, cell) in span.cells.iter().enumerate() {
+            if !cell.has_contents() || cell.is_wide_continuation() || cell.contents() == " " {
+                continue;
+            }
+            let (x, y) = span.point(i, cols);
+            if t < 0.52 {
+                let width = if cell.is_wide() { 2 } else { 1 };
+                let shift = u16::from(t < 0.25);
+                if let Some(plate) = x.checked_add(shift) {
+                    // Prefer the row above, with a lower impression at the top margin.
+                    if let Some(row) = [y.checked_sub(1), y.checked_add(1)]
+                        .into_iter()
+                        .flatten()
+                        .find(|&row| Self::blank_run(screen, plate, row, width))
+                    {
+                        self.ink(plate, row, Glyph::Echo(cell.clone()), MAGENTA, 1.0);
+                    }
+                }
+            }
+            let color = if t < 0.22 {
+                MAGENTA
+            } else if t < 0.60 {
+                CYAN
+            } else {
+                PEARL
+            };
+            self.ink(x, y, Glyph::Tint, color, 1.0);
+        }
+    }
+
+    fn tape_seek(
+        &mut self,
+        span: &CellSpan,
+        width: usize,
+        older: bool,
+        phase: f32,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+    ) {
+        let cols = screen.size().1.get();
+        let sweep = (phase + t / 0.70).fract();
+        for i in 0..width {
+            let (x, y) = span.point(i, cols);
+            if t >= 0.70 {
+                // A final horizontal tracking slip snaps back into register.
+                if t < 0.81 && i + 1 < width && x + 1 < cols {
+                    if let Some(cell) = screen
+                        .cell(y, x)
+                        .filter(|c| c.has_contents() && !c.is_wide() && !c.is_wide_continuation())
+                    {
+                        self.ink(x + 1, y, Glyph::Echo(cell.clone()), ICE, 0.85);
+                    }
+                }
+                continue;
+            }
+            // Tilt the tracking band a little across the command. Upper and
+            // lower half blocks give six vertical positions in three rows.
+            let skew = 0.14 * i as f32 / width as f32;
+            let step = ((sweep * 1.14 - skew).clamp(0.0, 0.999) * 6.0) as i16;
+            let level = if older { 5 - step } else { step };
+            if step < 2 {
+                match span.cells.get(i) {
+                    Some(old) if old.is_wide_continuation() => {}
+                    Some(old) if old.has_contents() => {
+                        self.ink(x, y, Glyph::Echo(old.clone()), VIOLET, 0.8)
+                    }
+                    _ => self.ink(x, y, Glyph::Block(' '), VIOLET, 1.0),
+                }
+            } else {
+                self.ink(x, y, Glyph::Tint, ICE, 1.0);
+            }
+            let row = match level / 2 {
+                0 => y.checked_sub(1),
+                1 => Some(y),
+                _ => y.checked_add(1),
+            };
+            if let Some(row) = row.filter(|&row| row == y || Self::blank_run(screen, x, row, 1)) {
+                let stripe = if level % 2 == 0 { '▀' } else { '▄' };
+                self.ink(
+                    x,
+                    row,
+                    Glyph::Block(stripe),
+                    if step == 2 || step == 3 { PEARL } else { ICE },
+                    1.0,
+                );
+            }
         }
     }
 
@@ -689,7 +853,7 @@ mod tests {
     fn even_a_single_completed_letter_draws_both_teeth_inward() {
         let mut shell = Screen::new(7, 20, (1, 1)).unwrap();
         shell.feed(b"\x1b[4;1Hcd p");
-        let before = CellSpan::before_cursor(shell.grid());
+        let before = CellSpan::capture(shell.grid(), Gesture::Complete);
         shell.feed(b"/");
         let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
         for (t, rows) in [(0.0, [1, 5]), (0.5, [2, 4])] {
@@ -713,7 +877,7 @@ mod tests {
     fn zipper_clasps_at_the_end_of_a_wrapped_wide_completion() {
         let mut shell = Screen::new(4, 8, (1, 1)).unwrap();
         shell.feed(b"abcde");
-        let before = CellSpan::before_cursor(shell.grid());
+        let before = CellSpan::capture(shell.grid(), Gesture::Complete);
         shell.feed("def水".as_bytes());
         let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
         let mut frame = Frame::default();
@@ -728,7 +892,7 @@ mod tests {
     fn completion_tints_only_letters_and_yank_reveals_them_behind_the_emoji() {
         let mut shell = Screen::new(3, 24, (1, 1)).unwrap();
         shell.feed(b"say ");
-        let before = CellSpan::before_cursor(shell.grid());
+        let before = CellSpan::capture(shell.grid(), Gesture::Complete);
         shell.feed("ab水cd".as_bytes());
         let screen = shell.grid();
         let span = before.edit(screen, Gesture::Complete).unwrap();

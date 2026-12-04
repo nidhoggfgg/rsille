@@ -601,7 +601,7 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         std::fs::write(home_path.join("spark-example"), "").unwrap();
         std::fs::create_dir(home_path.join("rsille")).unwrap();
         std::fs::write(home_path.join("rsille/spark.toml"),
-            "[effects]\nember = false\nfountain = true\nrelay = true\nflipboard = false\nzipper = true\n",
+            "[effects]\nember = false\nfountain = true\nrelay = true\nflipboard = false\nzipper = true\noverprint = false\nslash = false\nrejoin = false\n",
         ).unwrap();
         let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
         term.wait_for_any("spark prompt", &["SPARK>"]);
@@ -655,6 +655,13 @@ fn spark_animates_history_yank_and_transpose_at_the_end_of_a_line() {
     std::fs::write(
         home.path().join(".zshrc"),
         "bindkey -e\nprint -s 'echo ab'\nprint -s 'echo cd'\nPROMPT='SPARK> '\n",
+    )
+    .unwrap();
+    // This test checks the colors of pages, swallow and release specifically.
+    std::fs::create_dir(home.path().join("rsille")).unwrap();
+    std::fs::write(
+        home.path().join("rsille/spark.toml"),
+        "[effects]\ntape-seek = false\nslash = false\nrejoin = false\n",
     )
     .unwrap();
     let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &[]);

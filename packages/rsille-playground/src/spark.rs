@@ -119,6 +119,15 @@ impl Pending {
 enum Effect {
     Ember,
     Flipboard(CellSpan),
+    Overprint(CellSpan),
+    Slash(CellSpan),
+    Rejoin(CellSpan),
+    TapeSeek {
+        span: CellSpan,
+        width: usize,
+        older: bool,
+        phase: f32,
+    },
     Relay(Vec<u16>),
     Swallow(CellSpan),
     Release(CellSpan),
@@ -139,6 +148,9 @@ impl Effect {
     fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
             Self::Ember => 350,
+            Self::Slash(_) | Self::Rejoin(_) => 380,
+            Self::Overprint(_) => 300,
+            Self::TapeSeek { .. } => 440,
             Self::Flipboard(s) => effects::flipboard_millis(s),
             Self::Relay(_) => 300,
             Self::Swallow(s) | Self::Release(s) => 260 + 15 * s.cells.len().min(36) as u64,
@@ -168,6 +180,8 @@ struct Spark {
     settings: Settings,
     editing: bool,
     spaces: u8,
+    history_older: bool,
+    paired_yank: Option<EffectKind>,
     cursor: Option<Point>,
     pending: Option<Pending>,
     key_prefix: Vec<u8>,
@@ -182,6 +196,7 @@ impl Spark {
     fn reset(&mut self) {
         self.key_prefix.clear();
         self.pending = None;
+        self.paired_yank = None;
         self.cursor = None;
         self.hits.clear();
         self.last_hit = None;
@@ -219,18 +234,44 @@ impl Spark {
             self.track_typing(from, to, pending.when);
         }
         let relay = self.settings.enabled(EffectKind::Relay) && self.hits.len() >= 3;
+        // Keep the tape rolling while a history key repeats. The final key
+        // gets a complete settling phase after the shell stops changing.
+        let rolling = self.strokes.last().and_then(|stroke| match stroke.effect {
+            Effect::TapeSeek { older, phase, .. } if older == self.history_older => {
+                let t = pending
+                    .when
+                    .saturating_duration_since(stroke.start)
+                    .as_secs_f32()
+                    / stroke.effect.lifetime().as_secs_f32();
+                (t < 0.70).then_some((phase + t / 0.70).fract())
+            }
+            _ => None,
+        });
+        let paired_yank = self.paired_yank.filter(|&kind| self.settings.enabled(kind));
+        if pending.gesture == Gesture::CutWord {
+            self.paired_yank = None;
+        }
         let kind = self.settings.choose(pending.gesture, |kind| match kind {
+            EffectKind::Release | EffectKind::Rejoin => paired_yank.is_none_or(|pair| pair == kind),
             EffectKind::Comet | EffectKind::Shadow => from.1 == to.1,
+            EffectKind::Pages => rolling.is_none(),
             EffectKind::Relay => relay,
             EffectKind::Fountain => !relay,
             _ => true,
         })?;
-        kind.build(
-            pending
-                .prefix
-                .and_then(|before| before.edit(screen, pending.gesture)),
+        let effect = kind.build(
+            pending.prefix,
+            screen,
             &self.hits,
-        )
+            self.history_older,
+            rolling.unwrap_or(0.0),
+        )?;
+        match kind {
+            EffectKind::Slash => self.paired_yank = Some(EffectKind::Rejoin),
+            EffectKind::Swallow => self.paired_yank = Some(EffectKind::Release),
+            _ => {}
+        }
+        Some(effect)
     }
 
     fn push_stroke(&mut self, stroke: Stroke) {
@@ -396,6 +437,7 @@ impl Overlay for Spark {
                 Some(Gesture::Step)
             }
             b"\x1b[A" | b"\x1bOA" | b"\x10" | b"\x1b[B" | b"\x1bOB" | b"\x0e" => {
+                self.history_older = matches!(key, b"\x1b[A" | b"\x1bOA" | b"\x10");
                 Some(Gesture::History)
             }
             b"\x19" => Some(Gesture::Yank),
@@ -508,8 +550,10 @@ impl Overlay for Spark {
                 if matches!(
                     pending.gesture,
                     Gesture::CutWord | Gesture::Yank | Gesture::Complete
-                ) {
-                    pending.prefix = Some(CellSpan::before_cursor(screen.grid()));
+                ) || (pending.gesture == Gesture::History
+                    && self.settings.enabled(EffectKind::TapeSeek))
+                {
+                    pending.prefix = Some(CellSpan::capture(screen.grid(), pending.gesture));
                 }
             }
         }
@@ -647,11 +691,86 @@ mod tests {
     }
 
     #[test]
+    fn new_effects_follow_shell_edits_and_restore_wide_and_styled_cells() {
+        let short = "$ cd ";
+        let long = "$ cd \x1b[32;44m水e\u{301}xyz\x1b[0m";
+        for (kind, key, old, new, caret, next_caret) in [
+            (EffectKind::Slash, &b"\x17"[..], long, short, 12, 6),
+            (EffectKind::Rejoin, &b"\x19"[..], short, long, 6, 12),
+            (EffectKind::Overprint, &b"\t"[..], short, long, 6, 12),
+            (EffectKind::TapeSeek, &b"\x1b[A"[..], short, long, 6, 6),
+            (EffectKind::TapeSeek, &b"\x0e"[..], long, short, 6, 6),
+        ] {
+            let mut screen = Screen::new(4, 24, (1, 1));
+            let mut display = Screen::new(4, 24, (1, 1)).unwrap();
+            let before = format!("\x1b[1;8Hlog\x1b[2;1H{old} tail\x1b[2;{caret}H");
+            let update = format!("\x1b[2;1H\x1b[K{new} tail\x1b[2;{next_caret}H");
+            screen.as_mut().unwrap().feed(before.as_bytes());
+            display.feed(before.as_bytes());
+            let mut spark = Spark {
+                editing: true,
+                ..Spark::default()
+            };
+            for &k in EffectKind::ALL {
+                spark.settings.overrides.insert(k, k == kind);
+            }
+            let now = Instant::now();
+            let mut cx = Context {
+                now,
+                epoch: now,
+                cols: 24,
+                rows: 4,
+                cell: CellPixels {
+                    width: 8,
+                    height: 16,
+                },
+                graphics: Graphics::Text,
+                alternate: false,
+                screen: &mut screen,
+            };
+            let mut out = Vec::new();
+            spark.draw(&mut cx, &mut out).unwrap();
+            spark.input(key);
+            spark.hide(&mut cx, &mut out);
+            cx.screen.as_mut().unwrap().feed(update.as_bytes());
+            display.feed(update.as_bytes());
+            cx.now = Instant::now();
+            spark.draw(&mut cx, &mut out).unwrap();
+            assert_eq!(spark.strokes.len(), 1, "{kind:?}");
+            if let Effect::TapeSeek { older, .. } = spark.strokes[0].effect {
+                assert_eq!(older, key == b"\x1b[A");
+            }
+            let start = cx.now;
+            for ms in (0..=460).step_by(16) {
+                display.consume(&out);
+                let underlying = cx.screen.as_ref().unwrap().grid();
+                for x in 7..10 {
+                    assert_eq!(display.grid().cell(0, x), underlying.cell(0, x), "{kind:?}");
+                }
+                out.clear();
+                cx.now = start + Duration::from_millis(ms);
+                spark.draw(&mut cx, &mut out).unwrap();
+            }
+            display.consume(&out);
+            assert!(spark.strokes.is_empty());
+            for y in 0..4 {
+                for x in 0..24 {
+                    assert_eq!(
+                        display.grid().cell(y, x),
+                        cx.screen.as_ref().unwrap().grid().cell(y, x),
+                        "{kind:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn swallowing_leaves_a_wide_afterimage_and_restores_the_underlying_cells() {
         let (cols, rows) = (16, 3);
         let mut shell = Screen::new(rows, cols, (1, 1)).unwrap();
         shell.feed("echo a水e\u{301}".as_bytes());
-        let before = CellSpan::before_cursor(shell.grid());
+        let before = CellSpan::capture(shell.grid(), Gesture::CutWord);
         // The post-cut shell line has a styled blank underneath the wide ghost.
         let cut = b"\x1b[1;6H\x1b[K\x1b[1C\x1b[44m  \x1b[0m\x1b[1;6H";
         shell.feed(cut);
@@ -709,7 +828,7 @@ mod tests {
     fn flipboard_restores_styled_wide_and_combining_text_in_mid_line() {
         let mut shell = Screen::new(3, 24, (1, 1)).unwrap();
         shell.feed(b"cd p tail\x1b[1;5H");
-        let before = CellSpan::before_cursor(shell.grid());
+        let before = CellSpan::capture(shell.grid(), Gesture::Complete);
         let completed = "cd p\x1b[1;32;44m水e\u{301}\x1b[0m tail\x1b[1;8H".as_bytes();
         shell.feed(b"\r");
         shell.feed(completed);

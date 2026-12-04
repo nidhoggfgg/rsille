@@ -253,7 +253,7 @@ impl Sample {
             Gesture::CutWord => (command, end("cat ")),
             Gesture::Yank => (end("cat "), command),
             Gesture::Space => (end("echo"), end("echo ")),
-            Gesture::History => (end(""), end("cargo test --lib")),
+            Gesture::History => (end("git log --oneline"), end("cargo test --lib")),
             Gesture::Transpose => (end("git statsu"), end("git status")),
         };
         Self { before, after }
@@ -272,6 +272,7 @@ struct Preview {
     cols: u16,
     rows: u16,
     sample: Sample,
+    history_older: bool,
     screen: Option<Screen>,
     spark: Spark,
     phase: Phase,
@@ -283,6 +284,7 @@ impl Preview {
             kind,
             cols,
             rows,
+            history_older: true,
             sample: Sample::new(kind.gesture(), cols),
             screen: Screen::new(rows, cols, (1, 1)),
             spark: Spark::default(),
@@ -318,7 +320,7 @@ impl Preview {
         let gesture = self.kind.gesture();
         let grid = self.screen.as_ref().unwrap().grid();
         let (row, col) = grid.cursor_position();
-        let before = CellSpan::before_cursor(grid);
+        let before = CellSpan::capture(grid, gesture);
         let target = self.sample.after;
         // Restore the real command before changing its cells, just as a shell echo does.
         self.spark.hide(
@@ -359,7 +361,6 @@ impl Preview {
         let (_, next_col) = grid.cursor_position();
         let to = (next_col, row);
         self.spark.cursor = Some(to);
-        let span = before.edit(grid, gesture);
         let next_key = match gesture {
             Gesture::Type if next_col < target_col => Some(BETWEEN_KEYS),
             Gesture::Step if next_col != target_col => Some(Duration::from_millis(160)),
@@ -379,7 +380,10 @@ impl Preview {
                 return Ok(());
             }
         }
-        let effect = self.kind.build(span, &hits).unwrap();
+        let effect = self
+            .kind
+            .build(Some(before), grid, &hits, self.history_older, 0.0)
+            .unwrap();
         self.phase = match next_key {
             Some(delay) => Phase::EditAt(now + delay),
             None => Phase::ReplayAt(now + preview_lifetime(&effect) + AFTER_EFFECT),
@@ -396,7 +400,11 @@ impl Preview {
     fn draw(&mut self, now: Instant, out: &mut Vec<u8>) -> io::Result<Duration> {
         match self.phase {
             Phase::ReplayAt(at) if now < at => {}
-            Phase::ReplayAt(_) if matches!(self.kind.gesture(), Gesture::Jump | Gesture::Step) => {
+            Phase::ReplayAt(_)
+                if matches!(self.kind.gesture(), Gesture::Jump | Gesture::Step)
+                    || self.kind == EffectKind::TapeSeek =>
+            {
+                self.history_older = !self.history_older;
                 std::mem::swap(&mut self.sample.before, &mut self.sample.after);
                 self.apply_edit(now, out)?;
             }
