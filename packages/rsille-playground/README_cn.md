@@ -22,7 +22,7 @@
 | `rsille voxel` *（别名 `craft`）* | 第一人称 3D 方块沙盒：漫步山丘、湖泊与木屋，挖掘搭建、自由飞行、切换昼夜。 | 任意真彩色终端 |
 | `rsille desk` *（别名 `lumen`）* | 桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、实时 3D 画布、流光特效、命令面板（`Ctrl+K`）与多主题。 | 任意真彩色终端 |
 | `rsille clockwork` | 132 个黄铜、钢与陶瓷零件实时拆解重组为步行机、扑翼机与机械花，支持磁力脉冲震散与拖拽旋转视角。 | 任意真彩色终端 |
-| `rsille ink` | 在 shell 输入行按 `Ctrl+A/E` 跳到行首或行尾、按 `Alt+B/F` 跨词时，光标后留下一道短暂的墨迹。加 `--splash` 可在空格后偶尔溅起墨点，按 `Ctrl+]` 退出。 | macOS 或 Linux，bash、fish 或 zsh，支持盲文字符的终端 |
+| `rsille ink` | 输入字符时冒出薄荷绿墨点，退格时琥珀色墨点向光标收拢，向前删除时玫红色墨点向右散开。`Tab` 补全文字时展开紫色墨点。试试 `Ctrl+W` 删词或 `Ctrl+A/E` 跳转。加 `--splash` 开启空格溅墨，按 `Ctrl+]` 退出。 | macOS 或 Linux，bash、fish 或 zsh，支持盲文字符的终端 |
 | `rsille hud` | 浮在真实 shell 角落的实用工具栏：可拖拽目录树（一键 `cd here`）、命令耗时徽章、待办清单与快捷宏（按 `Ctrl+]` 退出）。 | 任意终端 |
 | [`rsille draw`](function-plotter/README_cn.md) | 内联 2D/3D 数学函数绘图 REPL，支持极坐标、参数方程、旋转 3D 曲面与 `:grid` 多图布局*（`function-plotter` 别名）*。 | kitty、Ghostty、iTerm2、Rio、WezTerm、foot、Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |

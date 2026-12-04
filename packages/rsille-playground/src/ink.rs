@@ -1,4 +1,4 @@
-//! A short-lived ink stroke anchored to the shell's actual cursor.
+//! Brief editing effects anchored to the shell's actual cursor.
 use rsille::render::area::Area;
 use rsille_overlay::{Attach, Context, Overlay, Session, ShellEvent};
 use std::{
@@ -21,7 +21,48 @@ pub fn run(splash: bool) -> io::Result<()> {
 #[derive(Clone, Copy)]
 enum Gesture {
     Jump,
+    Type,
+    Backspace,
+    Delete,
+    Complete,
     Space,
+}
+
+// Look at the text around the edit as well as the cursor. Delete leaves the
+// cursor in place, as do edits to combining marks and some shell redraws.
+fn edited_line(screen: &rsille_overlay::vt100::Screen, row: u16) -> String {
+    let (rows, cols) = screen.size();
+    let mut end = row;
+    while end + 1 < rows.get() && screen.row_wrapped(end) {
+        end += 1;
+    }
+    screen.contents_between(row, 0, end, cols.get())
+}
+
+struct Pending {
+    gesture: Gesture,
+    when: Instant,
+    before: Option<String>,
+}
+
+impl Pending {
+    fn triggered(&self, screen: &rsille_overlay::vt100::Screen, from: Point, to: Point) -> bool {
+        let cells = (i64::from(to.1) - i64::from(from.1)) * i64::from(screen.size().1.get())
+            + i64::from(to.0)
+            - i64::from(from.0);
+        let changed = || {
+            self.before
+                .as_ref()
+                .is_some_and(|before| *before != edited_line(screen, from.1))
+        };
+        match self.gesture {
+            Gesture::Jump => cells.abs() >= 3,
+            Gesture::Space => cells == 1,
+            Gesture::Type | Gesture::Complete => cells > 0 || changed(),
+            Gesture::Backspace => cells < 0 || changed(),
+            Gesture::Delete => changed(),
+        }
+    }
 }
 
 struct Stroke {
@@ -37,7 +78,7 @@ struct Ink {
     editing: bool,
     spaces: u8,
     cursor: Option<Point>,
-    pending: Option<(Gesture, Instant)>,
+    pending: Option<Pending>,
     stroke: Option<Stroke>,
     painted: Vec<Area>,
     next_frame: Option<Instant>,
@@ -87,10 +128,70 @@ impl Ink {
                     } else {
                         "⠒"
                     },
-                    shade,
+                    [46 + shade / 2, 98 + shade, 120 + shade],
                     false,
                 );
                 previous = Some(point);
+            }
+        }
+    }
+
+    fn particles(
+        &mut self,
+        cx: &Context<'_>,
+        out: &mut Vec<u8>,
+        to: Point,
+        gesture: Gesture,
+        t: f32,
+    ) {
+        // Fold the accent row into the viewport at the upper edge. Keep one
+        // fleck beside the cursor so the gesture also reads on a single row.
+        let dy = if to.1 == 0 && cx.rows > 1 { 1 } else { -1 };
+        let outward = if t < 0.45 { 1 } else { 2 };
+        let inward = 3 - outward;
+        let (dots, rgb): ([(i16, i16, &str); 3], [u8; 3]) = match gesture {
+            Gesture::Type => (
+                [
+                    (-1, 0, "⠂"),
+                    (0, dy, if t < 0.45 { "⡀" } else { "⠁" }),
+                    (outward, dy, "⠈"),
+                ],
+                [94, 238, 177],
+            ),
+            Gesture::Backspace => (
+                [(inward, 0, "⠤"), (inward, dy, "⠢"), (inward - 1, dy, "⡀")],
+                [255, 166, 80],
+            ),
+            Gesture::Delete => (
+                [
+                    (outward, 0, "⠒"),
+                    (outward, dy, "⠔"),
+                    (outward + 1, dy, "⠈"),
+                ],
+                [246, 116, 160],
+            ),
+            Gesture::Complete => (
+                [(-outward, dy, "⠑"), (0, dy, "⠺"), (outward, dy, "⠊")],
+                [180, 138, 255],
+            ),
+            Gesture::Space => (
+                [(-outward, dy, "⢀"), (outward, dy, "⠄"), (outward, 0, "⠈")],
+                [103, 213, 235],
+            ),
+            Gesture::Jump => return,
+        };
+        let color = rgb.map(|channel| (f32::from(channel) * (1.0 - 0.65 * t)) as u8);
+        for (dx, dy, dot) in dots {
+            if let Some(y) = to.1.checked_add_signed(dy) {
+                let x = to.0.saturating_add_signed(dx).min(cx.cols - 1);
+                self.mark(
+                    cx,
+                    out,
+                    (x, y),
+                    dot,
+                    color,
+                    matches!(gesture, Gesture::Space),
+                );
             }
         }
     }
@@ -101,7 +202,7 @@ impl Ink {
         out: &mut Vec<u8>,
         point: Point,
         dot: &str,
-        shade: u8,
+        [red, green, blue]: [u8; 3],
         blanks_only: bool,
     ) {
         let (x, y) = point;
@@ -128,9 +229,9 @@ impl Ink {
             "\x1b[{};{}H\x1b[0;38;2;{};{};{}m{}",
             y + 1,
             x + 1,
-            46 + shade / 2,
-            98 + shade,
-            120 + shade,
+            red,
+            green,
+            blue,
             glyph
         )
         .unwrap();
@@ -161,16 +262,37 @@ impl Overlay for Ink {
         if !self.editing {
             return;
         }
-        let gesture = match bytes {
+        // A fast edit can arrive in one PTY write. Animate its last key when
+        // the shell echoes the batch, and treat escape sequences as units.
+        let start = bytes
+            .iter()
+            .rposition(|&byte| byte == 0x1b)
+            .unwrap_or_else(|| bytes.len().saturating_sub(1));
+        let gesture = match &bytes[start..] {
             b"\x01" | b"\x05" | b"\x1bb" | b"\x1bf" | b"\x1b[1;5C" | b"\x1b[1;5D" | b"\x1b[H"
             | b"\x1b[F" | b"\x1bOH" | b"\x1bOF" => Some(Gesture::Jump),
-            b" " if self.splash => {
+            b"\x04" | b"\x1b[3~" | b"\x0b" => Some(Gesture::Delete),
+            b"\t" => Some(Gesture::Complete),
+            b"\x17" | b"\x15" => Some(Gesture::Backspace),
+            b"\x08" | b"\x7f" => Some(Gesture::Backspace),
+            b" " if self.splash && bytes == b" " => {
                 self.spaces = (self.spaces + 1) % 3;
-                (self.spaces == 1).then_some(Gesture::Space)
+                Some(if self.spaces == 1 {
+                    Gesture::Space
+                } else {
+                    Gesture::Type
+                })
             }
+            // UTF-8 may arrive across reads. Confirm text or cursor movement
+            // on the child's screen before painting even for a partial read.
+            [32..=126 | 128..=255] => Some(Gesture::Type),
             _ => None,
         };
-        self.pending = gesture.map(|g| (g, Instant::now()));
+        self.pending = gesture.map(|gesture| Pending {
+            gesture,
+            when: Instant::now(),
+            before: None,
+        });
     }
 
     fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> io::Result<()> {
@@ -181,26 +303,24 @@ impl Overlay for Ink {
         };
         let (row, col) = screen.grid().cursor_position();
         let to = (col.min(cx.cols - 1), row);
-        if let Some(from) = self.cursor.replace(to).filter(|p| *p != to) {
-            self.stroke = None;
-            if let Some((gesture, when)) = self.pending.take() {
-                // Wait for the actual shell redraw. Keybindings can be customized
-                // and a jump key at the edge of the line may do nothing.
-                let cells = (i64::from(to.1) - i64::from(from.1)) * i64::from(cx.cols)
-                    + i64::from(to.0)
-                    - i64::from(from.0);
-                let triggered = match gesture {
-                    Gesture::Jump => cells.abs() >= 3,
-                    Gesture::Space => cells == 1,
-                };
-                if triggered && cx.now.saturating_duration_since(when) < Duration::from_millis(300)
-                {
+        if let Some(from) = self.cursor.replace(to) {
+            if from != to {
+                self.stroke = None;
+            }
+            if self.pending.as_ref().is_some_and(|p| {
+                cx.now.saturating_duration_since(p.when) >= Duration::from_millis(300)
+            }) {
+                self.pending = None;
+            }
+            if let Some(pending) = &self.pending {
+                if pending.triggered(screen.grid(), from, to) {
                     self.stroke = Some(Stroke {
                         from,
                         to,
                         start: cx.now,
-                        gesture,
+                        gesture: pending.gesture,
                     });
+                    self.pending = None;
                 }
             }
         }
@@ -225,17 +345,7 @@ impl Overlay for Ink {
             Gesture::Jump => {
                 self.trail(cx, out, from, to, t);
             }
-            Gesture::Space => {
-                let spread = if t < 0.45 { 1 } else { 2 };
-                for (dx, dy, dot) in [(-spread, -1, "⢀"), (spread, -1, "⠄"), (spread, 0, "⠈")]
-                {
-                    if let (Some(x), Some(y)) =
-                        (to.0.checked_add_signed(dx), to.1.checked_add_signed(dy))
-                    {
-                        self.mark(cx, out, (x, y), dot, ((1.0 - t) * 115.0) as u8, true);
-                    }
-                }
-            }
+            _ => self.particles(cx, out, to, gesture, t),
         }
         if !self.painted.is_empty() {
             out.extend_from_slice(b"\x1b[0m");
@@ -245,6 +355,20 @@ impl Overlay for Ink {
     }
 
     fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+        // The session hides the overlay before applying a new child-output
+        // batch. The shadow screen still contains the pre-edit line here.
+        if let (Some(pending), Some(screen), Some((_, row))) =
+            (&mut self.pending, cx.screen.as_ref(), self.cursor)
+        {
+            if pending.before.is_none()
+                && matches!(
+                    pending.gesture,
+                    Gesture::Delete | Gesture::Backspace | Gesture::Type | Gesture::Complete
+                )
+            {
+                pending.before = Some(edited_line(screen.grid(), row));
+            }
+        }
         for area in self.painted.drain(..) {
             cx.erase(area, out);
         }

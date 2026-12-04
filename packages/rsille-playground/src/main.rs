@@ -51,7 +51,7 @@ enum Experience {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
-    /// Draw a short ink trail when the shell cursor jumps (Ctrl+A/E or Alt+B/F)
+    /// Animate typing, erasing, and cursor jumps at your shell prompt
     #[cfg(unix)]
     Ink {
         /// Occasionally flick ink drops on a space keystroke
