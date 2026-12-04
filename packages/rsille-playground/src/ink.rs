@@ -1,4 +1,6 @@
 //! Brief editing effects anchored to the shell's actual cursor.
+mod effects;
+
 use rsille::render::area::Area;
 use rsille_overlay::{Attach, Context, Overlay, Session, ShellEvent};
 use std::{
@@ -6,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LIFETIME: Duration = Duration::from_millis(150);
+const MAX_STROKES: usize = 4;
 const FRAME: Duration = Duration::from_millis(16);
 type Point = (u16, u16); // (column, row), zero-based
 
@@ -18,7 +20,7 @@ pub fn run(splash: bool) -> io::Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Gesture {
     Jump,
     Type,
@@ -65,6 +67,18 @@ impl Pending {
     }
 }
 
+impl Gesture {
+    fn lifetime(self) -> Duration {
+        Duration::from_millis(match self {
+            Self::Type => 340,
+            Self::Jump => 310,
+            Self::Backspace | Self::Delete => 340,
+            Self::Space => 400,
+            Self::Complete => 490,
+        })
+    }
+}
+
 struct Stroke {
     from: Point,
     to: Point,
@@ -79,7 +93,7 @@ struct Ink {
     spaces: u8,
     cursor: Option<Point>,
     pending: Option<Pending>,
-    stroke: Option<Stroke>,
+    strokes: Vec<Stroke>,
     painted: Vec<Area>,
     next_frame: Option<Instant>,
 }
@@ -88,112 +102,8 @@ impl Ink {
     fn reset(&mut self) {
         self.pending = None;
         self.cursor = None;
-        self.stroke = None;
+        self.strokes.clear();
         self.next_frame = None;
-    }
-
-    fn trail(&mut self, cx: &Context<'_>, out: &mut Vec<u8>, from: Point, to: Point, t: f32) {
-        let distance = from.0.abs_diff(to.0).max(from.1.abs_diff(to.1));
-        let steps = distance.clamp(1, 96);
-        // Bow long strokes into the adjacent row so the ink has a visible
-        // silhouette even when the command itself fills the whole line.
-        let bend = if from.1 == to.1 && distance >= 8 && cx.rows > 1 {
-            if to.1 + 1 < cx.rows {
-                1.0
-            } else {
-                -1.0
-            }
-        } else {
-            0.0
-        };
-        let mut previous = None;
-        for i in 0..steps {
-            let u = i as f32 / steps as f32;
-            if u < t {
-                continue;
-            }
-            let lerp = |a: u16, b: u16| a as f32 + (b as f32 - a as f32) * u;
-            let y = lerp(from.1, to.1) + bend * 4.0 * u * (1.0 - u);
-            let point = (lerp(from.0, to.0).round() as u16, y.round() as u16);
-            if previous != Some(point) {
-                let shade = ((0.3 + 0.7 * u) * (1.0 - t) * 125.0) as u8;
-                self.mark(
-                    cx,
-                    out,
-                    point,
-                    if y - y.round() < -0.15 {
-                        "⠉"
-                    } else if y - y.round() > 0.15 {
-                        "⣀"
-                    } else {
-                        "⠒"
-                    },
-                    [46 + shade / 2, 98 + shade, 120 + shade],
-                    false,
-                );
-                previous = Some(point);
-            }
-        }
-    }
-
-    fn particles(
-        &mut self,
-        cx: &Context<'_>,
-        out: &mut Vec<u8>,
-        to: Point,
-        gesture: Gesture,
-        t: f32,
-    ) {
-        // Fold the accent row into the viewport at the upper edge. Keep one
-        // fleck beside the cursor so the gesture also reads on a single row.
-        let dy = if to.1 == 0 && cx.rows > 1 { 1 } else { -1 };
-        let outward = if t < 0.45 { 1 } else { 2 };
-        let inward = 3 - outward;
-        let (dots, rgb): ([(i16, i16, &str); 3], [u8; 3]) = match gesture {
-            Gesture::Type => (
-                [
-                    (-1, 0, "⠂"),
-                    (0, dy, if t < 0.45 { "⡀" } else { "⠁" }),
-                    (outward, dy, "⠈"),
-                ],
-                [94, 238, 177],
-            ),
-            Gesture::Backspace => (
-                [(inward, 0, "⠤"), (inward, dy, "⠢"), (inward - 1, dy, "⡀")],
-                [255, 166, 80],
-            ),
-            Gesture::Delete => (
-                [
-                    (outward, 0, "⠒"),
-                    (outward, dy, "⠔"),
-                    (outward + 1, dy, "⠈"),
-                ],
-                [246, 116, 160],
-            ),
-            Gesture::Complete => (
-                [(-outward, dy, "⠑"), (0, dy, "⠺"), (outward, dy, "⠊")],
-                [180, 138, 255],
-            ),
-            Gesture::Space => (
-                [(-outward, dy, "⢀"), (outward, dy, "⠄"), (outward, 0, "⠈")],
-                [103, 213, 235],
-            ),
-            Gesture::Jump => return,
-        };
-        let color = rgb.map(|channel| (f32::from(channel) * (1.0 - 0.65 * t)) as u8);
-        for (dx, dy, dot) in dots {
-            if let Some(y) = to.1.checked_add_signed(dy) {
-                let x = to.0.saturating_add_signed(dx).min(cx.cols - 1);
-                self.mark(
-                    cx,
-                    out,
-                    (x, y),
-                    dot,
-                    color,
-                    matches!(gesture, Gesture::Space),
-                );
-            }
-        }
     }
 
     fn mark(
@@ -201,9 +111,8 @@ impl Ink {
         cx: &Context<'_>,
         out: &mut Vec<u8>,
         point: Point,
-        dot: &str,
+        dot: char,
         [red, green, blue]: [u8; 3],
-        blanks_only: bool,
     ) {
         let (x, y) = point;
         let Some(cell) = cx.screen.as_ref().and_then(|s| s.grid().cell(y, x)) else {
@@ -219,10 +128,12 @@ impl Ink {
             return;
         }
         let blank = !cell.has_contents() || cell.contents() == " ";
-        if blanks_only && !blank {
-            return;
-        }
-        let glyph = if blank { dot } else { cell.contents() };
+        let mut utf8 = [0; 4];
+        let glyph = if blank {
+            dot.encode_utf8(&mut utf8)
+        } else {
+            cell.contents()
+        };
         // Tint the existing letters along a stroke, using Braille for the gaps.
         write!(
             out,
@@ -235,6 +146,13 @@ impl Ink {
             glyph
         )
         .unwrap();
+        // Neighboring dots often occupy one continuous strip of cells.
+        if let Some(last) = self.painted.last_mut() {
+            if last.y() == y && last.x() + last.width() == x {
+                *last = Area::new(last.pos(), (last.width() + width, 1).into());
+                return;
+            }
+        }
         self.painted
             .push(Area::new(point.into(), (width, 1).into()));
     }
@@ -304,8 +222,8 @@ impl Overlay for Ink {
         let (row, col) = screen.grid().cursor_position();
         let to = (col.min(cx.cols - 1), row);
         if let Some(from) = self.cursor.replace(to) {
-            if from != to {
-                self.stroke = None;
+            if from != to && self.pending.is_none() {
+                self.strokes.clear();
             }
             if self.pending.as_ref().is_some_and(|p| {
                 cx.now.saturating_duration_since(p.when) >= Duration::from_millis(300)
@@ -314,7 +232,17 @@ impl Overlay for Ink {
             }
             if let Some(pending) = &self.pending {
                 if pending.triggered(screen.grid(), from, to) {
-                    self.stroke = Some(Stroke {
+                    // Keep a few overlapping type strikes so a fast phrase
+                    // leaves a continuous wake. Other gestures start cleanly.
+                    if pending.gesture == Gesture::Type && from.1 == to.1 {
+                        self.strokes.retain(|s| s.gesture == Gesture::Type);
+                        if self.strokes.len() == MAX_STROKES {
+                            self.strokes.remove(0);
+                        }
+                    } else {
+                        self.strokes.clear();
+                    }
+                    self.strokes.push(Stroke {
                         from,
                         to,
                         start: cx.now,
@@ -326,31 +254,22 @@ impl Overlay for Ink {
         }
 
         self.next_frame = None;
-        let Some(Stroke {
-            from,
-            to,
-            start,
-            gesture,
-        }) = self.stroke
-        else {
-            return Ok(());
-        };
-        let age = cx.now.duration_since(start);
-        if age >= LIFETIME {
-            self.stroke = None;
-            return Ok(());
+        self.strokes
+            .retain(|s| cx.now.duration_since(s.start) < s.gesture.lifetime());
+        let mut frame = effects::Frame::default();
+        for stroke in &self.strokes {
+            let life = stroke.gesture.lifetime();
+            let t = cx.now.duration_since(stroke.start).as_secs_f32() / life.as_secs_f32();
+            frame.paint(stroke, t, cx.cols, cx.rows);
+            let next = (cx.now + FRAME).min(stroke.start + life);
+            self.next_frame = Some(self.next_frame.unwrap_or(next).min(next));
         }
-        let t = age.as_secs_f32() / LIFETIME.as_secs_f32();
-        match gesture {
-            Gesture::Jump => {
-                self.trail(cx, out, from, to, t);
-            }
-            _ => self.particles(cx, out, to, gesture, t),
+        for (point, dot, color) in frame.cells() {
+            self.mark(cx, out, point, dot, color);
         }
         if !self.painted.is_empty() {
             out.extend_from_slice(b"\x1b[0m");
         }
-        self.next_frame = Some((cx.now + FRAME).min(start + LIFETIME));
         Ok(())
     }
 

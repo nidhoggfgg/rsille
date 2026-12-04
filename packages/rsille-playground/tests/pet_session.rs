@@ -501,7 +501,9 @@ fn expect_ink(term: &mut Terminal, keys: &[u8], rgb: [u8; 3]) {
                     && (f32::from(blue) - fade * f32::from(rgb[2])).abs() < 3.0
             })
         });
-        if seen && !active {
+        // The primary hue can fade before the last highlight in a multicolor
+        // stroke. Let the remaining Braille geometry clear as well.
+        if seen && !active && !screen.contents().chars().any(|c| ('⠁'..='⣿').contains(&c)) {
             return;
         }
         seen |= active;

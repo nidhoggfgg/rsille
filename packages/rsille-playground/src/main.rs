@@ -54,7 +54,7 @@ enum Experience {
     /// Animate typing, erasing, and cursor jumps at your shell prompt
     #[cfg(unix)]
     Ink {
-        /// Occasionally flick ink drops on a space keystroke
+        /// Send out an occasional pair of ripples on Space
         #[arg(long)]
         splash: bool,
     },
