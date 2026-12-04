@@ -4,10 +4,10 @@ mod desk;
 mod doctor;
 mod function_plotter;
 mod hud;
-#[cfg(unix)]
-mod ink;
 mod jellyfish;
 mod launcher;
+#[cfg(unix)]
+mod spark;
 mod voxel;
 mod watch;
 
@@ -53,7 +53,7 @@ enum Experience {
     },
     /// Animate typing, erasing, and cursor jumps at your shell prompt
     #[cfg(unix)]
-    Ink {
+    Spark {
         /// Send out an occasional pair of ripples on Space
         #[arg(long)]
         splash: bool,
@@ -105,9 +105,9 @@ impl Experience {
             Self::Clockwork { args } => clockwork::run(&args),
             Self::Desk { args } => desk::run(&args),
             #[cfg(unix)]
-            Self::Ink { splash } => {
+            Self::Spark { splash } => {
                 require_terminal()?;
-                Ok(ink::run(splash)?)
+                Ok(spark::run(splash)?)
             }
             Self::Hud { options } => options.run(),
             Self::Pet {

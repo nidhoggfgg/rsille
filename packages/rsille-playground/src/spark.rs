@@ -13,9 +13,9 @@ const FRAME: Duration = Duration::from_millis(16);
 type Point = (u16, u16); // (column, row), zero-based
 
 pub fn run(splash: bool) -> io::Result<()> {
-    Session::new().name("rsille ink").run(Ink {
+    Session::new().name("rsille spark").run(Spark {
         splash,
-        ..Ink::default()
+        ..Spark::default()
     })?;
     Ok(())
 }
@@ -87,7 +87,7 @@ struct Stroke {
 }
 
 #[derive(Default)]
-struct Ink {
+struct Spark {
     splash: bool,
     editing: bool,
     spaces: u8,
@@ -98,7 +98,7 @@ struct Ink {
     next_frame: Option<Instant>,
 }
 
-impl Ink {
+impl Spark {
     fn reset(&mut self) {
         self.pending = None;
         self.cursor = None;
@@ -158,12 +158,12 @@ impl Ink {
     }
 }
 
-impl Overlay for Ink {
+impl Overlay for Spark {
     fn attach(&mut self, attach: &Attach) -> io::Result<()> {
         if attach.shell.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "rsille ink needs a bash, fish or zsh prompt",
+                "rsille spark needs a bash, fish or zsh prompt",
             ));
         }
         Ok(())

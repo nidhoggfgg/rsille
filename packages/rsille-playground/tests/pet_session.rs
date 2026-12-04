@@ -425,26 +425,27 @@ fn pet_scrolls_shell_history_and_hands_the_wheel_to_neovim() {
 }
 
 #[test]
-fn ink_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
+fn spark_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
     let Some(shell) = find("zsh") else { return };
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join(".zshrc"), "bindkey -e\nPROMPT='INK> '\n").unwrap();
-    let mut term = Terminal::spawn(&["ink"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
-    term.wait_for_any("ink prompt", &["INK>"]);
+    std::fs::write(home.path().join(".zshrc"), "bindkey -e\nPROMPT='SPARK> '\n").unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+    term.wait_for_any("spark prompt", &["SPARK>"]);
+    let start = term.grid.screen().cursor_position();
     let line = format!("print -r -- {} end", "水墨 ".repeat(25));
-    expect_ink(&mut term, line.as_bytes(), [94, 238, 177]);
+    expect_spark(&mut term, line.as_bytes(), [94, 238, 177]);
     term.wait_for_any("wrapped line", &["end"]);
     let before = term.grid.screen().contents();
     let end = term.grid.screen().cursor_position();
     assert!(end.0 > 0, "command should wrap");
-    for (key, destination) in [(0x01, (0, 5)), (0x05, end)] {
+    for (key, destination) in [(0x01, start), (0x05, end)] {
         term.master.write_all(&[key]).unwrap();
         let deadline = Instant::now() + Duration::from_secs(2);
-        let mut saw_ink = false;
+        let mut saw_spark = false;
         while Instant::now() < deadline {
             term.pump();
             let screen = term.grid.screen();
-            let ink = (0..ROWS).any(|row| {
+            let spark = (0..ROWS).any(|row| {
                 (0..COLS).any(|col| {
                     matches!(
                         screen.cell(row, col).unwrap().fgcolor(),
@@ -452,13 +453,13 @@ fn ink_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
                     )
                 })
             });
-            saw_ink |= ink;
-            if saw_ink && !ink {
+            saw_spark |= spark;
+            if saw_spark && !spark {
                 break;
             }
             std::thread::sleep(Duration::from_millis(4));
         }
-        assert!(saw_ink, "jump should paint ink");
+        assert!(saw_spark, "jump should paint spark");
         assert_eq!(term.grid.screen().contents(), before);
         assert_eq!(term.grid.screen().cursor_position(), destination);
         assert!((0..ROWS).all(|r| (0..COLS).all(|c| term
@@ -481,7 +482,7 @@ fn ink_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
 
 /// Sample the displayed particle, then wait for its color to disappear before
 /// sending the next key. The PTY and the animation run on independent clocks.
-fn expect_ink(term: &mut Terminal, keys: &[u8], rgb: [u8; 3]) {
+fn expect_spark(term: &mut Terminal, keys: &[u8], rgb: [u8; 3]) {
     term.master.write_all(keys).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     let mut seen = false;
@@ -516,45 +517,45 @@ fn expect_ink(term: &mut Terminal, keys: &[u8], rgb: [u8; 3]) {
 }
 
 #[test]
-fn ink_animates_typing_erasing_and_completing_in_live_shells() {
+fn spark_animates_typing_erasing_and_completing_in_live_shells() {
     for name in ["zsh", "bash", "fish"] {
         let Some(shell) = find(name) else { continue };
         let home = tempfile::tempdir().unwrap();
         let home_path = home.path();
         std::fs::write(
             home_path.join(".zshrc"),
-            "bindkey -e\nbindkey '^[[3~' delete-char\nPROMPT='INK> '\n",
+            "bindkey -e\nbindkey '^[[3~' delete-char\nPROMPT='SPARK> '\n",
         )
         .unwrap();
-        std::fs::write(home_path.join(".bashrc"), "set -o emacs\nPS1='INK> '\n").unwrap();
+        std::fs::write(home_path.join(".bashrc"), "set -o emacs\nPS1='SPARK> '\n").unwrap();
         std::fs::create_dir(home_path.join("fish")).unwrap();
         std::fs::write(
             home_path.join("fish/config.fish"),
-            "set -g fish_greeting\nfunction fish_prompt; printf 'INK> '; end\n",
+            "set -g fish_greeting\nfunction fish_prompt; printf 'SPARK> '; end\n",
         )
         .unwrap();
-        std::fs::write(home_path.join("ink-example"), "").unwrap();
-        let mut term = Terminal::spawn(&["ink"], &shell, home_path, &["LANG=en_US.UTF-8"]);
-        term.wait_for_any("ink prompt", &["INK>"]);
-        expect_ink(&mut term, b"echo ~/ink-ex", [94, 238, 177]);
-        expect_ink(&mut term, b"\t", [180, 138, 255]);
-        assert!(term.text().contains("ink-example"), "{name} completion");
+        std::fs::write(home_path.join("spark-example"), "").unwrap();
+        let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
+        term.wait_for_any("spark prompt", &["SPARK>"]);
+        expect_spark(&mut term, b"echo ~/spark-ex", [94, 238, 177]);
+        expect_spark(&mut term, b"\t", [180, 138, 255]);
+        assert!(term.text().contains("spark-example"), "{name} completion");
         term.master.write_all(b"\x15").unwrap(); // clear line
         term.type_slowly(b"echo ");
-        expect_ink(&mut term, "水aa".as_bytes(), [94, 238, 177]);
+        expect_spark(&mut term, "水aa".as_bytes(), [94, 238, 177]);
         // One write mixes insertion and repeated deletion as in a fast edit.
-        expect_ink(&mut term, b"x\x7f\x7f", [255, 166, 80]);
+        expect_spark(&mut term, b"x\x7f\x7f", [255, 166, 80]);
         assert!(term.text().contains("echo水a"));
         term.type_slowly(b"\x02"); // go back one character
         let pos = term.grid.screen().cursor_position();
-        expect_ink(&mut term, b"\x1b[3~", [246, 116, 160]);
+        expect_spark(&mut term, b"\x1b[3~", [246, 116, 160]);
         assert_eq!(
             term.grid.screen().cursor_position(),
             pos,
             "{name} forward Delete"
         );
-        expect_ink(&mut term, b" tmp", [94, 238, 177]);
-        expect_ink(&mut term, b"\x17", [255, 166, 80]); // erase the word
+        expect_spark(&mut term, b" tmp", [94, 238, 177]);
+        expect_spark(&mut term, b"\x17", [255, 166, 80]); // erase the word
         term.master.write_all(b" > ~/received\rexit\r").unwrap();
         assert_eq!(term.exit_status(), 0);
         assert_eq!(
