@@ -15,9 +15,10 @@ const MAX_STROKES: usize = 4;
 const FRAME: Duration = Duration::from_millis(16);
 type Point = (u16, u16); // (column, row), zero-based
 
-pub fn run(splash: bool) -> io::Result<()> {
+pub fn run(splash: bool, classic: bool) -> io::Result<()> {
     Session::new().name("rsille spark").run(Spark {
         splash,
+        classic,
         ..Spark::default()
     })?;
     Ok(())
@@ -96,7 +97,13 @@ impl Pending {
 }
 
 impl Gesture {
-    fn effect(self, span: Option<CellSpan>, from: Point, to: Point) -> Option<Effect> {
+    fn effect(
+        self,
+        span: Option<CellSpan>,
+        from: Point,
+        to: Point,
+        classic: bool,
+    ) -> Option<Effect> {
         Some(match self {
             Self::Jump if from.1 != to.1 => Effect::Portals,
             Self::Jump => match fastrand::u8(0..3) {
@@ -105,9 +112,10 @@ impl Gesture {
                 _ => Effect::Shadow,
             },
             Self::CutWord => Effect::Swallow(span?),
-            Self::Complete => Effect::Zipper(span?),
+            Self::Complete if classic => Effect::Zipper(span?),
+            Self::Complete => Effect::Flipboard(span?),
             Self::Yank => Effect::Release(span?),
-            Self::Type => Effect::Fountain,
+            Self::Type => Effect::Ember,
             Self::Backspace => Effect::Vortex,
             Self::Delete => Effect::Shatter,
             Self::Space => Effect::Ripples,
@@ -119,6 +127,8 @@ impl Gesture {
 }
 
 enum Effect {
+    Ember,
+    Flipboard(CellSpan),
     Relay(Vec<u16>),
     Swallow(CellSpan),
     Release(CellSpan),
@@ -138,6 +148,8 @@ enum Effect {
 impl Effect {
     fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
+            Self::Ember => 350,
+            Self::Flipboard(s) => effects::flipboard_millis(s),
             Self::Relay(_) => 300,
             Self::Swallow(s) | Self::Release(s) => 260 + 15 * s.cells.len().min(36) as u64,
             Self::Zipper(s) => 290 + 16 * s.cells.len().min(32) as u64,
@@ -164,6 +176,7 @@ struct Stroke {
 #[derive(Default)]
 struct Spark {
     splash: bool,
+    classic: bool,
     editing: bool,
     spaces: u8,
     cursor: Option<Point>,
@@ -269,23 +282,28 @@ impl Spark {
         let text = match &glyph {
             effects::Glyph::Dots(dots) if blank(cell) => dots.to_char().encode_utf8(&mut utf8),
             effects::Glyph::Dots(_) => cell.contents(),
-            effects::Glyph::Block(block) => block.encode_utf8(&mut utf8),
+            effects::Glyph::Block(block) | effects::Glyph::Flap(block) => {
+                block.encode_utf8(&mut utf8)
+            }
             effects::Glyph::Crocodile => "🐊",
             effects::Glyph::Tint => cell.contents(),
             effects::Glyph::Echo(echo) => echo.contents(),
         };
         write!(
             out,
-            "\x1b[{};{}H\x1b[0;38;2;{};{};{}m{}",
+            "\x1b[{};{}H\x1b[0;38;2;{};{};{}m",
             y + 1,
             x + 1,
             red,
             green,
-            blue,
-            text
+            blue
         )
         .unwrap();
-        if matches!(glyph, effects::Glyph::Block(_)) && width == 2 {
+        if matches!(glyph, effects::Glyph::Flap(_)) {
+            out.extend_from_slice(b"\x1b[48;2;49;39;34m");
+        }
+        out.extend_from_slice(text.as_bytes());
+        if matches!(glyph, effects::Glyph::Block(_) | effects::Glyph::Flap(_)) && width == 2 {
             out.extend_from_slice(text.as_bytes());
         }
         // Neighboring dots often occupy one continuous strip of cells.
@@ -411,17 +429,19 @@ impl Overlay for Spark {
                 .pending
                 .take_if(|p| p.triggered(screen.grid(), from, to))
             {
-                let effect = if pending.gesture == Gesture::Type {
+                let effect = if self.classic && pending.gesture == Gesture::Type {
                     Some(self.type_effect(from, to, pending.when))
                 } else {
                     let span = pending
                         .prefix
                         .and_then(|before| before.edit(screen.grid(), pending.gesture));
-                    pending.gesture.effect(span, from, to)
+                    pending.gesture.effect(span, from, to, self.classic)
                 };
-                if matches!(effect, Some(Effect::Fountain)) && from.1 == to.1 {
+                if matches!(effect, Some(Effect::Ember))
+                    || (matches!(effect, Some(Effect::Fountain)) && from.1 == to.1)
+                {
                     self.strokes
-                        .retain(|s| matches!(s.effect, Effect::Fountain));
+                        .retain(|s| matches!(s.effect, Effect::Ember | Effect::Fountain));
                     if self.strokes.len() == MAX_STROKES {
                         self.strokes.remove(0);
                     }
@@ -431,7 +451,12 @@ impl Overlay for Spark {
                 if let Some(effect) = effect {
                     self.strokes.push(Stroke {
                         from,
-                        to,
+                        // The VT caret can sit one column past the right edge before wrapping.
+                        to: if matches!(effect, Effect::Ember) {
+                            (col, row)
+                        } else {
+                            to
+                        },
                         start: cx.now,
                         effect,
                     });
@@ -625,6 +650,67 @@ mod tests {
                 assert_eq!(display.grid().cell(y, x), shell.cell(y, x));
             }
         }
+    }
+
+    #[test]
+    fn flipboard_restores_styled_wide_and_combining_text_in_mid_line() {
+        let mut shell = Screen::new(3, 24, (1, 1)).unwrap();
+        shell.feed(b"cd p tail\x1b[1;5H");
+        let before = CellSpan::before_cursor(shell.grid());
+        let completed = "cd p\x1b[1;32;44m水e\u{301}\x1b[0m tail\x1b[1;8H".as_bytes();
+        shell.feed(b"\r");
+        shell.feed(completed);
+        let mut display = Screen::new(3, 24, (1, 1)).unwrap();
+        display.feed(completed);
+        let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
+        let effect = Gesture::Complete
+            .effect(Some(span), (4, 0), (7, 0), false)
+            .unwrap();
+        let life = effect.lifetime();
+        let now = Instant::now();
+        let mut spark = Spark {
+            editing: true,
+            strokes: vec![Stroke {
+                from: (4, 0),
+                to: (7, 0),
+                start: now,
+                effect,
+            }],
+            ..Spark::default()
+        };
+        let mut screen = Some(shell);
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols: 24,
+            rows: 3,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        for time in [Duration::ZERO, life] {
+            cx.now = now + time;
+            let mut bytes = Vec::new();
+            spark.draw(&mut cx, &mut bytes).unwrap();
+            display.consume(&bytes);
+            let actual = display.grid();
+            let expected = cx.screen.as_ref().unwrap().grid();
+            for x in 0..24 {
+                if time.is_zero() && (4..7).contains(&x) {
+                    assert_eq!(
+                        actual.cell(0, x).unwrap().contents(),
+                        if x < 6 { "▀" } else { "-" }
+                    );
+                } else {
+                    assert_eq!(actual.cell(0, x), expected.cell(0, x));
+                }
+            }
+        }
+        assert!(spark.next_frame.is_none());
     }
 
     #[test]

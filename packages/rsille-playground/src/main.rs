@@ -57,6 +57,9 @@ enum Experience {
         /// Send out an occasional pair of ripples on Space
         #[arg(long)]
         splash: bool,
+        /// Use the original typing sparks and completion zipper
+        #[arg(long)]
+        classic: bool,
     },
     /// Floating live shell HUD with directory tree, task checklist, command timer & macros
     Hud {
@@ -105,9 +108,9 @@ impl Experience {
             Self::Clockwork { args } => clockwork::run(&args),
             Self::Desk { args } => desk::run(&args),
             #[cfg(unix)]
-            Self::Spark { splash } => {
+            Self::Spark { splash, classic } => {
                 require_terminal()?;
-                Ok(spark::run(splash)?)
+                Ok(spark::run(splash, classic)?)
             }
             Self::Hud { options } => options.run(),
             Self::Pet {

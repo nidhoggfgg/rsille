@@ -22,7 +22,7 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
 | `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
 | `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
-| `rsille spark` | Typing leaves a mint spark trail. Backspace curls into an amber vortex and forward Delete throws rose shards. Long jumps can open twin portals. Tab zips up completed text. Try `--splash` for ripples on Space. Exit with `Ctrl+]`. | macOS or Linux, bash/fish/zsh, terminal with Braille glyphs |
+| `rsille spark` | Freshly typed letters cool from warm white through gold to red. Backspace curls into an amber vortex and forward Delete throws rose shards. Long jumps can open twin portals. Tab flips the new letters into place like a split-flap board. Use `--classic` for the original typing sparks and zipper. Try `--splash` for ripples on Space. Exit with `Ctrl+]`. | macOS or Linux, bash/fish/zsh, terminal with Braille glyphs |
 | `rsille hud` | Practical draggable HUD over your live shell: folder tree with one-click `cd here`, live command timer & exit badge, task checklist, and quick macros (`Ctrl+]` to exit). | Any terminal |
 | [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, iTerm2, Rio, WezTerm, foot, Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
@@ -32,12 +32,12 @@ Try these edits at the `rsille spark` prompt with your shell's usual key binding
 
 | Action | Effect |
 | --- | --- |
-| Type several characters quickly | Blue lightning links recent keystrokes. When typing pauses, a bright pulse catches up with the cursor. |
+| Type several characters quickly | The newest letter glows warm white. A short trail of older letters cools to amber and red, then returns to its shell colors. |
 | Move one character with ← / → or `Ctrl+B` / `Ctrl+F` | An ice-blue chevron points in the direction of travel. |
 | Recall history with ↑ / ↓ or `Ctrl+P` / `Ctrl+N` | Three colored page edges curl away from the cursor in succession. |
 | Jump with `Ctrl+A` / `Ctrl+E`, Home / End, or a word movement | A white spark enters a violet portal on the starting cursor row and emerges from a mint portal on the destination row. Each ring extends one row above and below its center. Wrapped-line jumps always use portals. Same-row jumps can also show the comet or block shadow. |
 | Cut a word with `Ctrl+W`, then yank it back with `Ctrl+Y` | A 🐊 eats the word from the end. On yank it retraces its path, releasing the letters from the start. |
-| Complete a path or argument with Tab | Ice-blue zipper teeth converge from above and below, meeting on each inserted character in turn and a white star flashes at the end. |
+| Complete a path or argument with Tab | Only the completed letters flip into place, from left to right. Longer completions produce a longer wave. |
 | Press `Ctrl+T` at the end of a line to swap two distinct characters | Rose and amber sparks trade places along opposite arcs. |
 
 In foot and Windows Terminal 1.22+, the pet hides when you open a fullscreen app such as Neovim and reappears at the shell prompt.

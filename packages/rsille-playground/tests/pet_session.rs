@@ -436,7 +436,7 @@ fn spark_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
     term.wait_for_any("spark prompt", &["SPARK>"]);
     let start = term.grid.screen().cursor_position();
     let line = format!("print -r -- {} end", "水墨 ".repeat(25));
-    expect_spark(&mut term, line.as_bytes(), [94, 238, 177]);
+    expect_spark(&mut term, line.as_bytes(), [255, 249, 212]);
     term.wait_for_any("wrapped line", &["end"]);
     let before = term.grid.screen().contents();
     let end = term.grid.screen().cursor_position();
@@ -538,7 +538,12 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         )
         .unwrap();
         std::fs::write(home_path.join("spark-example"), "").unwrap();
-        let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
+        let mut term = Terminal::spawn(
+            &["spark", "--classic"],
+            &shell,
+            home_path,
+            &["LANG=en_US.UTF-8"],
+        );
         term.wait_for_any("spark prompt", &["SPARK>"]);
         term.type_slowly(b"ech");
         expect_spark(&mut term, b"o", [82, 158, 255]);

@@ -17,9 +17,17 @@ const ROSE: Color = [246, 116, 160];
 const VIOLET: Color = [180, 138, 255];
 const PEARL: Color = [255, 249, 212];
 
+const FLAP_MS: u64 = 176;
+
+pub(super) fn flipboard_millis(span: &CellSpan) -> u64 {
+    // Cap the wave delay so long paths settle promptly.
+    FLAP_MS + 22 * span.cells.len().saturating_sub(1).min(20) as u64
+}
+
 pub(super) enum Glyph {
     Dots(Pixel),
     Block(char),
+    Flap(char),
     Echo(rsille_overlay::vt100::Cell),
     Tint,
     Crocodile,
@@ -62,6 +70,8 @@ impl Frame {
         let (x, y) = stroke.to;
         let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
+            Effect::Ember => self.ember(stroke, t, screen),
+            Effect::Flipboard(span) => self.flipboard(span, t, cols),
             Effect::Relay(hits) => brush.relay(hits, x, t),
             Effect::Zipper(span) => self.zipper(span, t, screen),
             Effect::Portals => {
@@ -94,6 +104,68 @@ impl Frame {
                 light,
             },
         );
+    }
+
+    fn ember(&mut self, stroke: &Stroke, t: f32, screen: &rsille_overlay::vt100::Screen) {
+        let cols = u32::from(screen.size().1.get());
+        let index = |(x, y): Point| u32::from(y) * cols + u32::from(x);
+        let end = index(stroke.to);
+        // A combining mark can change the glyph just behind a stationary caret.
+        let start = index(stroke.from).min(end.saturating_sub(1));
+        let mut age = t;
+        // A single PTY echo may contain several typed characters.
+        for pos in (start.saturating_sub(1)..end).rev() {
+            let (x, y) = ((pos % cols) as u16, (pos / cols) as u16);
+            let Some(cell) = screen.cell(y, x) else { break };
+            if pos < start && !cell.is_wide() {
+                break;
+            }
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            if !cell.has_contents() || cell.contents() == " " || age >= 1.0 {
+                break;
+            }
+            let (a, b, mix) = if age < 0.45 {
+                (PEARL, AMBER, (age / 0.45).powi(2))
+            } else {
+                (AMBER, [151, 61, 43], (age - 0.45) / 0.55)
+            };
+            let color = std::array::from_fn(|i| {
+                (f32::from(a[i]) * (1.0 - mix) + f32::from(b[i]) * mix) as u8
+            });
+            self.ink(x, y, Glyph::Tint, color, 1.0);
+            age += 0.25;
+        }
+    }
+
+    fn flipboard(&mut self, span: &CellSpan, t: f32, cols: u16) {
+        let duration = flipboard_millis(span) as f32;
+        let step = (duration - FLAP_MS as f32) / span.cells.len().saturating_sub(1).max(1) as f32;
+        for (i, cell) in span.cells.iter().enumerate() {
+            if !cell.has_contents() || cell.contents() == " " || cell.is_wide_continuation() {
+                continue;
+            }
+            let ms = t * duration - i as f32 * step;
+            // Idle seam, two hinged faces, then a brief flash of the real letter.
+            // The placeholders are ASCII or single-column block elements.
+            let (glyph, color) = if ms < 0.0 {
+                (Glyph::Flap('-'), [146, 112, 79])
+            } else if ms < 32.0 {
+                (Glyph::Flap('▀'), AMBER)
+            } else if ms < 72.0 {
+                let face = b"Q5K39RX7"[(i + cell.contents().as_bytes()[0] as usize) % 8];
+                (Glyph::Flap(char::from(face)), PEARL)
+            } else if ms < 108.0 {
+                (Glyph::Flap('▄'), AMBER)
+            } else if ms < FLAP_MS as f32 {
+                (Glyph::Tint, PEARL)
+            } else {
+                continue;
+            };
+            let (x, y) = span.point(i, cols);
+            self.ink(x, y, glyph, color, 1.0);
+        }
     }
 
     fn zipper(&mut self, span: &CellSpan, t: f32, screen: &rsille_overlay::vt100::Screen) {
