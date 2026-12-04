@@ -4,6 +4,8 @@ mod desk;
 mod doctor;
 mod function_plotter;
 mod hud;
+#[cfg(unix)]
+mod ink;
 mod jellyfish;
 mod launcher;
 mod voxel;
@@ -48,6 +50,13 @@ enum Experience {
     Desk {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Draw a short ink trail when the shell cursor jumps (Ctrl+A/E or Alt+B/F)
+    #[cfg(unix)]
+    Ink {
+        /// Occasionally flick ink drops on a space keystroke
+        #[arg(long)]
+        splash: bool,
     },
     /// Floating live shell HUD with directory tree, task checklist, command timer & macros
     Hud {
@@ -95,6 +104,11 @@ impl Experience {
             Self::Voxel { args } => voxel::run(&args),
             Self::Clockwork { args } => clockwork::run(&args),
             Self::Desk { args } => desk::run(&args),
+            #[cfg(unix)]
+            Self::Ink { splash } => {
+                require_terminal()?;
+                Ok(ink::run(splash)?)
+            }
             Self::Hud { options } => options.run(),
             Self::Pet {
                 character: PetCharacter::Deepseek,

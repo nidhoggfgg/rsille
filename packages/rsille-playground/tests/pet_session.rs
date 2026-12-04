@@ -1,4 +1,4 @@
-//! Run the pet over a real fish session through a PTY and read its speech.
+//! Exercise playground overlays over live shells in a PTY.
 #![cfg(unix)]
 
 use rsille_overlay::vt100;
@@ -422,4 +422,59 @@ fn pet_scrolls_shell_history_and_hands_the_wheel_to_neovim() {
     term.wait_for_any("shell prompt after editor exits", &["pet-shell$"]);
     term.master.write_all(b"exit\r").unwrap();
     assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn ink_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".zshrc"), "bindkey -e\nPROMPT='INK> '\n").unwrap();
+    let mut term = Terminal::spawn(&["ink"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+    term.wait_for_any("ink prompt", &["INK>"]);
+    let line = format!("print -r -- {} end", "水墨 ".repeat(25));
+    term.master.write_all(line.as_bytes()).unwrap();
+    term.wait_for_any("wrapped line", &["end"]);
+    let before = term.grid.screen().contents();
+    let end = term.grid.screen().cursor_position();
+    assert!(end.0 > 0, "command should wrap");
+    for (key, destination) in [(0x01, (0, 5)), (0x05, end)] {
+        term.master.write_all(&[key]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_ink = false;
+        while Instant::now() < deadline {
+            term.pump();
+            let screen = term.grid.screen();
+            let ink = (0..ROWS).any(|row| {
+                (0..COLS).any(|col| {
+                    matches!(
+                        screen.cell(row, col).unwrap().fgcolor(),
+                        vt100::Color::Rgb(..)
+                    )
+                })
+            });
+            saw_ink |= ink;
+            if saw_ink && !ink {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(saw_ink, "jump should paint ink");
+        assert_eq!(term.grid.screen().contents(), before);
+        assert_eq!(term.grid.screen().cursor_position(), destination);
+        assert!((0..ROWS).all(|r| (0..COLS).all(|c| term
+            .grid
+            .screen()
+            .cell(r, c)
+            .unwrap()
+            .fgcolor()
+            == vt100::Color::Default)));
+    }
+    term.master.write_all(b"-OK > ~/received\r").unwrap();
+    term.wait_for_any("executed edited line", &["end-OK"]);
+    term.master.write_all(b"exit\r").unwrap();
+    assert_eq!(term.exit_status(), 0);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("received")).unwrap(),
+        format!("{} end-OK\n", "水墨 ".repeat(25).trim_end())
+    );
 }
