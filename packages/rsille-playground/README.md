@@ -30,6 +30,8 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 
 Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. For example, disabling `portals` silences wrapped-line jumps while same-row jumps can still show a comet or shadow.
 
+Four optional effects are available in the picker. `grapple` casts a hook on same-row jumps, and `inkbrush` sweeps across a Tab completion. `etching` dissolves the changed part of a history entry into monochrome dots while its common prefix stays still. Enable both `gravity-well` (Cut word) and `gravity-return` (Yank) to see letters spiral inward on Ctrl+W and fly back on Ctrl+Y.
+
 Space ripples are off by default. To enable them, select `ripples` in the Space group. The picker saves only your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly.
 
 ```toml

@@ -30,6 +30,8 @@
 
 用 `rsille spark config` 按操作浏览和预览特效。按 ↑ / ↓ 选择，空格开关当前特效，`r` 让当前项恢复默认设置，Enter 保存，Esc 放弃。下次启动 Spark 时，只有已开启且适用的特效会播放。比如关掉 `portals` 后，跨行长跳就没有动画，同一行仍可出现彗星或方块拖影。
 
+以下四种特效默认关闭，可在选择器中逐项预览和开启。同一行内长跳可用 `grapple` 甩出钩索，Tab 补全可用 `inkbrush` 以飞白笔触扫出新增字符。切换历史记录时，`etching` 保留相同前缀，让变化部分以黑白网点显影。将剪词组的 `gravity-well` 与取回组的 `gravity-return` 一起开启，可用 Ctrl+W 和 Ctrl+Y 看到字符旋入和飞回。
+
 空格涟漪默认关闭，可在选择器的 Space 分组勾选 `ripples`。选择器只保存改过的项，文件位于 `$XDG_CONFIG_HOME/rsille/spark.toml`（默认 `~/.config/rsille/spark.toml`），也可手动编辑：
 
 ```toml

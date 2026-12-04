@@ -285,7 +285,25 @@ impl Preview {
             cols,
             rows,
             history_older: true,
-            sample: Sample::new(kind.gesture(), cols),
+            sample: match kind {
+                EffectKind::Etching => Sample {
+                    before: CommandLine::end("git log --stat"),
+                    after: CommandLine::end("git log --oneline"),
+                },
+                EffectKind::Inkbrush => Sample {
+                    before: CommandLine::end("cd src/ren"),
+                    after: CommandLine::end("cd src/render/"),
+                },
+                EffectKind::GravityWell => Sample {
+                    before: CommandLine::end("echo stardust"),
+                    after: CommandLine::end("echo "),
+                },
+                EffectKind::GravityReturn => Sample {
+                    before: CommandLine::end("echo "),
+                    after: CommandLine::end("echo stardust"),
+                },
+                _ => Sample::new(kind.gesture(), cols),
+            },
             screen: Screen::new(rows, cols, (1, 1)),
             spark: Spark::default(),
             phase: Phase::Start,
@@ -402,7 +420,7 @@ impl Preview {
             Phase::ReplayAt(at) if now < at => {}
             Phase::ReplayAt(_)
                 if matches!(self.kind.gesture(), Gesture::Jump | Gesture::Step)
-                    || self.kind == EffectKind::TapeSeek =>
+                    || matches!(self.kind, EffectKind::TapeSeek | EffectKind::Etching) =>
             {
                 self.history_older = !self.history_older;
                 std::mem::swap(&mut self.sample.before, &mut self.sample.after);
@@ -515,7 +533,12 @@ mod tests {
 
     #[test]
     fn long_jump_effects_keep_animating_between_the_two_ends() {
-        for &kind in &[EffectKind::Portals, EffectKind::Comet, EffectKind::Shadow] {
+        for &kind in &[
+            EffectKind::Portals,
+            EffectKind::Comet,
+            EffectKind::Shadow,
+            EffectKind::Grapple,
+        ] {
             let mut preview = Preview::new(kind, 80, 9);
             let mut out = Vec::new();
             let start = Instant::now();

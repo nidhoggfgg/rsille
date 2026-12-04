@@ -35,15 +35,15 @@ macro_rules! catalog {
 
 catalog! {
     Type ("Typing") => { Ember: "ember", Fountain: "fountain", Relay: "relay" },
-    Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow" },
-    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint" },
+    Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow", Grapple: "grapple" },
+    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush" },
     Backspace ("Backspace") => { Vortex: "vortex" },
     Delete ("Delete") => { Shatter: "shatter" },
-    CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash" },
-    Yank ("Yank") => { Release: "release", Rejoin: "rejoin" },
+    CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash", GravityWell: "gravity-well" },
+    Yank ("Yank") => { Release: "release", Rejoin: "rejoin", GravityReturn: "gravity-return" },
     Space ("Space") => { Ripples: "ripples" },
     Step ("Cursor step") => { Chevron: "chevron" },
-    History ("History") => { Pages: "pages", TapeSeek: "tape-seek" },
+    History ("History") => { Pages: "pages", TapeSeek: "tape-seek", Etching: "etching" },
     Transpose ("Transpose") => { Crossing: "crossing" },
 }
 
@@ -59,6 +59,16 @@ impl EffectKind {
         let span = || before.as_ref()?.edit(screen, self.gesture());
         Some(match self {
             Self::Ember => Effect::Ember,
+            Self::Grapple => Effect::Grapple,
+            Self::GravityWell | Self::GravityReturn => Effect::Gravity {
+                span: span()?,
+                returning: self == Self::GravityReturn,
+            },
+            Self::Inkbrush => Effect::Inkbrush(span()?),
+            Self::Etching => {
+                let (span, width) = before?.history_band(screen)?;
+                Effect::Etching { span, width }
+            }
             Self::Fountain => Effect::Fountain,
             Self::Relay => Effect::Relay(hits.to_vec()),
             Self::Portals => Effect::Portals,
@@ -153,7 +163,15 @@ impl Settings {
     pub fn enabled(&self, kind: EffectKind) -> bool {
         self.overrides.get(&kind).copied().unwrap_or(!matches!(
             kind,
-            EffectKind::Fountain | EffectKind::Relay | EffectKind::Zipper | EffectKind::Ripples
+            EffectKind::Fountain
+                | EffectKind::Relay
+                | EffectKind::Zipper
+                | EffectKind::Ripples
+                | EffectKind::Grapple
+                | EffectKind::GravityWell
+                | EffectKind::GravityReturn
+                | EffectKind::Inkbrush
+                | EffectKind::Etching
         ))
     }
 

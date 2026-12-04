@@ -117,6 +117,16 @@ impl Pending {
 }
 
 enum Effect {
+    Gravity {
+        span: CellSpan,
+        returning: bool,
+    },
+    Inkbrush(CellSpan),
+    Etching {
+        span: CellSpan,
+        width: usize,
+    },
+    Grapple,
     Ember,
     Flipboard(CellSpan),
     Overprint(CellSpan),
@@ -148,6 +158,10 @@ impl Effect {
     fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
             Self::Ember => 350,
+            Self::Gravity { .. } => 720,
+            Self::Inkbrush(_) => 420,
+            Self::Etching { .. } => 460,
+            Self::Grapple => 440,
             Self::Slash(_) | Self::Rejoin(_) => 380,
             Self::Overprint(_) => 300,
             Self::TapeSeek { .. } => 440,
@@ -252,9 +266,11 @@ impl Spark {
             self.paired_yank = None;
         }
         let kind = self.settings.choose(pending.gesture, |kind| match kind {
-            EffectKind::Release | EffectKind::Rejoin => paired_yank.is_none_or(|pair| pair == kind),
-            EffectKind::Comet | EffectKind::Shadow => from.1 == to.1,
-            EffectKind::Pages => rolling.is_none(),
+            EffectKind::Release | EffectKind::Rejoin | EffectKind::GravityReturn => {
+                paired_yank.is_none_or(|pair| pair == kind)
+            }
+            EffectKind::Comet | EffectKind::Shadow | EffectKind::Grapple => from.1 == to.1,
+            EffectKind::Pages | EffectKind::Etching => rolling.is_none(),
             EffectKind::Relay => relay,
             EffectKind::Fountain => !relay,
             _ => true,
@@ -267,6 +283,7 @@ impl Spark {
             rolling.unwrap_or(0.0),
         )?;
         match kind {
+            EffectKind::GravityWell => self.paired_yank = Some(EffectKind::GravityReturn),
             EffectKind::Slash => self.paired_yank = Some(EffectKind::Rejoin),
             EffectKind::Swallow => self.paired_yank = Some(EffectKind::Release),
             _ => {}
@@ -551,7 +568,8 @@ impl Overlay for Spark {
                     pending.gesture,
                     Gesture::CutWord | Gesture::Yank | Gesture::Complete
                 ) || (pending.gesture == Gesture::History
-                    && self.settings.enabled(EffectKind::TapeSeek))
+                    && (self.settings.enabled(EffectKind::TapeSeek)
+                        || self.settings.enabled(EffectKind::Etching)))
                 {
                     pending.prefix = Some(CellSpan::capture(screen.grid(), pending.gesture));
                 }
@@ -695,6 +713,10 @@ mod tests {
         let short = "$ cd ";
         let long = "$ cd \x1b[32;44m水e\u{301}xyz\x1b[0m";
         for (kind, key, old, new, caret, next_caret) in [
+            (EffectKind::GravityWell, &b"\x17"[..], long, short, 12, 6),
+            (EffectKind::GravityReturn, &b"\x19"[..], short, long, 6, 12),
+            (EffectKind::Inkbrush, &b"\t"[..], short, long, 6, 12),
+            (EffectKind::Etching, &b"\x1b[A"[..], short, long, 6, 6),
             (EffectKind::Slash, &b"\x17"[..], long, short, 12, 6),
             (EffectKind::Rejoin, &b"\x19"[..], short, long, 6, 12),
             (EffectKind::Overprint, &b"\t"[..], short, long, 6, 12),
@@ -741,7 +763,7 @@ mod tests {
                 assert_eq!(older, key == b"\x1b[A");
             }
             let start = cx.now;
-            for ms in (0..=460).step_by(16) {
+            for ms in (0..=752).step_by(16) {
                 display.consume(&out);
                 let underlying = cx.screen.as_ref().unwrap().grid();
                 for x in 7..10 {

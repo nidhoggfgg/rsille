@@ -69,6 +69,10 @@ impl Frame {
         let (x, y) = stroke.to;
         let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
+            Effect::Gravity { span, returning } => self.gravity(span, *returning, t, screen),
+            Effect::Inkbrush(span) => self.inkbrush(span, t, screen),
+            Effect::Etching { span, width } => self.etching(span, *width, t, screen),
+            Effect::Grapple => brush.on_blank(screen).grapple(stroke.from.0, x, t),
             Effect::Ember => self.ember(stroke, t, screen),
             Effect::Slash(span) => self.slash(span, t, false, screen),
             Effect::Rejoin(span) => self.slash(span, 1.0 - t, true, screen),
@@ -299,6 +303,171 @@ impl Frame {
                     if step == 2 || step == 3 { PEARL } else { ICE },
                     1.0,
                 );
+            }
+        }
+    }
+
+    fn gravity(
+        &mut self,
+        span: &CellSpan,
+        returning: bool,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+    ) {
+        let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
+        let (cx, cy) = span.point(0, cols);
+        // Put the core just off the edit line so the real caret remains visible.
+        let core_y = [cy.checked_sub(1), cy.checked_add(1)]
+            .into_iter()
+            .flatten()
+            .find(|&row| Self::blank_run(screen, cx, row, 1))
+            .unwrap_or(cy);
+        let time = if returning { 1.0 - t } else { t };
+        let mut brush = Brush::new(self, (cx, core_y), cols, rows, 0.0).on_blank(screen);
+        let radius = 1.0 + 6.0 * (PI * time).sin();
+        for i in 0..36 {
+            let angle = i as f32 * TAU / 36.0 + 5.0 * time;
+            brush.dot(
+                (radius * angle.cos(), 0.45 * radius * angle.sin()),
+                VIOLET,
+                time.min(0.8),
+            );
+        }
+        brush.star((0.0, 0.0), 2.8 * time, PEARL);
+        if returning && time > 0.02 {
+            for (i, _) in span
+                .cells
+                .iter()
+                .enumerate()
+                .filter(|(_, cell)| cell.has_contents())
+            {
+                let (x, y) = span.point(i, cols);
+                self.ink(x, y, Glyph::Block(' '), VIOLET, 1.0);
+            }
+        }
+        for (i, cell) in span.cells.iter().enumerate() {
+            if !cell.has_contents() || cell.is_wide_continuation() || cell.contents() == " " {
+                continue;
+            }
+            let (x, y) = span.point(i, cols);
+            let lag = 0.18 * i as f32 / span.cells.len() as f32;
+            let u = ((time - lag) / (0.87 - lag)).clamp(0.0, 1.0);
+            if u >= 1.0 {
+                continue;
+            }
+            let angle = 1.25 * TAU * u + i as f32 * 0.8;
+            let orbit = (PI * u).sin();
+            let ghost_x =
+                (f32::from(x) + (f32::from(cx) - f32::from(x)) * u + 3.5 * orbit * angle.cos())
+                    .round();
+            let ghost_y =
+                (f32::from(y) + (f32::from(core_y) - f32::from(y)) * u + 1.8 * orbit * angle.sin())
+                    .round();
+            if ghost_x < 0.0
+                || ghost_y < 0.0
+                || ghost_y >= f32::from(rows)
+                || ghost_x + u8::from(cell.is_wide()) as f32 >= f32::from(cols)
+            {
+                continue;
+            }
+            let pos = (ghost_x as u16, ghost_y as u16);
+            if pos == (x, y)
+                || Self::blank_run(screen, pos.0, pos.1, if cell.is_wide() { 2 } else { 1 })
+                || (returning && pos.1 == y && pos.0 >= cx && pos.0 <= x)
+            {
+                self.ink(
+                    pos.0,
+                    pos.1,
+                    Glyph::Echo(cell.clone()),
+                    if i % 3 == 0 { PEARL } else { ICE },
+                    1.0 - 0.35 * u,
+                );
+            }
+        }
+    }
+
+    fn inkbrush(&mut self, span: &CellSpan, t: f32, screen: &rsille_overlay::vt100::Screen) {
+        let (rows, cols) = screen.size();
+        let (rows, cols) = (rows.get(), cols.get());
+        let length = span.cells.len();
+        // A single completed glyph gets a dab of wet ink instead of a long flourish.
+        if length == 1 + usize::from(span.cells[0].is_wide()) {
+            let (x, y) = span.point(0, cols);
+            if t < 0.20 {
+                self.ink(x, y, Glyph::Block('⣶'), [218, 204, 171], 1.0);
+            } else if t < 0.70 {
+                self.ink(x, y, Glyph::Tint, PEARL, 1.0);
+            }
+            return;
+        }
+        let head = (length + 3) as f32 * (1.0 - (1.0 - t).powi(2));
+        for (i, cell) in span.cells.iter().enumerate() {
+            if !cell.has_contents() || cell.is_wide_continuation() {
+                continue;
+            }
+            let (x, y) = span.point(i, cols);
+            let behind = head - i as f32;
+            if behind < 0.0 {
+                self.ink(x, y, Glyph::Block(' '), PEARL, 1.0);
+            } else if behind < 2.5 {
+                // A loaded brush at the leading edge splits into dry bristles in its wake.
+                let grain = if behind < 0.8 {
+                    '⣿'
+                } else if i % 2 == 0 {
+                    '⠿'
+                } else {
+                    '⣒'
+                };
+                self.ink(x, y, Glyph::Block(grain), [218, 204, 171], 1.0);
+            } else if behind < 4.5 {
+                self.ink(x, y, Glyph::Tint, PEARL, 1.0);
+            }
+        }
+        let (x, y) = span.point((head as usize).min(length - 1), cols);
+        let mut brush = Brush::new(self, (x, y), cols, rows, t).on_blank(screen);
+        let flick = (head - length as f32 + 1.0).clamp(0.0, 3.0);
+        brush.filament(14, [230, 115, 83], |u| {
+            (3.0 * u * flick, 1.0 + u * u * (3.0 + flick))
+        });
+    }
+
+    fn etching(
+        &mut self,
+        span: &CellSpan,
+        width: usize,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+    ) {
+        let cols = screen.size().1.get();
+        // Fixed thresholds keep the paper grain still as its density changes.
+        const GRAIN: [usize; 8] = [0, 4, 6, 2, 3, 7, 5, 1];
+        for i in 0..width {
+            let (x, y) = span.point(i, cols);
+            let old = span.cells.get(i);
+            let new = screen.cell(y, x);
+            let age = (t - 0.17 * i as f32 / width as f32) / 0.83;
+            if age < 0.17 {
+                match old {
+                    Some(cell) if cell.is_wide_continuation() => {}
+                    Some(cell) if cell.has_contents() => {
+                        self.ink(x, y, Glyph::Echo(cell.clone()), PEARL, 0.95)
+                    }
+                    _ => self.ink(x, y, Glyph::Block(' '), PEARL, 1.0),
+                }
+            } else if age < 0.83
+                && (old.is_some_and(|c| c.has_contents()) || new.is_some_and(|c| c.has_contents()))
+            {
+                let density = (8.0 * ((age - 0.50).abs() / 0.33)).round() as usize;
+                let mut grain = Pixel::new();
+                for (j, &threshold) in GRAIN.iter().enumerate() {
+                    if (threshold + i * 3) % 8 <= density {
+                        grain.set((j % 2) as i32, (j / 2) as i32);
+                    }
+                }
+                self.ink(x, y, Glyph::Block(grain.to_char()), [213, 213, 202], 0.95);
+            } else if age >= 0.83 {
+                self.ink(x, y, Glyph::Tint, PEARL, 0.94);
             }
         }
     }
@@ -557,6 +726,7 @@ struct Brush<'a> {
     origin: Dot,
     vertical: f32,
     exposure: f32,
+    blank_only: Option<&'a rsille_overlay::vt100::Screen>,
 }
 
 impl<'a> Brush<'a> {
@@ -568,8 +738,14 @@ impl<'a> Brush<'a> {
             rows,
             origin: (2.0 * f32::from(x) + 0.5, 4.0 * f32::from(y) + 1.5),
             vertical: if up { -1.0 } else { 1.0 },
+            blank_only: None,
             exposure: (1.0 - t.powi(3)).max(0.0),
         }
+    }
+
+    fn on_blank(mut self, screen: &'a rsille_overlay::vt100::Screen) -> Self {
+        self.blank_only = Some(screen);
+        self
     }
 
     fn dot(&mut self, (x, y): Dot, color: Color, intensity: f32) {
@@ -580,6 +756,9 @@ impl<'a> Brush<'a> {
             || x >= i32::from(self.cols) * 2
             || y < 0
             || y >= i32::from(self.rows) * 4
+            || self
+                .blank_only
+                .is_some_and(|s| !Frame::blank_run(s, (x / 2) as u16, (y / 4) as u16, 1))
             || light < 0.07
         {
             return;
@@ -616,6 +795,30 @@ impl<'a> Brush<'a> {
             }
         }
         self.dot((x, y), PEARL, 1.0);
+    }
+
+    fn grapple(&mut self, from: u16, to: u16, t: f32) {
+        let start = 2.0 * (f32::from(from) - f32::from(to));
+        let hook = (t / 0.28).min(1.0);
+        let pull = ((t - 0.44) / 0.40).clamp(0.0, 1.0);
+        let slack =
+            (1.0 - ((t - 0.28) / 0.16).clamp(0.0, 1.0)) * start.abs().mul_add(0.10, 2.0).min(8.0);
+        let handle = start * (1.0 - pull * pull);
+        let tip = start * (1.0 - hook);
+        let bounce = 2.0 * (PI * ((t - 0.84) / 0.16).clamp(0.0, 1.0)).sin();
+        let steps = ((handle - tip).abs() as usize).clamp(6, 200);
+        self.filament(steps, ICE, |u| {
+            (
+                handle + (tip - handle) * u,
+                3.0 + slack * (PI * u).sin() + bounce,
+            )
+        });
+        self.filament(7, PEARL, |u| {
+            (tip + start.signum() * 2.5 * u, 3.0 + bounce + 3.5 * u)
+        });
+        if t >= 0.28 {
+            self.star((handle, 3.0 + bounce), 2.0, AMBER);
+        }
     }
 
     fn relay(&mut self, hits: &[u16], cursor: u16, t: f32) {
