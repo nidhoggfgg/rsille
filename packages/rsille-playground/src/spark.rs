@@ -96,17 +96,16 @@ impl Pending {
 }
 
 impl Gesture {
-    fn effect(self, span: Option<CellSpan>) -> Option<Effect> {
+    fn effect(self, span: Option<CellSpan>, from: Point, to: Point) -> Option<Effect> {
         Some(match self {
-            Self::Jump => {
-                if fastrand::bool() {
-                    Effect::Comet
-                } else {
-                    Effect::Shadow
-                }
-            }
+            Self::Jump if from.1 != to.1 => Effect::Portals,
+            Self::Jump => match fastrand::u8(0..3) {
+                0 => Effect::Portals,
+                1 => Effect::Comet,
+                _ => Effect::Shadow,
+            },
             Self::CutWord => Effect::Swallow(span?),
-            Self::Complete => Effect::Highlight(span?),
+            Self::Complete => Effect::Zipper(span?),
             Self::Yank => Effect::Release(span?),
             Self::Type => Effect::Fountain,
             Self::Backspace => Effect::Vortex,
@@ -123,8 +122,9 @@ enum Effect {
     Relay(Vec<u16>),
     Swallow(CellSpan),
     Release(CellSpan),
-    Highlight(CellSpan),
+    Zipper(CellSpan),
     Comet,
+    Portals,
     Shadow,
     Fountain,
     Vortex,
@@ -140,9 +140,10 @@ impl Effect {
         Duration::from_millis(match self {
             Self::Relay(_) => 300,
             Self::Swallow(s) | Self::Release(s) => 260 + 15 * s.cells.len().min(36) as u64,
-            Self::Highlight(s) => 150 + 15 * s.cells.len().min(32) as u64,
+            Self::Zipper(s) => 290 + 16 * s.cells.len().min(32) as u64,
             Self::Fountain => 340,
             Self::Comet => 310,
+            Self::Portals => 1200,
             Self::Shadow => 560,
             Self::Vortex | Self::Shatter => 340,
             Self::Ripples => 400,
@@ -416,7 +417,7 @@ impl Overlay for Spark {
                     let span = pending
                         .prefix
                         .and_then(|before| before.edit(screen.grid(), pending.gesture));
-                    pending.gesture.effect(span)
+                    pending.gesture.effect(span, from, to)
                 };
                 if matches!(effect, Some(Effect::Fountain)) && from.1 == to.1 {
                     self.strokes

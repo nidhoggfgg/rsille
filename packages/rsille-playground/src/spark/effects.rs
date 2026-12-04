@@ -60,19 +60,14 @@ impl Frame {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
         let (x, y) = stroke.to;
-        let up = y >= 3 || y >= rows - 1 - y;
-        let mut brush = Brush {
-            frame: self,
-            cols,
-            rows,
-            origin: (2.0 * f32::from(x) + 0.5, 4.0 * f32::from(y) + 1.5),
-            vertical: if up { -1.0 } else { 1.0 },
-            // Keep the last few dots visible through the decay, then extinguish.
-            exposure: (1.0 - t.powi(3)).max(0.0),
-        };
+        let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
             Effect::Relay(hits) => brush.relay(hits, x, t),
-            Effect::Highlight(span) => self.highlight(span, t, cols),
+            Effect::Zipper(span) => self.zipper(span, t, screen),
+            Effect::Portals => {
+                self.portal(stroke.from, cols, rows, t, false);
+                self.portal(stroke.to, cols, rows, t, true);
+            }
             Effect::Swallow(span) => self.chomp(span, true, t, screen),
             Effect::Release(span) => self.chomp(span, false, t, screen),
             Effect::Fountain => brush.fountain(t, (x % 5) as f32 * 0.09),
@@ -101,23 +96,107 @@ impl Frame {
         );
     }
 
-    fn highlight(&mut self, span: &CellSpan, t: f32, cols: u16) {
-        let head = ((span.cells.len() - 1) as f32 * t).round() as usize;
-        for i in head.saturating_sub(7)..=head {
-            let cell = &span.cells[i];
-            if !cell.has_contents() {
-                continue;
-            }
+    fn zipper(&mut self, span: &CellSpan, t: f32, screen: &rsille_overlay::vt100::Screen) {
+        let cols = screen.size().1.get();
+        let blank = |row, x| {
+            screen.cell(row, x).is_some_and(|c| {
+                !c.is_wide_continuation() && (!c.has_contents() || c.contents() == " ")
+            })
+        };
+        let last = span.cells.len() - 1;
+        // Start the slider before the span so even a single tooth travels inward.
+        const OPEN: f32 = 6.0;
+        let slider = (t / 0.76).min(1.0) * (last as f32 + OPEN) - OPEN;
+        let head = slider.max(0.0) as usize;
+        let light = 1.0 - t.powi(4);
+        for i in head.saturating_sub(7)..=(head + OPEN as usize).min(last) {
             let (x, y) = span.point(i, cols);
-            let lag = (head - i).saturating_sub(usize::from(cell.is_wide()));
-            let color = if lag == 0 { PEARL } else { VIOLET };
-            self.ink(
-                x,
-                y,
-                Glyph::Tint,
-                color,
-                (1.0 - t.powi(4)) / (1.0 + 0.22 * lag as f32),
-            );
+            let ahead = i as f32 - slider;
+            if ahead <= 0.0 {
+                let cell = &span.cells[i];
+                if cell.has_contents() {
+                    let lag = head.saturating_sub(i + usize::from(cell.is_wide()));
+                    let tint = if lag == 0 { PEARL } else { VIOLET };
+                    self.ink(x, y, Glyph::Tint, tint, light / (1.0 + 0.22 * lag as f32));
+                }
+            } else {
+                // Two staggered rows of hooked teeth funnel into the text baseline.
+                let gap = (ahead / OPEN).min(1.0) * 9.0;
+                for (side, tip) in [(-1.0, 0), (1.0, 1)] {
+                    let dot_y = (4.0 * f32::from(y) + 1.5 + side * gap).round() as i32;
+                    let Ok(row) = u16::try_from(dot_y.div_euclid(4)) else {
+                        continue;
+                    };
+                    if row == y || !blank(row, x) {
+                        continue;
+                    }
+                    let h = 3 - dot_y.rem_euclid(4);
+                    let mut tooth = Pixel::new();
+                    tooth
+                        .set(tip, h)
+                        .set(tip, (h + side as i32).clamp(0, 3))
+                        .set(1 - tip, h);
+                    self.ink(x, row, Glyph::Dots(tooth), ICE, light * (1.0 - 0.035 * gap));
+                }
+            }
+        }
+        if t >= 0.76 {
+            let (x, y) = span.point(last, cols);
+            for row in [y.checked_sub(1), y.checked_add(1)].into_iter().flatten() {
+                if blank(row, x) {
+                    self.ink(x, row, Glyph::Block('✦'), PEARL, light);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn portal(&mut self, (cx, cy): Point, cols: u16, rows: u16, t: f32, arrival: bool) {
+        let phase = if arrival { (t - 0.22) / 0.78 } else { t / 0.86 };
+        if !(0.0..1.0).contains(&phase) {
+            return;
+        }
+        // Open quickly, hold the full silhouette, then dim while the rim contracts.
+        let opening = 1.0 - (1.0 - (phase / 0.20).min(1.0)).powi(2);
+        let closing = ((phase - 0.62) / 0.38).clamp(0.0, 1.0);
+        let radius = 1.3 + 5.0 * opening * (1.0 - 0.55 * closing * closing);
+        let light = 1.0 - closing * closing * (3.0 - 2.0 * closing);
+        let side = if cx < cols / 2 { 1.0 } else { -1.0 };
+        let pearl = side * 8.0 * if arrival { phase } else { 1.0 - phase };
+        let rim = if arrival {
+            [116, 255, 198]
+        } else {
+            [205, 158, 255]
+        };
+
+        // Center the ellipse on the cursor baseline, clipping its rim at screen edges.
+        let half_width = radius * 0.64;
+        let half_height = radius * 0.90;
+        for y in cy.saturating_sub(1)..=cy.saturating_add(1).min(rows - 1) {
+            let row_offset = 4.0 * (f32::from(cy) - f32::from(y));
+            for x in cx.saturating_sub(4)..=cx.saturating_add(4).min(cols - 1) {
+                let mut dots = Pixel::new();
+                let mut color = rim;
+                for col in 0..2 {
+                    let dx = 2.0 * (f32::from(x) - f32::from(cx)) + col as f32 - 0.5;
+                    for h in 0..4 {
+                        let dy = row_offset + h as f32 - 1.5;
+                        if dy.abs() < 1.0 && (dx - pearl).abs() <= 0.90 {
+                            dots.set(col, h);
+                            color = PEARL;
+                        } else if (dx / half_width).powi(2) + (dy / half_height).powi(2) <= 1.0
+                            && (dx / (half_width * 0.64)).powi(2)
+                                + (dy / (half_height * 0.72)).powi(2)
+                                >= 1.0
+                        {
+                            dots.set(col, h);
+                        }
+                    }
+                }
+                if dots != Pixel::new() {
+                    self.ink(x, y, Glyph::Block(dots.to_char()), color, light);
+                }
+            }
         }
     }
 
@@ -244,7 +323,19 @@ struct Brush<'a> {
     exposure: f32,
 }
 
-impl Brush<'_> {
+impl<'a> Brush<'a> {
+    fn new(frame: &'a mut Frame, (x, y): Point, cols: u16, rows: u16, t: f32) -> Self {
+        let up = y >= 3 || y >= rows - 1 - y;
+        Self {
+            frame,
+            cols,
+            rows,
+            origin: (2.0 * f32::from(x) + 0.5, 4.0 * f32::from(y) + 1.5),
+            vertical: if up { -1.0 } else { 1.0 },
+            exposure: (1.0 - t.powi(3)).max(0.0),
+        }
+    }
+
     fn dot(&mut self, (x, y): Dot, color: Color, intensity: f32) {
         let x = (self.origin.0 + x).round() as i32;
         let y = (self.origin.1 + self.vertical * y).round() as i32;
@@ -479,6 +570,89 @@ mod tests {
     use rsille_overlay::Screen;
 
     #[test]
+    fn portals_light_the_departure_before_the_arrival_without_a_connecting_trail() {
+        let shell = Screen::new(8, 60, (1, 1)).unwrap();
+        let stroke = Stroke {
+            from: (1, 0),
+            to: (58, 7),
+            start: std::time::Instant::now(),
+            effect: Effect::Portals,
+        };
+        for (t, departure, arrival) in [
+            (0.2, true, false),
+            (0.5, true, true),
+            (0.75, true, true),
+            (0.92, false, true),
+        ] {
+            let mut frame = Frame::default();
+            frame.paint(&stroke, t, shell.grid());
+            let points: Vec<_> = frame.cells().map(|(p, _, _)| p).collect();
+            assert!(points
+                .iter()
+                .all(|&(x, y)| (x < 8 && y <= 1) || (x > 51 && (6..=7).contains(&y))));
+            assert_eq!(points.iter().any(|&(x, y)| x < 8 && y < 4), departure);
+            assert_eq!(points.iter().any(|&(x, y)| x > 51 && y > 3), arrival);
+        }
+    }
+
+    #[test]
+    fn arrival_portal_holds_its_three_row_rim_before_fading() {
+        for ms in [500, 800, 1080] {
+            let t = ms as f32 / Effect::Portals.lifetime().as_millis() as f32;
+            let mut frame = Frame::default();
+            frame.portal((12, 1), 24, 3, t, true);
+            let rim = &frame.cells[&(0, 12)];
+            if ms <= 800 {
+                assert!(frame.cells.contains_key(&(1, 10)) && frame.cells.contains_key(&(1, 14)));
+                assert!(frame.cells.keys().all(|&(_, x)| (10..=14).contains(&x)));
+                assert!(frame.cells.contains_key(&(0, 12)) && frame.cells.contains_key(&(2, 12)));
+                assert_eq!(rim.light, 1.0);
+            } else {
+                assert!(rim.light > 0.1 && rim.light < 0.8);
+            }
+        }
+    }
+
+    #[test]
+    fn even_a_single_completed_letter_draws_both_teeth_inward() {
+        let mut shell = Screen::new(7, 20, (1, 1)).unwrap();
+        shell.feed(b"\x1b[4;1Hcd p");
+        let before = CellSpan::before_cursor(shell.grid());
+        shell.feed(b"/");
+        let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
+        for (t, rows) in [(0.0, [1, 5]), (0.5, [2, 4])] {
+            let mut frame = Frame::default();
+            frame.zipper(&span, t, shell.grid());
+            let teeth: Vec<_> = frame
+                .cells()
+                .filter_map(|((x, y), glyph, _)| {
+                    assert_eq!(x, 4);
+                    matches!(glyph, Glyph::Dots(_)).then_some(y)
+                })
+                .collect();
+            assert_eq!(teeth, rows);
+        }
+        let mut closed = Frame::default();
+        closed.zipper(&span, 0.8, shell.grid());
+        assert!(matches!(closed.cells[&(3, 4)].glyph, Glyph::Tint));
+    }
+
+    #[test]
+    fn zipper_clasps_at_the_end_of_a_wrapped_wide_completion() {
+        let mut shell = Screen::new(4, 8, (1, 1)).unwrap();
+        shell.feed(b"abcde");
+        let before = CellSpan::before_cursor(shell.grid());
+        shell.feed("def水".as_bytes());
+        let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
+        let mut frame = Frame::default();
+        frame.zipper(&span, 0.80, shell.grid());
+        // The text above 水 occupies the first row. The clasp falls below it.
+        assert!(matches!(frame.cells[&(2, 1)].glyph, Glyph::Block('✦')));
+        assert!(matches!(frame.cells[&(1, 0)].glyph, Glyph::Tint));
+        assert!(!frame.cells.contains_key(&(1, 1))); // wide continuation
+    }
+
+    #[test]
     fn completion_tints_only_letters_and_yank_reveals_them_behind_the_emoji() {
         let mut shell = Screen::new(3, 24, (1, 1)).unwrap();
         shell.feed(b"say ");
@@ -487,11 +661,15 @@ mod tests {
         let screen = shell.grid();
         let span = before.edit(screen, Gesture::Complete).unwrap();
         let mut flash = Frame::default();
-        flash.highlight(&span, 0.65, 24);
-        assert!(!flash.cells.is_empty());
-        assert!(flash.cells().all(|((x, y), glyph, _)| y == 0
-            && (4..10).contains(&x)
-            && matches!(glyph, Glyph::Tint)));
+        flash.zipper(&span, 0.5, screen);
+        let cells: Vec<_> = flash.cells().collect();
+        assert!(cells.iter().all(|((x, _), _, _)| (4..10).contains(x)));
+        assert!(cells
+            .iter()
+            .any(|((_, y), g, _)| *y == 0 && matches!(g, Glyph::Tint)));
+        assert!(cells
+            .iter()
+            .any(|((_, y), g, _)| *y == 1 && matches!(g, Glyph::Dots(_))));
 
         let mut frame = Frame::default();
         frame.chomp(&span, false, 0.5, screen);
