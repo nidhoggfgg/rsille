@@ -23,6 +23,18 @@ const PEARL: Color = [255, 249, 212];
 
 const FLAP_MS: u64 = 176;
 
+// When neither side fits, use the larger visible space. Ties go below.
+fn prefer_below(row: u16, rows: u16, reach: u16) -> bool {
+    let below = rows - 1 - row;
+    below >= reach || below >= row
+}
+
+fn adjacent_rows(row: u16) -> impl Iterator<Item = u16> {
+    [row.checked_add(1), row.checked_sub(1)]
+        .into_iter()
+        .flatten()
+}
+
 pub(super) fn flipboard_millis(span: &CellSpan) -> u64 {
     // Cap the wave delay so long paths settle promptly.
     FLAP_MS + 22 * span.cells.len().saturating_sub(1).min(20) as u64
@@ -210,9 +222,7 @@ impl Frame {
             let (x, y) = span.point(i, cols);
             let width = if cell.is_wide() { 2 } else { 1 };
             let edge = x.checked_add(1).and_then(|head| {
-                [y.checked_sub(1), y.checked_add(1)]
-                    .into_iter()
-                    .flatten()
+                adjacent_rows(y)
                     .find(|&row| Self::blank_run(screen, head, row, width))
                     .map(|row| (head, row))
             });
@@ -257,11 +267,8 @@ impl Frame {
                 let width = if cell.is_wide() { 2 } else { 1 };
                 let shift = u16::from(t < 0.25);
                 if let Some(plate) = x.checked_add(shift) {
-                    // Prefer the row above, with a lower impression at the top margin.
-                    if let Some(row) = [y.checked_sub(1), y.checked_add(1)]
-                        .into_iter()
-                        .flatten()
-                        .find(|&row| Self::blank_run(screen, plate, row, width))
+                    if let Some(row) =
+                        adjacent_rows(y).find(|&row| Self::blank_run(screen, plate, row, width))
                     {
                         self.ink(plate, row, Glyph::Echo(cell.clone()), MAGENTA, 1.0);
                     }
@@ -348,9 +355,7 @@ impl Frame {
         let (rows, cols) = (rows.get(), cols.get());
         let (cx, cy) = span.point(0, cols);
         // Put the core just off the edit line so the real caret remains visible.
-        let core_y = [cy.checked_sub(1), cy.checked_add(1)]
-            .into_iter()
-            .flatten()
+        let core_y = adjacent_rows(cy)
             .find(|&row| Self::blank_run(screen, cx, row, 1))
             .unwrap_or(cy);
         let time = if returning { 1.0 - t } else { t };
@@ -577,7 +582,7 @@ impl Frame {
         }
         if t >= 0.76 {
             let (x, y) = span.point(last, cols);
-            for row in [y.checked_sub(1), y.checked_add(1)].into_iter().flatten() {
+            for row in adjacent_rows(y) {
                 if blank(row, x) {
                     self.ink(x, row, Glyph::Block('✦'), PEARL, light);
                     break;
@@ -683,10 +688,7 @@ impl Frame {
         let (cy, cx) = screen.cursor_position();
         // Prefer the bite point. When it straddles the cursor, a wide glyph
         // or a soft wrap, perch in two empty cells just above or below it.
-        for row in [Some(y), y.checked_sub(1), y.checked_add(1)]
-            .into_iter()
-            .flatten()
-        {
+        for row in std::iter::once(y).chain(adjacent_rows(y)) {
             let (Some(left), Some(right)) = (screen.cell(row, x), screen.cell(row, x + 1)) else {
                 continue;
             };
@@ -761,13 +763,12 @@ struct Brush<'a> {
 
 impl<'a> Brush<'a> {
     fn new(frame: &'a mut Frame, (x, y): Point, cols: u16, rows: u16, t: f32) -> Self {
-        let up = y >= 3 || y >= rows - 1 - y;
         Self {
             frame,
             cols,
             rows,
             origin: (2.0 * f32::from(x) + 0.5, 4.0 * f32::from(y) + 1.5),
-            vertical: if up { -1.0 } else { 1.0 },
+            vertical: if prefer_below(y, rows, 3) { 1.0 } else { -1.0 },
             blank_only: None,
             exposure: (1.0 - t.powi(3)).max(0.0),
         }
@@ -908,7 +909,7 @@ impl<'a> Brush<'a> {
     }
 
     fn chevron(&mut self, t: f32, direction: f32) {
-        // The arrow rises just above the caret so repeated steps stay legible.
+        // The arrow sits just off the caret so repeated steps stay legible.
         let tip = -2.0 + 5.0 * t;
         for wing in [-1.0, 1.0] {
             self.filament(8, ICE, |s| {
@@ -1037,6 +1038,24 @@ mod tests {
     use super::*;
     use crate::spark::Gesture;
     use rsille_overlay::Screen;
+
+    #[test]
+    fn fountain_prefers_below_and_turns_up_near_the_bottom() {
+        let shell = Screen::new(9, 24, (1, 1)).unwrap();
+        for (row, below) in [(0, true), (5, true), (6, false), (8, false)] {
+            let stroke = Stroke {
+                from: (7, row),
+                to: (8, row),
+                start: std::time::Instant::now(),
+                effect: Effect::Fountain,
+            };
+            let mut frame = Frame::default();
+            frame.paint(&stroke, 0.45, shell.grid());
+            let mut off_line = frame.cells().map(|((_, y), _, _)| y).filter(|&y| y != row);
+            assert!(off_line.next().is_some_and(|y| (y > row) == below));
+            assert!(off_line.all(|y| (y > row) == below));
+        }
+    }
 
     #[test]
     fn portals_light_the_departure_before_the_arrival_without_a_connecting_trail() {

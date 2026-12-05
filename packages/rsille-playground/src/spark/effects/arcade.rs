@@ -156,10 +156,8 @@ impl Frame {
             // A shorter bar cuts the other way on the neighboring blank row.
             let back = t * 1.8 - (1.0 - pos);
             if (0.0..0.35).contains(&back) {
-                if let Some(row) = [y.checked_sub(1), y.checked_add(1)]
-                    .into_iter()
-                    .flatten()
-                    .find(|&r| Self::blank_run(screen, x, r, 1))
+                if let Some(row) =
+                    super::adjacent_rows(y).find(|&r| Self::blank_run(screen, x, r, 1))
                 {
                     self.ink(x, row, Glyph::Block('▄'), [255, 218, 66], 1.0);
                 }
@@ -171,7 +169,7 @@ impl Frame {
 impl Brush<'_> {
     pub(super) fn lightcycle(&mut self, from: Point, to: Point, t: f32) {
         // Coordinates are Braille dots relative to the destination; vertical points
-        // toward the roomier side of the prompt. Keep a dogleg for vertical jumps too.
+        // toward the selected side of the prompt. Keep a dogleg for vertical jumps too.
         let x = 2.0 * (f32::from(from.0) - f32::from(to.0));
         let y = 4.0 * (f32::from(from.1) - f32::from(to.1)) * self.vertical;
         let points = if x.abs() < 4.0 && y != 0.0 {

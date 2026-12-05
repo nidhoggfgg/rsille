@@ -7,7 +7,8 @@ use std::f32::consts::{PI, TAU};
 
 impl Frame {
     pub(super) fn hard_drop(&mut self, span: &CellSpan, t: f32, screen: &Screen) {
-        let cols = screen.size().1.get();
+        let (rows, cols) = screen.size();
+        let cols = cols.get();
         for (i, cell) in span.cells.iter().enumerate() {
             if cell.is_wide_continuation() || cell.contents().trim().is_empty() {
                 continue;
@@ -22,8 +23,8 @@ impl Frame {
                     continue;
                 }
                 let gap = (2.0 * (1.0 - (age / 0.42).powi(2))).ceil() as u16;
-                // At the top margin the piece rises from the row below instead.
-                let row = if y == 0 {
+                // Choose one side for the entire two-row approach.
+                let row = if super::prefer_below(y, rows.get(), 2) {
                     y.checked_add(gap)
                 } else {
                     y.checked_sub(gap)
