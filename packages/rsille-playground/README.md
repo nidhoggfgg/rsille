@@ -18,10 +18,11 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | Command | What happens in your terminal | Works in |
 | --- | --- | --- |
 | [`rsille pet`](deepseek-pet/README.md) | A whale that swims over your shell, reacts to commands, and lets you feed it. | kitty, Ghostty, iTerm2, Rio, WezTerm, foot, Windows Terminal 1.22+ |
-| `rsille watch <source>` | Play a local video or YouTube link over your shell or Neovim. | kitty, Ghostty, iTerm2, Rio, WezTerm (on macOS or Linux) |
+| [`rsille watch <source>`](watch/README.md) | Play a local video or YouTube link over your shell or Neovim. | kitty, Ghostty, iTerm2, Rio, WezTerm (on macOS or Linux) |
 | `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
 | `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
 | `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
+| [`rsille spark`](spark/README.md) | Animate shell edits. Preview and choose effects with `rsille spark config`. | Any terminal |
 | `rsille hud` | Practical draggable HUD over your live shell: folder tree with one-click `cd here`, live command timer & exit badge, task checklist, and quick macros (`Ctrl+]` to exit). | Any terminal |
 | [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, iTerm2, Rio, WezTerm, foot, Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
@@ -90,20 +91,5 @@ cargo run -p rsille-playground -- draw
 ```
 
 To install directly from the current workspace, run `cargo install --path packages/rsille-playground`.
-
-## Watch a video over your shell
-
-Install a Lua-enabled `mpv` on PATH. YouTube also needs `yt-dlp`. On macOS, use `brew install mpv yt-dlp`.
-
-```sh
-rsille watch "./my tutorial.mp4"
-rsille watch 'https://www.youtube.com/watch?v=jNQXAC9IVRw'
-```
-
-Watch opens an interactive shell in the current directory. The video sits in the upper right while you type commands or edit in Neovim. Left-click the picture to pause or resume, and right-click to rewind ten seconds. When playback ends, the picture disappears and your shell stays open. Type `exit` or press `Ctrl+]` to leave the session.
-
-Click the timeline to seek, or drag to preview a time and release to jump there. Scrubbing a paused video keeps it paused. The timeline supports seekable videos with a known duration.
-
-Click `+` or `−` below the picture to switch between five sizes from 160×90 to 960×540. Playback starts at 320×180. You can zoom in while paused to read a frame. Click **▴** to fold the picture into one row while audio continues, then click **▸ Watch** to restore the previous size.
 
 [← Back to rsille Project README](../../README.md)

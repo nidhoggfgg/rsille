@@ -10,6 +10,8 @@ pub struct Screen(Parser<CommandOutput>);
 // when an entire command and the following prompt arrive in the same read.
 #[derive(Default)]
 struct CommandOutput {
+    at_prompt: bool,
+    scrolled_rows: u64,
     first: Option<u16>,
     end: Option<u16>,
 }
@@ -21,7 +23,9 @@ impl vt100::Callbacks for CommandOutput {
         }
         let (row, col) = screen.cursor_position();
         match params {
+            [b"133", b"A", ..] => self.at_prompt = true,
             [b"133", b"C", ..] => {
+                self.at_prompt = false;
                 self.first = Some(row.saturating_add(u16::from(col != 0)));
                 self.end = None;
             }
@@ -32,6 +36,7 @@ impl vt100::Callbacks for CommandOutput {
 
     fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
         if !alternate {
+            self.scrolled_rows += 1;
             for row in [&mut self.first, &mut self.end].into_iter().flatten() {
                 *row = row.saturating_sub(1);
             }
@@ -68,6 +73,36 @@ impl Screen {
         self.0.process(bytes);
     }
 
+    /// Append a physical scroll after child output and replay it on this grid.
+    /// In-band prompt/exec marks keep buffered command output in PTY order.
+    pub(super) fn reserve_prompt_rows(&mut self, margin: u16, out: &mut Vec<u8>) {
+        let grid = self.grid();
+        let (row, col) = grid.cursor_position();
+        let (rows, cols) = grid.size();
+        if !self.0.callbacks().at_prompt || grid.alternate_screen() || col >= cols.get() {
+            // An explicit cursor move would cancel a pending right-edge wrap.
+            return;
+        }
+        let available = rows.get() - 1 - row;
+        if available >= margin {
+            return;
+        }
+        // Keep the start of a long, soft-wrapped input accessible to its editor.
+        let mut first = row;
+        while first > 0 && grid.row_wrapped(first - 1) {
+            first -= 1;
+        }
+        let shift = (margin - available).min(first);
+        if shift == 0 {
+            return;
+        }
+        let start = out.len();
+        write!(out, "\x1b[{};1H", rows.get()).unwrap();
+        out.extend(std::iter::repeat_n(b'\n', usize::from(shift)));
+        write!(out, "\x1b[{};{}H", row + 1 - shift, col + 1).unwrap();
+        self.feed(&out[start..]);
+    }
+
     /// Apply bytes the overlay deliberately wrote into the child's grid (for
     /// example erasing a character), keeping the child's cursor and pen.
     // Do not disturb the child's DECSC save slot by injecting another
@@ -84,6 +119,11 @@ impl Screen {
     /// The underlying emulator, for reading cells and contents.
     pub fn grid(&self) -> &vt100::Screen {
         self.0.screen()
+    }
+
+    /// Number of rows scrolled off the main grid, for anchoring visible text across redraws.
+    pub fn scrolled_rows(&self) -> u64 {
+        self.0.callbacks().scrolled_rows
     }
 
     /// Visible zero-based rows of the latest marked command. After it exits,
@@ -225,6 +265,25 @@ mod tests {
         }
         assert_eq!(at(&dest, 2).contents(), "+");
         assert_eq!(at(&dest, 10).contents(), "!");
+    }
+
+    #[test]
+    fn oversized_prompt_margin_preserves_wraps_and_the_editable_line() {
+        let mut screen = Screen::new(4, 6, (1, 3)).unwrap();
+        screen.feed(b"\x1b]133;A\x07$ 1234");
+        let mut out = Vec::new();
+        screen.reserve_prompt_rows(3, &mut out);
+        assert!(out.is_empty(), "keep the pending right-edge wrap");
+        screen.feed(b"5");
+        screen.reserve_prompt_rows(0, &mut out);
+        assert!(out.is_empty());
+        screen.reserve_prompt_rows(u16::MAX, &mut out);
+        assert_eq!(screen.grid().cursor_position(), (1, 1));
+        assert_eq!(screen.grid().contents().trim_end(), "$ 12345");
+        assert_eq!(screen.scrolled_rows(), 2);
+        out.clear();
+        screen.reserve_prompt_rows(u16::MAX, &mut out);
+        assert!(out.is_empty(), "keep the wrapped command visible");
     }
 
     #[test]

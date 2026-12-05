@@ -6,6 +6,8 @@ mod function_plotter;
 mod hud;
 mod jellyfish;
 mod launcher;
+#[cfg(unix)]
+mod spark;
 mod voxel;
 mod watch;
 
@@ -48,6 +50,12 @@ enum Experience {
     Desk {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
+    },
+    /// Animate shell edits, cursor movement, and history recall at your prompt
+    #[cfg(unix)]
+    Spark {
+        #[command(subcommand)]
+        command: Option<spark::Command>,
     },
     /// Floating live shell HUD with directory tree, task checklist, command timer & macros
     Hud {
@@ -95,6 +103,11 @@ impl Experience {
             Self::Voxel { args } => voxel::run(&args),
             Self::Clockwork { args } => clockwork::run(&args),
             Self::Desk { args } => desk::run(&args),
+            #[cfg(unix)]
+            Self::Spark { command } => {
+                require_terminal()?;
+                Ok(spark::run(command)?)
+            }
             Self::Hud { options } => options.run(),
             Self::Pet {
                 character: PetCharacter::Deepseek,

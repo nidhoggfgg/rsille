@@ -19,6 +19,7 @@ function __rsille_overlay_done --on-event fish_postexec
 end
 
 function __rsille_overlay_prompt --on-event fish_prompt --on-event fish_cancel
+    @{PROMPT_START}@
     __rsille_overlay_send p
 end
 

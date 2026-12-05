@@ -32,6 +32,7 @@ __rsille_overlay_prompt() {
     @{OUTPUT_END}@
     __rsille_overlay_send "d$result"
   fi
+  @{PROMPT_START}@
   __rsille_overlay_send p
   return $result
 }

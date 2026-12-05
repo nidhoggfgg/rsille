@@ -1,4 +1,4 @@
-//! Run the pet over a real fish session through a PTY and read its speech.
+//! Exercise playground overlays over live shells in a PTY.
 #![cfg(unix)]
 
 use rsille_overlay::vt100;
@@ -18,6 +18,7 @@ struct Terminal {
     grid: vt100::Parser,
     pid: i32,
     seen: Vec<u8>,
+    queried_kitty_keyboard: bool,
 }
 
 impl Terminal {
@@ -74,6 +75,7 @@ impl Terminal {
             grid: vt100::Parser::new(ROWS.try_into().unwrap(), COLS.try_into().unwrap(), 0),
             pid,
             seen: Vec::new(),
+            queried_kitty_keyboard: false,
         }
     }
 
@@ -100,6 +102,7 @@ impl Terminal {
                 .iter()
                 .find(|(q, _)| self.seen[pos..].starts_with(q))
             {
+                self.queried_kitty_keyboard |= *query == b"\x1b[?u";
                 self.master.write_all(reply).unwrap();
                 pos += query.len();
                 consumed = pos;
@@ -421,5 +424,400 @@ fn pet_scrolls_shell_history_and_hands_the_wheel_to_neovim() {
     term.master.write_all(b":qa!\r").unwrap();
     term.wait_for_any("shell prompt after editor exits", &["pet-shell$"]);
     term.master.write_all(b"exit\r").unwrap();
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn spark_config_previews_saves_cancels_and_restores_an_override() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("rsille/spark.toml");
+    // A picker works even when the user's shell cannot be spawned.
+    let open = || Terminal::spawn(&["spark", "config"], "/no-shell", home.path(), &[]);
+    let mut picker = open();
+    picker.wait_for_any("effects", &["Typing [x] scope"]);
+    picker.master.write_all(b"\x1b[6~").unwrap();
+    picker.wait_for_any("one page down", &["Spark effects 17/"]);
+    picker.master.write_all(b"\x1b[5~").unwrap();
+    picker.wait_for_any("first page", &["Spark effects 1/"]);
+    picker.type_slowly(b" +q");
+    assert_eq!(picker.exit_status(), 0);
+    assert!(!path.exists());
+
+    let mut picker = open();
+    picker.wait_for_any("effects", &["Typing [ ] fountain"]);
+    picker.type_slowly(b"j jj +++-\r");
+    assert_eq!(picker.exit_status(), 0);
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("bottom_margin = 2"));
+    assert!(saved.contains("scope = false") && saved.contains("fountain = true"));
+
+    if let Some(shell) = find("zsh") {
+        std::fs::write(home.path().join(".zshrc"), "PROMPT='SPARK> '\n").unwrap();
+        let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &[]);
+        term.wait_for_any("spark prompt", &["SPARK>"]);
+        expect_spark(&mut term, b"a", [94, 238, 177]);
+        term.master.write_all(&[0x1d]).unwrap();
+        assert_eq!(term.exit_status(), 0);
+    }
+
+    let mut picker = open();
+    picker.wait_for_any("saved effect", &["Typing [ ] scope *"]);
+    picker.type_slowly(b"jjjr\r");
+    assert_eq!(picker.exit_status(), 0);
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(!saved.contains("scope"));
+    assert!(saved.contains("fountain = true"));
+}
+
+#[test]
+fn spark_keeps_margin_for_wrapped_input_and_releases_it_for_commands() {
+    for shell in ["bash", "fish", "zsh"] {
+        let Some(exe) = find(shell) else { continue };
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        std::fs::create_dir(path.join("rsille")).unwrap();
+        std::fs::write(path.join("rsille/spark.toml"), "bottom_margin = 3\n").unwrap();
+        std::fs::write(path.join(".bashrc"), "PS1='SPARK> '\n").unwrap();
+        std::fs::write(path.join(".zshrc"), "PROMPT='SPARK> '\n").unwrap();
+        std::fs::create_dir(path.join("fish")).unwrap();
+        std::fs::write(
+            path.join("fish/config.fish"),
+            "set -g fish_greeting\nfunction fish_prompt; printf 'SPARK> '; end\n",
+        )
+        .unwrap();
+        let mut term = Terminal::spawn(&["spark"], &exe, path, &["LANG=en_US.UTF-8"]);
+        term.wait_for_any("first prompt", &["SPARK>"]);
+        let wait_row = |term: &mut Terminal, row: u16, text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                term.pump();
+                let grid = term.grid.screen();
+                if grid.cursor_position().0 == row
+                    && grid
+                        .rows(0, COLS)
+                        .nth(usize::from(row))
+                        .unwrap()
+                        .contains(text)
+                {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{shell}: expected {text} at row {row}, cursor {:?}\n{}",
+                    grid.cursor_position(),
+                    grid.contents()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        term.master
+            .write_all(b"sh -c 'seq 45; printf READY; read x'\r")
+            .unwrap();
+        wait_row(&mut term, ROWS - 1, "READY");
+        term.master.write_all(b"\r").unwrap();
+        let prompt_row = ROWS - 4;
+        wait_row(&mut term, prompt_row, "SPARK>");
+        let arg = format!("{}TAIL", "x".repeat(usize::from(COLS) + 8));
+        write!(term.master, "echo {arg}").unwrap();
+        wait_row(&mut term, prompt_row, "TAIL");
+        assert!(
+            term.grid
+                .screen()
+                .rows(0, COLS)
+                .nth(usize::from(prompt_row - 1))
+                .unwrap()
+                .contains("SPARK> echo"),
+            "{shell}: {}",
+            term.grid.screen().contents()
+        );
+        term.master.write_all(b"\r").unwrap();
+        wait_row(&mut term, prompt_row, "SPARK>");
+        assert!(term.grid.screen().contents().contains(&arg));
+        term.master
+            .write_all(b"sh -c 'tput smcup; tput cup 29 0; printf FULL; read x; tput rmcup'\r")
+            .unwrap();
+        wait_row(&mut term, ROWS - 1, "FULL");
+        assert!(term.grid.screen().alternate_screen());
+        term.master.write_all(b"\r").unwrap();
+        wait_row(&mut term, prompt_row, "SPARK>");
+        term.master.write_all(&[0x1d]).unwrap();
+        assert_eq!(term.exit_status(), 0);
+    }
+}
+
+#[test]
+fn spark_starts_with_defaults_when_config_is_broken_and_keeps_the_file() {
+    let Some(shell) = find("bash") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".bashrc"), "PS1='SPARK> '\n").unwrap();
+    let dir = home.path().join("rsille");
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("spark.toml");
+    let broken = "[effects\nember = false";
+    std::fs::write(&path, broken).unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+    term.wait_for_any("shell after config error", &["SPARK>"]);
+    term.type_slowly(b"a");
+    expect_spark(&mut term, b"b", [94, 238, 177]);
+    term.master.write_all(&[0x1d]).unwrap();
+    assert_eq!(term.exit_status(), 0);
+    let mut picker = Terminal::spawn(&["spark", "config"], &shell, home.path(), &[]);
+    assert_ne!(picker.exit_status(), 0);
+    assert!(picker.text().contains("spark.toml"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), broken);
+}
+
+#[test]
+fn spark_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join(".zshrc"), "bindkey -e\nPROMPT='SPARK> '\n").unwrap();
+    std::fs::create_dir(home.path().join("rsille")).unwrap();
+    std::fs::write(
+        home.path().join("rsille/spark.toml"),
+        "[effects]\nember=true\nscope=false\nripples=false\nportals=true\n",
+    )
+    .unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+    term.wait_for_any("spark prompt", &["SPARK>"]);
+    let start = term.grid.screen().cursor_position();
+    let line = format!("print -r -- {} end", "水墨 ".repeat(25));
+    expect_spark(&mut term, line.as_bytes(), [255, 249, 212]);
+    term.wait_for_any("wrapped line", &["end"]);
+    let before = term.grid.screen().contents();
+    let end = term.grid.screen().cursor_position();
+    assert!(end.0 > 0, "command should wrap");
+    for (key, destination) in [(0x01, start), (0x05, end)] {
+        term.master.write_all(&[key]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_spark = false;
+        while Instant::now() < deadline {
+            term.pump();
+            let screen = term.grid.screen();
+            let spark = (0..ROWS).any(|row| {
+                (0..COLS).any(|col| {
+                    matches!(
+                        screen.cell(row, col).unwrap().fgcolor(),
+                        vt100::Color::Rgb(..)
+                    )
+                })
+            });
+            saw_spark |= spark;
+            if saw_spark && !spark {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(saw_spark, "jump should paint spark");
+        assert_eq!(term.grid.screen().contents(), before);
+        assert_eq!(term.grid.screen().cursor_position(), destination);
+        assert!((0..ROWS).all(|r| (0..COLS).all(|c| term
+            .grid
+            .screen()
+            .cell(r, c)
+            .unwrap()
+            .fgcolor()
+            == vt100::Color::Default)));
+    }
+    term.master.write_all(b"-OK > ~/received\r").unwrap();
+    term.wait_for_any("executed edited line", &["end-OK"]);
+    term.master.write_all(b"exit\r").unwrap();
+    assert_eq!(term.exit_status(), 0);
+    assert_eq!(
+        std::fs::read_to_string(home.path().join("received")).unwrap(),
+        format!("{} end-OK\n", "水墨 ".repeat(25).trim_end())
+    );
+}
+
+/// Sample the displayed particle, then wait for its color to disappear before
+/// sending the next key. The PTY and the animation run on independent clocks.
+fn expect_spark(term: &mut Terminal, keys: &[u8], rgb: [u8; 3]) {
+    term.master.write_all(keys).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut seen = false;
+    while Instant::now() < deadline {
+        term.pump();
+        let screen = term.grid.screen();
+        let active = (0..ROWS).any(|r| {
+            (0..COLS).any(|c| {
+                let vt100::Color::Rgb(red, green, blue) = screen.cell(r, c).unwrap().fgcolor()
+                else {
+                    return false;
+                };
+                // All three channels fade by the same factor.
+                let fade = f32::from(red) / f32::from(rgb[0]);
+                (0.33..=1.0).contains(&fade)
+                    && (f32::from(green) - fade * f32::from(rgb[1])).abs() < 3.0
+                    && (f32::from(blue) - fade * f32::from(rgb[2])).abs() < 3.0
+            })
+        });
+        // The primary hue can fade before the last highlight in a multicolor
+        // stroke. Let the remaining Braille geometry clear as well.
+        if seen && !active && !screen.contents().chars().any(|c| ('⠁'..='⣿').contains(&c)) {
+            return;
+        }
+        seen |= active;
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    panic!(
+        "expected a transient {rgb:?} effect for {keys:?}, seen={seen}, screen={}",
+        term.text()
+    );
+}
+
+#[test]
+fn spark_animates_typing_erasing_and_completing_in_live_shells() {
+    for name in ["zsh", "bash", "fish"] {
+        let Some(shell) = find(name) else { continue };
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path();
+        std::fs::write(
+            home_path.join(".zshrc"),
+            "bindkey -e\nbindkey '^[[3~' delete-char\nPROMPT='SPARK> '\n",
+        )
+        .unwrap();
+        std::fs::write(home_path.join(".bashrc"), "set -o emacs\nPS1='SPARK> '\n").unwrap();
+        std::fs::create_dir(home_path.join("fish")).unwrap();
+        std::fs::write(
+            home_path.join("fish/config.fish"),
+            "set -g fish_greeting\nfunction fish_prompt; printf 'SPARK> '; end\n",
+        )
+        .unwrap();
+        std::fs::write(home_path.join("spark-example"), "").unwrap();
+        std::fs::create_dir(home_path.join("rsille")).unwrap();
+        std::fs::write(home_path.join("rsille/spark.toml"),
+            "[effects]\nscope=false\nfountain=true\nrelay=true\nripples=false\n\
+             overprint=false\nhard-drop=false\nzipper=true\n\
+             slash=false\nswallow=true\nrejoin=false\nrelease=true\ncube-turn=false\ncrossing=true\n",
+        ).unwrap();
+        let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
+        term.wait_for_any("spark prompt", &["SPARK>"]);
+        term.type_slowly(b"ech");
+        expect_spark(&mut term, b"o", [82, 158, 255]);
+        expect_spark(&mut term, b" ~/spark-ex", [94, 238, 177]);
+        expect_spark(&mut term, b"\t", [180, 138, 255]);
+        assert!(term.text().contains("spark-example"), "{name} completion");
+        term.master.write_all(b"\x15").unwrap(); // clear line
+        term.type_slowly(b"echo ");
+        expect_spark(&mut term, "水aa".as_bytes(), [94, 238, 177]);
+        // One write mixes insertion and repeated deletion as in a fast edit.
+        expect_spark(&mut term, b"x\x7f\x7f", [255, 166, 80]);
+        assert!(term.text().contains("echo水a"));
+        expect_spark(&mut term, b"\x02", [124, 221, 255]); // go back one character
+        let pos = term.grid.screen().cursor_position();
+        expect_spark(&mut term, b"\x1b[3~", [246, 116, 160]);
+        assert_eq!(
+            term.grid.screen().cursor_position(),
+            pos,
+            "{name} forward Delete"
+        );
+        expect_spark(&mut term, b" tmp", [94, 238, 177]);
+        expect_spark(&mut term, b"\x17", [255, 166, 80]); // erase the word
+
+        // Send the Ctrl keys in the form a keyboard-aware terminal sends to fish 4.
+        let (cut, yank, transpose): (&[u8], &[u8], &[u8]) =
+            if name == "fish" && term.queried_kitty_keyboard {
+                (b"\x1b[119;5u", b"\x1b[121;5u", b"\x1b[116;5u")
+            } else {
+                (b"\x17", b"\x19", b"\x14")
+            };
+        expect_spark(&mut term, b"ab", [94, 238, 177]);
+        expect_spark(&mut term, cut, [255, 166, 80]);
+        expect_spark(&mut term, yank, [94, 238, 177]);
+        expect_spark(&mut term, transpose, [246, 116, 160]);
+        term.master.write_all(b" > ~/received\rexit\r").unwrap();
+        assert_eq!(term.exit_status(), 0);
+        assert_eq!(
+            std::fs::read_to_string(home_path.join("received")).unwrap(),
+            "水 ba\n",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn spark_animates_history_yank_and_transpose_at_the_end_of_a_line() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".zshrc"),
+        "bindkey -e\nprint -s 'echo ab'\nprint -s 'echo cd'\nPROMPT='SPARK> '\n",
+    )
+    .unwrap();
+    // This test checks the colors of pages, swallow and release specifically.
+    std::fs::create_dir(home.path().join("rsille")).unwrap();
+    std::fs::write(
+        home.path().join("rsille/spark.toml"),
+        "[effects]\ntape-seek=false\netching=false\nhard-cut=false\npages=true\n\
+         slash=false\nswallow=true\nrejoin=false\nrelease=true\ncube-turn=false\ncrossing=true\n",
+    )
+    .unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &[]);
+    term.wait_for_any("spark prompt", &["SPARK>"]);
+    for (key, command) in [
+        (&b"\x1b[A"[..], "echo cd"),
+        (&b"\x10"[..], "echo ab"),
+        (&b"\x1b[B"[..], "echo cd"),
+    ] {
+        expect_spark(&mut term, key, [180, 138, 255]);
+        assert!(term.grid.screen().contents().contains(command));
+    }
+    let end = term.grid.screen().cursor_position();
+    expect_spark(&mut term, b"\x17", [255, 166, 80]);
+    expect_spark(&mut term, b"\x19", [94, 238, 177]);
+    assert!(term.grid.screen().contents().contains("echo cd"));
+    expect_spark(&mut term, b"\x14", [246, 116, 160]);
+    assert!(term.grid.screen().contents().contains("echo dc"));
+    assert_eq!(term.grid.screen().cursor_position(), end);
+    expect_spark(&mut term, b"\x1b[200~ paste\x1b[201~", [94, 238, 177]);
+    assert!(term.grid.screen().contents().contains("echo dc paste"));
+    term.master.write_all(b" > ~/received\rexit\r").unwrap();
+    assert_eq!(term.exit_status(), 0);
+    assert_eq!(
+        std::fs::read(home.path().join("received")).unwrap(),
+        b"dc paste\n"
+    );
+}
+
+#[test]
+fn spark_arcade_effects_follow_live_edits_and_wrapped_jumps() {
+    let Some(shell) = find("zsh") else { return };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".zshrc"),
+        "bindkey -e\nprint -s 'echo previous'\nPROMPT='SPARK> '\n",
+    )
+    .unwrap();
+    std::fs::create_dir(home.path().join("spark-path")).unwrap();
+    std::fs::create_dir(home.path().join("rsille")).unwrap();
+    std::fs::write(
+        home.path().join("rsille/spark.toml"),
+        "[effects]\nember=false\nscope=true\nportals=false\nlightcycle=true\n\
+         hard-drop=false\noverprint=false\nterrain-scan=true\netching=false\ntape-seek=false\nhard-cut=true\n\
+         swallow=false\nslash=false\nrollup=true\nunroll=true\n",
+    )
+    .unwrap();
+    let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+    term.wait_for_any("spark prompt", &["SPARK>"]);
+    term.type_slowly(b"ec");
+    expect_spark(&mut term, b"h", [94, 238, 177]);
+    term.type_slowly(b"o ~/spark-pa");
+    expect_spark(&mut term, b"\t", [255, 166, 80]);
+    assert!(term.text().contains("spark-path/"));
+    term.type_slowly(b" README");
+    expect_spark(&mut term, b"\x17", [94, 238, 177]);
+    expect_spark(&mut term, b"\x19", [94, 238, 177]); // paired even with other yanks enabled
+    assert!(term.text().contains("README"));
+    expect_spark(&mut term, b"\x1b[A", [77, 115, 254]);
+    assert!(term.text().contains("echoprevious"));
+    term.master.write_all(&[b'x'; COLS as usize]).unwrap();
+    term.wait_for_any("wrapped suffix", &[&"x".repeat(COLS as usize)]);
+    let end = term.grid.screen().cursor_position();
+    expect_spark(&mut term, b"\x01", [124, 221, 255]);
+    assert!(term.grid.screen().cursor_position().0 < end.0);
+    expect_spark(&mut term, b"\x05", [124, 221, 255]);
+    assert_eq!(term.grid.screen().cursor_position(), end);
+    assert!(term.text().contains(&"x".repeat(COLS as usize)));
+    term.master.write_all(&[0x1d]).unwrap();
     assert_eq!(term.exit_status(), 0);
 }
