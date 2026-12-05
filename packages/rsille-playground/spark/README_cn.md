@@ -4,6 +4,16 @@ Spark 为 shell 中的打字、光标移动和命令补全加上动画。
 
 [安装指南](../README_cn.md#安装) · [配置](#配置特效) · [排错](#升级与配置排错) · [English](README.md)
 
+## 一条命令体验
+
+在 macOS 或 Linux 的 bash、fish 或 zsh 终端中粘贴：
+
+```sh
+curl -fsSL https://rsille.vercel.app/spark.sh | sh
+```
+
+启动器会下载并校验适合本机的可执行文件。连续打几个字母，再按退格看效果。按 `Ctrl+]` 返回原来的 shell，启动器会清理临时下载。
+
 ## 按操作预览特效
 
 ### 打字

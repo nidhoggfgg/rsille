@@ -344,6 +344,11 @@ try {
     await mirror(releaseInfo.version, releaseInfo.sums, stage);
   }
 
+  if (playgroundVersion && compareSemver(playgroundVersion, '0.1.10') >= 0) {
+    const launcher = await readFile(join(source, 'spark.sh'), 'utf8');
+    await writeFile(join(stage, 'spark.sh'), launcher.replace('{{version}}', playgroundVersion));
+  }
+
   // Copy static site assets
   await Promise.all([
     copyFile(join(source, 'styles.css'), join(stage, 'styles.css')),
