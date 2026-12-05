@@ -65,7 +65,9 @@ Spark adds animations to typing, cursor movement, and completion in your shell.
 | `gravity-well`<br>The cut letters spiral inward. Pair with gravity-return to send them back. | ![gravity-well animation](previews/gravity-well.gif) |
 | `rollup`<br>A ball rolls backward from the end of the word, picking up letters. Pair with unroll to roll them back. | ![rollup animation](previews/rollup.gif) |
 
-### Yank with Ctrl+Y
+### Yank with Ctrl+Y or paste from the clipboard
+
+These effects also play when the shell inserts text for Ctrl+V or the terminal sends a bracketed paste, for example with Cmd+V or Ctrl+Shift+V.
 
 | Effect | Preview |
 | --- | --- |

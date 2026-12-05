@@ -145,7 +145,7 @@ impl EffectKind {
             Gesture::Backspace => "Backspace",
             Gesture::Delete => "Delete or Ctrl+D",
             Gesture::CutWord => "Ctrl+W",
-            Gesture::Yank => "Ctrl+Y after a cut",
+            Gesture::Yank => "Ctrl+Y or paste",
             Gesture::Space => "Space (every third press)",
             Gesture::History => "Up/Down",
             Gesture::Transpose => "Ctrl+T",

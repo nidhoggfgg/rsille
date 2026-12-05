@@ -36,9 +36,16 @@ impl CellSpan {
     }
 
     pub fn capture(screen: &Screen, gesture: Gesture) -> Self {
+        Self::capture_from(
+            screen,
+            gesture,
+            first_row(screen, screen.cursor_position().0),
+        )
+    }
+
+    fn capture_from(screen: &Screen, gesture: Gesture, row_start: u16) -> Self {
         let (row, col) = screen.cursor_position();
         let cols = u32::from(screen.size().1.get());
-        let row_start = first_row(screen, row);
         if gesture == Gesture::History {
             return Self::capture_history(screen, row_start);
         }
@@ -163,7 +170,14 @@ impl CellSpan {
     }
 
     pub fn edit(&self, screen: &Screen, gesture: Gesture) -> Option<Self> {
-        let after = Self::capture(screen, gesture);
+        // A paste can contain hard newlines. Compare from the original line
+        // even when the shell leaves the caret on a continuation line.
+        let after = if gesture == Gesture::Yank {
+            let (_, start_row) = self.point(0, screen.size().1.get());
+            Self::capture_from(screen, gesture, start_row)
+        } else {
+            Self::capture(screen, gesture)
+        };
         let common = self.common_prefix(&after);
         let old = &self.cells[common..];
         let new = &after.cells[common..];
@@ -241,6 +255,21 @@ mod tests {
         assert_eq!(
             span.cells.iter().map(Cell::contents).collect::<String>(),
             "ile水"
+        );
+        assert!(span.cells.last().unwrap().is_wide_continuation());
+    }
+
+    #[test]
+    fn multiline_paste_spans_the_inserted_rows_and_skips_the_suffix() {
+        let mut screen = Terminal::new(4, 12, (1, 1)).unwrap();
+        screen.feed(b"$ tail\x1b[1;3H");
+        let before = CellSpan::capture(screen.grid(), Gesture::Yank);
+        screen.feed("\r$ one\x1b[K\r\n水tail\x1b[2;3H".as_bytes());
+        let span = before.edit(screen.grid(), Gesture::Yank).unwrap();
+        assert_eq!(span.point(0, 12), (2, 0));
+        assert_eq!(
+            span.cells.iter().map(Cell::contents).collect::<String>(),
+            "one水"
         );
         assert!(span.cells.last().unwrap().is_wide_continuation());
     }

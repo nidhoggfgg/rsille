@@ -40,7 +40,7 @@ catalog! {
     Backspace ("Backspace") => { Vortex: "vortex", Chomp: "chomp" },
     Delete ("Delete") => { Shatter: "shatter" },
     CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash", GravityWell: "gravity-well", Rollup: "rollup" },
-    Yank ("Yank") => { Release: "release", Rejoin: "rejoin", GravityReturn: "gravity-return", Unroll: "unroll" },
+    Yank ("Yank / paste") => { Release: "release", Rejoin: "rejoin", GravityReturn: "gravity-return", Unroll: "unroll" },
     Space ("Space") => { Ripples: "ripples", Seismic: "seismic" },
     Step ("Cursor step") => { Chevron: "chevron" },
     History ("History") => { Pages: "pages", TapeSeek: "tape-seek", Etching: "etching", HardCut: "hard-cut", DitherDrift: "dither-drift" },

@@ -122,6 +122,16 @@ struct Pending {
 }
 
 impl Pending {
+    fn new(gesture: Gesture) -> Self {
+        Self {
+            gesture,
+            when: Instant::now(),
+            before: None,
+            prefix: None,
+            space_origin: None,
+        }
+    }
+
     fn triggered(
         &self,
         screen: &rsille_overlay::vt100::Screen,
@@ -294,6 +304,7 @@ struct Spark {
     scrolled_rows: u64,
     pending: Option<Pending>,
     key_prefix: Vec<u8>,
+    pasting: bool,
     hits: Vec<Hit>,
     last_hit: Option<(Point, Instant)>,
     strokes: Vec<Stroke>,
@@ -304,6 +315,7 @@ struct Spark {
 impl Spark {
     fn reset(&mut self) {
         self.key_prefix.clear();
+        self.pasting = false;
         self.pending = None;
         self.paired_yank = None;
         self.cursor = None;
@@ -566,12 +578,39 @@ impl Overlay for Spark {
         // A fast edit can arrive in one PTY write. Animate its last key when
         // the shell echoes the batch, and treat escape sequences as units.
         let mut prefix = std::mem::take(&mut self.key_prefix);
-        let bytes = if prefix.is_empty() || bytes.contains(&0x1b) {
+        let mut bytes = if prefix.is_empty() {
             bytes
         } else {
             prefix.extend_from_slice(bytes);
             &prefix
         };
+        // Only the closing marker is meaningful inside a bracketed paste.
+        // Keep at most a partial marker between reads, never the pasted text.
+        while !bytes.is_empty() {
+            let marker = if self.pasting {
+                b"\x1b[201~"
+            } else {
+                b"\x1b[200~"
+            };
+            let Some(start) = bytes.windows(marker.len()).position(|w| w == marker) else {
+                if self.pasting {
+                    if let Some(i) = bytes.iter().rposition(|&b| b == 0x1b) {
+                        if marker.starts_with(&bytes[i..]) {
+                            self.key_prefix.extend_from_slice(&bytes[i..]);
+                        }
+                    }
+                    return;
+                }
+                break;
+            };
+            self.pasting = !self.pasting;
+            self.last_hit = None;
+            self.pending = (!self.pasting).then(|| Pending::new(Gesture::Yank));
+            bytes = &bytes[start + marker.len()..];
+        }
+        if bytes.is_empty() {
+            return;
+        }
         let start = bytes
             .iter()
             .rposition(|&byte| byte == 0x1b)
@@ -597,7 +636,7 @@ impl Overlay for Spark {
                 self.history_older = matches!(key, b"\x1b[A" | b"\x1bOA" | b"\x10");
                 Some(Gesture::History)
             }
-            b"\x19" => Some(Gesture::Yank),
+            b"\x19" | b"\x16" => Some(Gesture::Yank),
             b"\x14" => Some(Gesture::Transpose),
             b"\x1bb" | b"\x1bf" | b"\x1b[1;5C" | b"\x1b[1;5D" => Some(Gesture::Jump),
             b"\x1b[H" | b"\x1b[F" | b"\x1bOH" | b"\x1bOF" => Some(Gesture::Jump),
@@ -627,13 +666,7 @@ impl Overlay for Spark {
         if gesture != Some(Gesture::Type) {
             self.last_hit = None;
         }
-        self.pending = gesture.map(|gesture| Pending {
-            gesture,
-            when: Instant::now(),
-            before: None,
-            prefix: None,
-            space_origin: None,
-        });
+        self.pending = gesture.map(Pending::new);
     }
 
     fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> io::Result<()> {
@@ -899,6 +932,7 @@ mod tests {
         for (report, expected) in [
             (&b"\x1b[119;5u"[..], Some(Gesture::CutWord)),
             (b"\x1b[116::116;5u", Some(Gesture::Transpose)),
+            (b"\x1b[118;5u", Some(Gesture::Yank)),     // Ctrl+V
             (b"\x1b[121;133:2u", Some(Gesture::Yank)), // Ctrl + Num Lock, repeat
             (b"\x1b[116;5:3u", None),                  // release
             (b"\x1b[116;7u", None),                    // Ctrl + Alt
@@ -917,6 +951,44 @@ mod tests {
                     "split {split} in {report:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn bracketed_paste_is_one_yank_even_when_markers_are_split() {
+        let paste = b"\x1b[200~a\n\x17\x1b[A\x1b[200~b\x1b[201~";
+        for chunk_size in 1..=paste.len() {
+            let mut spark = Spark {
+                editing: true,
+                ..Spark::default()
+            };
+            for chunk in paste.chunks(chunk_size) {
+                assert!(spark.pending.is_none());
+                spark.input(chunk);
+            }
+            assert!(matches!(
+                spark.pending,
+                Some(Pending {
+                    gesture: Gesture::Yank,
+                    ..
+                })
+            ));
+            spark.input(b"x");
+            assert!(matches!(
+                spark.pending,
+                Some(Pending {
+                    gesture: Gesture::Type,
+                    ..
+                })
+            ));
+            spark.input(b"\x1b[200~more\x1b[201~\x7f");
+            assert!(matches!(
+                spark.pending,
+                Some(Pending {
+                    gesture: Gesture::Backspace,
+                    ..
+                })
+            ));
         }
     }
 
@@ -1001,6 +1073,15 @@ mod tests {
             (EffectKind::Chomp, &b"\x7f"[..], "$ 12345", "$ 1234", 8, 7),
             (EffectKind::Rollup, &b"\x17"[..], long, short, 12, 6),
             (EffectKind::Unroll, &b"\x19"[..], short, long, 6, 12),
+            (EffectKind::Unroll, &b"\x16"[..], short, long, 6, 12),
+            (
+                EffectKind::Unroll,
+                &b"\x1b[200~abc\x1b[201~"[..],
+                short,
+                long,
+                6,
+                12,
+            ),
             (EffectKind::TerrainScan, &b"\t"[..], short, long, 6, 12),
             (EffectKind::HardCut, &b"\x1b[A"[..], long, short, 6, 6),
             (EffectKind::GravityWell, &b"\x17"[..], long, short, 12, 6),

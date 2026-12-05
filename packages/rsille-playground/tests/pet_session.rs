@@ -769,11 +769,13 @@ fn spark_animates_history_yank_and_transpose_at_the_end_of_a_line() {
     expect_spark(&mut term, b"\x14", [246, 116, 160]);
     assert!(term.grid.screen().contents().contains("echo dc"));
     assert_eq!(term.grid.screen().cursor_position(), end);
+    expect_spark(&mut term, b"\x1b[200~ paste\x1b[201~", [94, 238, 177]);
+    assert!(term.grid.screen().contents().contains("echo dc paste"));
     term.master.write_all(b" > ~/received\rexit\r").unwrap();
     assert_eq!(term.exit_status(), 0);
     assert_eq!(
         std::fs::read(home.path().join("received")).unwrap(),
-        b"dc\n"
+        b"dc paste\n"
     );
 }
 

@@ -65,7 +65,9 @@ Spark 为 shell 中的打字、光标移动和命令补全加上动画。
 | `gravity-well`<br>剪掉的字符螺旋卷入中心，搭配 gravity-return 可以在取回时看到它们飞回。 | ![gravity-well 特效动画](previews/gravity-well.gif) |
 | `rollup`<br>小球从词尾向左滚动，卷走沿途的字符，搭配 unroll 可以反向铺回。 | ![rollup 特效动画](previews/rollup.gif) |
 
-### Ctrl+Y 取回
+### Ctrl+Y 取回或从剪贴板粘贴
+
+用 Ctrl+V 在 shell 中粘贴，或通过终端的粘贴快捷键（如 Cmd+V、Ctrl+Shift+V）发送括号粘贴时，都会使用这组特效。
 
 | 特效 | 动画预览 |
 | --- | --- |
