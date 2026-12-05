@@ -436,18 +436,19 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
     let mut picker = open();
     picker.wait_for_any("effects", &["Typing [x] scope"]);
     picker.master.write_all(b"\x1b[6~").unwrap();
-    picker.wait_for_any("one page down", &["Spark effects 18/"]);
+    picker.wait_for_any("one page down", &["Spark effects 17/"]);
     picker.master.write_all(b"\x1b[5~").unwrap();
     picker.wait_for_any("first page", &["Spark effects 1/"]);
-    picker.type_slowly(b" q");
+    picker.type_slowly(b" +q");
     assert_eq!(picker.exit_status(), 0);
     assert!(!path.exists());
 
     let mut picker = open();
     picker.wait_for_any("effects", &["Typing [ ] fountain"]);
-    picker.type_slowly(b"j jj \r");
+    picker.type_slowly(b"j jj +++-\r");
     assert_eq!(picker.exit_status(), 0);
     let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("bottom_margin = 2"));
     assert!(saved.contains("scope = false") && saved.contains("fountain = true"));
 
     if let Some(shell) = find("zsh") {
@@ -466,6 +467,82 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(!saved.contains("scope"));
     assert!(saved.contains("fountain = true"));
+}
+
+#[test]
+fn spark_keeps_margin_for_wrapped_input_and_releases_it_for_commands() {
+    for shell in ["bash", "fish", "zsh"] {
+        let Some(exe) = find(shell) else { continue };
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path();
+        std::fs::create_dir(path.join("rsille")).unwrap();
+        std::fs::write(path.join("rsille/spark.toml"), "bottom_margin = 3\n").unwrap();
+        std::fs::write(path.join(".bashrc"), "PS1='SPARK> '\n").unwrap();
+        std::fs::write(path.join(".zshrc"), "PROMPT='SPARK> '\n").unwrap();
+        std::fs::create_dir(path.join("fish")).unwrap();
+        std::fs::write(
+            path.join("fish/config.fish"),
+            "set -g fish_greeting\nfunction fish_prompt; printf 'SPARK> '; end\n",
+        )
+        .unwrap();
+        let mut term = Terminal::spawn(&["spark"], &exe, path, &["LANG=en_US.UTF-8"]);
+        term.wait_for_any("first prompt", &["SPARK>"]);
+        let wait_row = |term: &mut Terminal, row: u16, text: &str| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                term.pump();
+                let grid = term.grid.screen();
+                if grid.cursor_position().0 == row
+                    && grid
+                        .rows(0, COLS)
+                        .nth(usize::from(row))
+                        .unwrap()
+                        .contains(text)
+                {
+                    return;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{shell}: expected {text} at row {row}, cursor {:?}\n{}",
+                    grid.cursor_position(),
+                    grid.contents()
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        term.master
+            .write_all(b"sh -c 'seq 45; printf READY; read x'\r")
+            .unwrap();
+        wait_row(&mut term, ROWS - 1, "READY");
+        term.master.write_all(b"\r").unwrap();
+        let prompt_row = ROWS - 4;
+        wait_row(&mut term, prompt_row, "SPARK>");
+        let arg = format!("{}TAIL", "x".repeat(usize::from(COLS) + 8));
+        write!(term.master, "echo {arg}").unwrap();
+        wait_row(&mut term, prompt_row, "TAIL");
+        assert!(
+            term.grid
+                .screen()
+                .rows(0, COLS)
+                .nth(usize::from(prompt_row - 1))
+                .unwrap()
+                .contains("SPARK> echo"),
+            "{shell}: {}",
+            term.grid.screen().contents()
+        );
+        term.master.write_all(b"\r").unwrap();
+        wait_row(&mut term, prompt_row, "SPARK>");
+        assert!(term.grid.screen().contents().contains(&arg));
+        term.master
+            .write_all(b"sh -c 'tput smcup; tput cup 29 0; printf FULL; read x; tput rmcup'\r")
+            .unwrap();
+        wait_row(&mut term, ROWS - 1, "FULL");
+        assert!(term.grid.screen().alternate_screen());
+        term.master.write_all(b"\r").unwrap();
+        wait_row(&mut term, prompt_row, "SPARK>");
+        term.master.write_all(&[0x1d]).unwrap();
+        assert_eq!(term.exit_status(), 0);
+    }
 }
 
 #[test]

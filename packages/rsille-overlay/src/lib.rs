@@ -347,6 +347,7 @@ pub struct Session {
     pub(crate) mouse: bool,
     pub(crate) shell_events: bool,
     pub(crate) mark_output: bool,
+    pub(crate) prompt_bottom_margin: u16,
     pub(crate) detach_key: Option<u8>,
     pub(crate) name: String,
 }
@@ -370,6 +371,7 @@ impl Session {
             mouse: false,
             shell_events: true,
             mark_output: false,
+            prompt_bottom_margin: 0,
             detach_key: Some(0x1d),
             name: "rsille-overlay".into(),
         }
@@ -446,6 +448,13 @@ impl Session {
     /// overlays to locate command output and protect the prompt when drawing.
     pub fn mark_command_output(mut self, enabled: bool) -> Self {
         self.mark_output = enabled;
+        self
+    }
+
+    /// Keep this many rows below the caret while editing a supported shell prompt.
+    /// Requires shell hooks and the text screen. Zero disables the margin (default).
+    pub fn prompt_bottom_margin(mut self, rows: u16) -> Self {
+        self.prompt_bottom_margin = rows;
         self
     }
 

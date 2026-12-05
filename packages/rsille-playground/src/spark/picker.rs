@@ -89,6 +89,12 @@ pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
                     KeyCode::PageDown => {
                         selected = (selected + page_size).min(EffectKind::ALL.len() - 1)
                     }
+                    KeyCode::Char('+') | KeyCode::Char('=') => {
+                        settings.bottom_margin = settings.bottom_margin.saturating_add(1);
+                    }
+                    KeyCode::Char('-') => {
+                        settings.bottom_margin = settings.bottom_margin.saturating_sub(1);
+                    }
                     KeyCode::Char(' ') => {
                         settings.overrides.insert(kind, !settings.enabled(kind));
                     }
@@ -175,7 +181,10 @@ fn menu(
     let hint_offset = gesture_width + 5 + name_width + 4;
     let stacked = usize::from(cols) < 2 + hint_offset + hint_width + 1;
     let row_height = if stacked { 2 } else { 1 };
-    let visible = usize::from((rows - header - 4) / row_height).min(total);
+    // At the minimum height, give the last row to the controls instead of the path.
+    let show_path = rows - header >= 5 + row_height;
+    let footer = rows - 3 - u16::from(show_path);
+    let visible = usize::from((footer - header - 1) / row_height).min(total);
     let start = selected.saturating_sub(visible / 2).min(total - visible);
     let item_col = if visible < total { 2 } else { 1 };
     let position = selected + 1;
@@ -255,9 +264,24 @@ fn menu(
             queue!(out, SetAttribute(Attribute::Reset))?;
         }
     }
-    line(out, 1, rows - 3, cols, "↑/↓ move  PgUp/PgDn  Space toggle")?;
-    line(out, 1, rows - 2, cols, "r default  Enter save  Esc cancel")?;
-    line(out, 1, rows - 1, cols, &path.display().to_string())?;
+    line(out, 1, footer, cols, "↑/↓ move  PgUp/PgDn  Space toggle")?;
+    line(
+        out,
+        1,
+        footer + 1,
+        cols,
+        &format!("-/+ bottom margin: {} rows", settings.bottom_margin),
+    )?;
+    line(
+        out,
+        1,
+        footer + 2,
+        cols,
+        "r default  Enter save  Esc cancel",
+    )?;
+    if show_path {
+        line(out, 1, rows - 1, cols, &path.display().to_string())?;
+    }
     Ok(visible)
 }
 
@@ -834,7 +858,7 @@ mod tests {
                     continue;
                 }
                 let first_row = preview_rows(rows) + 1;
-                let last_row = rows - 4;
+                let last_row = first_row + visible as u16 * (if cols == 36 { 2 } else { 1 }) - 1;
                 let ends = if selected == 0 {
                     ["█", "│"]
                 } else {

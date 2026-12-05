@@ -50,7 +50,11 @@
 
 选择器只保存改过的项，文件位于 `$XDG_CONFIG_HOME/rsille/spark.toml`（默认 `~/.config/rsille/spark.toml`），也可手动编辑：
 
+在配置界面按 `+` 或 `-` 调整输入行下方的留白，默认 0 行。想让 `fountain` 等特效在靠近屏幕底部时也能向下展开，可以试试 3 行。按 Enter 保存，下次启动 Spark 时生效。执行命令和使用全屏程序时可以用满终端高度。
+
 ```toml
+bottom_margin = 3
+
 [effects]
 shadow = false
 ripples = false

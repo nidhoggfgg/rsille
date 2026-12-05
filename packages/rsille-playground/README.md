@@ -50,7 +50,11 @@ You can also preview these effects in the picker.
 
 The picker saves only your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly.
 
+In the picker, press `+` or `-` to adjust how many rows Spark keeps below the shell input. The default is 0. Try 3 for effects such as `fountain`. Enter saves the margin for the next session. Commands and fullscreen programs use the full terminal height.
+
 ```toml
+bottom_margin = 3
+
 [effects]
 shadow = false
 ripples = false

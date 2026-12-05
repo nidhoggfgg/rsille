@@ -31,6 +31,7 @@ _rsille_overlay_prompt() {
   fi
   _rsille_overlay_running=''
   _rsille_overlay_line=''
+  @{PROMPT_START}@
   _rsille_overlay_send p
 }
 

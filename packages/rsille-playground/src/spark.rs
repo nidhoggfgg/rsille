@@ -37,10 +37,13 @@ pub fn run(command: Option<Command>) -> io::Result<()> {
             eprintln!("rsille spark: {error}\nStarting with default effect settings.");
             Settings::default()
         });
-    Session::new().name("rsille spark").run(Spark {
-        settings,
-        ..Spark::default()
-    })?;
+    Session::new()
+        .name("rsille spark")
+        .prompt_bottom_margin(settings.bottom_margin)
+        .run(Spark {
+            settings,
+            ..Spark::default()
+        })?;
     Ok(())
 }
 
@@ -656,14 +659,21 @@ impl Overlay for Spark {
             self.input_last = self.input_last.saturating_sub(shift).max(last);
         }
         if shift > 0 {
-            if let Some(before) = self
-                .pending
-                .as_mut()
-                .filter(|p| p.gesture == Gesture::History)
-                .and_then(|p| p.prefix.as_mut())
-            {
-                before.scroll_up(shift, cx.cols);
+            // The previous frame and pre-edit captures used the old viewport.
+            // Compare the key against its original text at the scrolled position.
+            if let Some((_, y)) = &mut self.cursor {
+                *y = y.saturating_sub(shift);
             }
+            if let Some(pending) = &mut self.pending {
+                if let Some((_, y)) = &mut pending.space_origin {
+                    *y = y.saturating_sub(shift);
+                }
+                if let Some(before) = &mut pending.prefix {
+                    before.scroll_up(shift, cx.cols);
+                }
+            }
+            self.strokes.clear();
+            self.last_hit = None;
         }
         if let Some(from) = self.cursor.replace(to) {
             if from != to && self.pending.is_none() {

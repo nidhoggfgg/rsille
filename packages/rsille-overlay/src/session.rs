@@ -68,7 +68,11 @@ pub fn run<O: Overlay + ?Sized>(
     }
     #[cfg(unix)]
     let mut hooks = if !direct && options.shell_events {
-        sys::Hooks::prepare(program.as_ref(), options.mark_output)?
+        sys::Hooks::prepare(
+            program.as_ref(),
+            options.mark_output,
+            options.prompt_bottom_margin > 0,
+        )?
     } else {
         None
     };
@@ -382,6 +386,15 @@ pub fn run<O: Overlay + ?Sized>(
                     screen.feed(&batch);
                 }
                 overlay.output(&batch, &mut cx!(now, boundary.alternate));
+                if options.prompt_bottom_margin > 0 && end && !boundary.alternate {
+                    if let Some(screen) = &mut screen {
+                        let start = forwarded.len();
+                        screen.reserve_prompt_rows(options.prompt_bottom_margin, &mut forwarded);
+                        if let Some(history) = &mut history {
+                            history.feed(&forwarded[start..]);
+                        }
+                    }
+                }
             }
             if !boundary.alternate || boundary.screen_selected {
                 alt_repaint_pending = false;

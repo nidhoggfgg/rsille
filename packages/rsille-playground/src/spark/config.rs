@@ -142,10 +142,10 @@ pub(super) fn path() -> io::Result<PathBuf> {
     Ok(config.join("rsille/spark.toml"))
 }
 
-fn document(path: &Path) -> io::Result<DocumentMut> {
+fn document(path: &Path) -> io::Result<(DocumentMut, u16)> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(DocumentMut::new()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((DocumentMut::new(), 0)),
         Err(e) => return Err(e),
     };
     let doc = source.parse::<DocumentMut>().map_err(io::Error::other)?;
@@ -165,17 +165,27 @@ fn document(path: &Path) -> io::Result<DocumentMut> {
             }
         }
     }
-    Ok(doc)
+    let bottom_margin = match doc.get("bottom_margin") {
+        None => 0,
+        Some(item) => item
+            .as_integer()
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or_else(|| {
+                io::Error::other("bottom_margin must be an integer between 0 and 65535")
+            })?,
+    };
+    Ok((doc, bottom_margin))
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub(super) struct Settings {
+    pub bottom_margin: u16,
     pub overrides: BTreeMap<EffectKind, bool>,
 }
 
 impl Settings {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let doc = document(path)
+        let (doc, bottom_margin) = document(path)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         let mut overrides = BTreeMap::new();
         if let Some(table) = doc.get("effects").and_then(Item::as_table_like) {
@@ -185,7 +195,10 @@ impl Settings {
                 }
             }
         }
-        Ok(Self { overrides })
+        Ok(Self {
+            bottom_margin,
+            overrides,
+        })
     }
 
     pub fn enabled(&self, kind: EffectKind) -> bool {
@@ -229,7 +242,7 @@ impl Settings {
     }
 
     pub fn save_changes(&self, path: &Path, original: &Self) -> io::Result<()> {
-        if self.overrides == original.overrides {
+        if self == original {
             return Ok(());
         }
         // Dotfile managers often symlink the config into a separate checkout.
@@ -244,25 +257,35 @@ impl Settings {
         // Serialize read/modify/rename across open pickers, including the first save.
         let directory = fs::File::open(dir)?;
         directory.lock()?;
-        let mut doc = document(path)?;
-        let effects = doc
-            .entry("effects")
-            .or_insert(Item::Table(Table::new()))
-            .as_table_like_mut()
-            .unwrap();
-        for &kind in EffectKind::ALL {
-            let setting = self.overrides.get(&kind);
-            if setting != original.overrides.get(&kind) {
-                if let Some(&on) = setting {
-                    let mut value = toml_edit::Value::from(on);
-                    if let Some(old) = effects.get_mut(kind.name()).and_then(Item::as_value_mut) {
-                        *value.decor_mut() = old.decor().clone();
-                        *old = value;
+        let (mut doc, _) = document(path)?;
+        if self.bottom_margin != original.bottom_margin {
+            let mut value = toml_edit::Value::from(i64::from(self.bottom_margin));
+            if let Some(old) = doc.get("bottom_margin").and_then(Item::as_value) {
+                *value.decor_mut() = old.decor().clone();
+            }
+            doc["bottom_margin"] = Item::Value(value);
+        }
+        if self.overrides != original.overrides {
+            let effects = doc
+                .entry("effects")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .unwrap();
+            for &kind in EffectKind::ALL {
+                let setting = self.overrides.get(&kind);
+                if setting != original.overrides.get(&kind) {
+                    if let Some(&on) = setting {
+                        let mut value = toml_edit::Value::from(on);
+                        if let Some(old) = effects.get_mut(kind.name()).and_then(Item::as_value_mut)
+                        {
+                            *value.decor_mut() = old.decor().clone();
+                            *old = value;
+                        } else {
+                            effects.insert(kind.name(), Item::Value(value));
+                        }
                     } else {
-                        effects.insert(kind.name(), Item::Value(value));
+                        effects.remove(kind.name());
                     }
-                } else {
-                    effects.remove(kind.name());
                 }
             }
         }
@@ -289,13 +312,16 @@ mod tests {
         std::os::unix::fs::symlink(&target, &path).unwrap();
         let original = Settings::load(&path).unwrap();
         assert!(!original.enabled(EffectKind::Ripples));
+        assert_eq!(original.bottom_margin, 0);
         let mut first = original.clone();
+        first.bottom_margin = 3;
         let mut second = original.clone();
         first.overrides.insert(EffectKind::Zipper, true);
         second.overrides.insert(EffectKind::Ripples, true);
         first.save_changes(&path, &original).unwrap();
         second.save_changes(&path, &original).unwrap();
         let saved = Settings::load(&path).unwrap();
+        assert_eq!(saved.bottom_margin, 3);
         assert!(path.is_symlink());
         assert!(fs::read_to_string(&path)
             .unwrap()
@@ -319,7 +345,7 @@ mod tests {
         let mut edited = original.clone();
         edited.overrides.insert(EffectKind::Relay, true);
         edited.save_changes(&path, &original).unwrap();
-        let saved = document(&path).unwrap();
+        let (saved, _) = document(&path).unwrap();
         let effects = saved["effects"].as_table().unwrap();
         assert_eq!(effects.len(), 3);
         assert_eq!(effects["future_effect"].as_bool(), Some(true));

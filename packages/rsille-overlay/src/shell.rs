@@ -26,7 +26,11 @@ pub struct Hooks {
 impl Hooks {
     /// Returns the hooks and the socket end the child must inherit, or `None`
     /// for shells without hooks.
-    pub fn prepare(shell: &Path, mark_output: bool) -> io::Result<Option<(Self, UnixDatagram)>> {
+    pub fn prepare(
+        shell: &Path,
+        mark_output: bool,
+        mark_prompt: bool,
+    ) -> io::Result<Option<(Self, UnixDatagram)>> {
         let kind = match shell.file_name().and_then(|name| name.to_str()) {
             Some("bash") => Shell::Bash,
             Some("fish") => Shell::Fish,
@@ -38,18 +42,15 @@ impl Hooks {
         sender.set_nonblocking(true)?;
         let fd = sender.as_raw_fd().to_string();
         let script = |source: &str| {
-            let marks = if mark_output {
-                [
-                    r"builtin printf '\033]133;C\007'",
-                    r"builtin printf '\033]133;D\007'",
-                ]
-            } else {
-                ["", ""]
-            };
+            let commands = mark_output || mark_prompt;
+            let start = r"builtin printf '\033]133;C\007'";
+            let end = r"builtin printf '\033]133;D\007'";
+            let prompt = r"builtin printf '\033]133;A\007'";
             source
                 .replace("@{EVENT_FD}@", &fd)
-                .replace("@{OUTPUT_START}@", marks[0])
-                .replace("@{OUTPUT_END}@", marks[1])
+                .replace("@{OUTPUT_START}@", if commands { start } else { "" })
+                .replace("@{OUTPUT_END}@", if commands { end } else { "" })
+                .replace("@{PROMPT_START}@", if mark_prompt { prompt } else { "" })
         };
         let startup = tempfile::Builder::new()
             .prefix("rsille-overlay-")
@@ -165,7 +166,7 @@ mod tests {
     #[test]
     fn fish_hooks_report_commands_and_statuses() {
         let Ok(fish) = which("fish") else { return };
-        let (hooks, sender) = Hooks::prepare(&fish, false).unwrap().unwrap();
+        let (hooks, sender) = Hooks::prepare(&fish, false, false).unwrap().unwrap();
         assert_eq!(hooks.shell, Shell::Fish);
         let init = hooks.args[1].to_str().unwrap();
         // Run the hooks in a non-interactive fish with the events emitted by hand.
