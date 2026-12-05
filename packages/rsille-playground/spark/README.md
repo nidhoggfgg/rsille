@@ -4,6 +4,16 @@ Spark adds animations to typing, cursor movement, and completion in your shell.
 
 [Installation guide](../README.md#installation) · [Configure](#configure-effects) · [Troubleshooting](#upgrades-and-troubleshooting) · [中文](README_cn.md)
 
+## Try Spark with one command
+
+Paste this into a bash, fish, or zsh terminal on macOS or Linux.
+
+```sh
+curl -fsSL https://rsille.vercel.app/spark.sh | sh
+```
+
+The launcher downloads and verifies the executable for your machine. Type a few letters, then press Backspace to see the effects. Press `Ctrl+]` to return to your shell and let the launcher remove the temporary download.
+
 ## Animated previews by shell action
 
 ### Type
