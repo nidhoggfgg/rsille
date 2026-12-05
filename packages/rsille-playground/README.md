@@ -22,7 +22,7 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 | `rsille voxel` *(alias `craft`)* | First-person 3D voxel sandbox: explore hills, lakes, and cabins; mine, build, fly, and toggle day/night. | Any True Color terminal |
 | `rsille desk` *(alias `lumen`)* | Desktop-style TUI workspace with draggable/resizable floating windows, Dock, live 3D canvas, visual effects, command palette (`Ctrl+K`), and themes. | Any True Color terminal |
 | `rsille clockwork` | Watch 132 brass, steel, and porcelain parts assemble into a walker, ornithopter, and mechanical flower; trigger magnetic scatter or drag to orbit. | Any True Color terminal |
-| `rsille spark` | Freshly typed letters cool from warm white through gold to red. Backspace curls into an amber vortex and forward Delete throws rose shards. Long jumps can open twin portals. Tab can flip new letters into place or print them in magenta and cyan. Enable the original typing sparks (`fountain`), rapid typing arcs (`relay`) and completion zipper (`zipper`) in `rsille spark config`. Exit with `Ctrl+]`. | macOS or Linux, bash/fish/zsh, terminal with Braille glyphs |
+| `rsille spark` | Consecutive keystrokes trace a green waveform. Backspace curls into an amber vortex and forward Delete throws rose shards. Tab reveals new text with a two-color print or falling blocks. Exit with `Ctrl+]`. | macOS or Linux, bash/fish/zsh, terminal with Braille glyphs |
 | `rsille hud` | Practical draggable HUD over your live shell: folder tree with one-click `cd here`, live command timer & exit badge, task checklist, and quick macros (`Ctrl+]` to exit). | Any terminal |
 | [`rsille draw`](function-plotter/README.md) | Inline 2D/3D math plotter REPL for Cartesian, polar, and parametric curves, rotating 3D surfaces, and `:grid` multi-panel layouts *(alias for `function-plotter`)*. | kitty, Ghostty, iTerm2, Rio, WezTerm, foot, Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README.md) | Bioluminescent deep-sea jellyfish aquarium drifting smoothly inside your terminal. | Any True Color terminal |
@@ -30,9 +30,9 @@ Run **`rsille`** with no arguments to open the live **30 FPS interactive showcas
 
 Use `rsille spark config` to browse and preview effects by action. Move with ↑ / ↓ or page through the list with PgUp / PgDn, toggle the selected effect with Space, or press `r` to restore its default. Enter saves and Esc discards your edits. The next Spark session plays only enabled effects that fit the action. `portals`, `lightcycle`, and `comic-panels` support wrapped-line jumps.
 
-Four optional effects are available in the picker. `grapple` casts a hook on same-row jumps, and `inkbrush` sweeps across a Tab completion. `etching` dissolves the changed part of a history entry into monochrome dots while its common prefix stays still. Enable both `gravity-well` (Cut word) and `gravity-return` (Yank) to see letters spiral inward on Ctrl+W and fly back on Ctrl+Y.
+`grapple` casts a hook on same-row jumps, and `inkbrush` sweeps across a Tab completion. `etching` dissolves the changed part of a history entry into monochrome dots while its common prefix stays still. Enable both `gravity-well` (Cut word) and `gravity-return` (Yank) to see letters spiral inward on Ctrl+W and fly back on Ctrl+Y.
 
-These effects also have live previews in the picker and are off by default.
+You can also preview these effects in the picker.
 
 | Effect | Action and animation |
 | --- | --- |
@@ -48,27 +48,31 @@ These effects also have live previews in the picker and are off by default.
 | `dither-drift` | Up/Down sweeps a moving dither across the changed history text in opposite directions using the terminal foreground. |
 | `comic-panels` | On a wrapped-line jump, speed lines mark the departure and a diagonal gutter and star mark the landing. |
 
-Space ripples are off by default. To enable them, select `ripples` in the Space group. The picker saves only your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly.
+The picker saves only your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly.
 
 ```toml
 [effects]
 shadow = false
-ripples = true
+ripples = false
 ```
 
 New effects use their defaults when you upgrade. Older versions ignore unknown effect names and preserve their entries when saving. If Spark cannot read or parse the config, it reports the error and starts with defaults. Run `rsille spark config` to see the file path and correct the error before editing your settings.
 
-Try these edits at the `rsille spark` prompt with your shell's usual key bindings.
+Spark enables the following effects by default. Keys depend on your shell bindings.
 
 | Action | Effect |
 | --- | --- |
-| Type several characters quickly | The newest letter glows warm white. A short trail of older letters cools to amber and red, then returns to its shell colors. |
-| Move one character with ← / → or `Ctrl+B` / `Ctrl+F` | An ice-blue chevron points in the direction of travel. |
-| Recall history with ↑ / ↓ or `Ctrl+P` / `Ctrl+N` | A tape tracking band sweeps up or down with the key and rolls through repeated recalls (`tape-seek`). Colored page edges can also appear (`pages`). |
-| Jump with `Ctrl+A` / `Ctrl+E`, Home / End, or a word movement | A white spark enters a violet portal on the starting cursor row and emerges from a mint portal on the destination row. Each ring extends one row above and below its center. Portals are the default for wrapped-line jumps. Same-row jumps can also show the comet or block shadow. |
-| Cut a word with `Ctrl+W`, then yank it back with `Ctrl+Y` | A white slash splits a red impression of the word (`slash`). On yank the halves join again (`rejoin`). The crocodile effects are also available for these actions. |
-| Complete a path or argument with Tab | The added text snaps into register in magenta and cyan (`overprint`) or flips into place from left to right (`flipboard`). |
-| Press `Ctrl+T` at the end of a line to swap two distinct characters | Rose and amber sparks trade places along opposite arcs. |
+| Type consecutive characters | `scope` |
+| Move one character with ← / → | `chevron` |
+| Jump within a line with Home / End or a word movement | `comet`, `shadow`, `grapple` |
+| Complete with Tab | `overprint`, `hard-drop` |
+| Backspace | `vortex` |
+| Forward Delete | `shatter` |
+| Cut a word with Ctrl+W | `slash` |
+| Yank with Ctrl+Y | `rejoin` |
+| Type a space | `ripples` |
+| Recall history with ↑ / ↓ | `tape-seek`, `etching`, `hard-cut` |
+| Transpose adjacent characters with Ctrl+T | `cube-turn` |
 
 In foot and Windows Terminal 1.22+, the pet hides when you open a fullscreen app such as Neovim and reappears at the shell prompt.
 

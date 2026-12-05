@@ -434,7 +434,7 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
     // A picker works even when the user's shell cannot be spawned.
     let open = || Terminal::spawn(&["spark", "config"], "/no-shell", home.path(), &[]);
     let mut picker = open();
-    picker.wait_for_any("effects", &["Typing [x] ember"]);
+    picker.wait_for_any("effects", &["Typing [x] scope"]);
     picker.master.write_all(b"\x1b[6~").unwrap();
     picker.wait_for_any("one page down", &["Spark effects 18/"]);
     picker.master.write_all(b"\x1b[5~").unwrap();
@@ -445,10 +445,10 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
 
     let mut picker = open();
     picker.wait_for_any("effects", &["Typing [ ] fountain"]);
-    picker.type_slowly(b" j \r");
+    picker.type_slowly(b"j jj \r");
     assert_eq!(picker.exit_status(), 0);
     let saved = std::fs::read_to_string(&path).unwrap();
-    assert!(saved.contains("ember = false") && saved.contains("fountain = true"));
+    assert!(saved.contains("scope = false") && saved.contains("fountain = true"));
 
     if let Some(shell) = find("zsh") {
         std::fs::write(home.path().join(".zshrc"), "PROMPT='SPARK> '\n").unwrap();
@@ -460,11 +460,11 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
     }
 
     let mut picker = open();
-    picker.wait_for_any("saved effect", &["Typing [ ] ember *"]);
-    picker.type_slowly(b"r\r");
+    picker.wait_for_any("saved effect", &["Typing [ ] scope *"]);
+    picker.type_slowly(b"jjjr\r");
     assert_eq!(picker.exit_status(), 0);
     let saved = std::fs::read_to_string(path).unwrap();
-    assert!(!saved.contains("ember"));
+    assert!(!saved.contains("scope"));
     assert!(saved.contains("fountain = true"));
 }
 
@@ -480,7 +480,8 @@ fn spark_starts_with_defaults_when_config_is_broken_and_keeps_the_file() {
     std::fs::write(&path, broken).unwrap();
     let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
     term.wait_for_any("shell after config error", &["SPARK>"]);
-    expect_spark(&mut term, b"a", [255, 249, 212]);
+    term.type_slowly(b"a");
+    expect_spark(&mut term, b"b", [94, 238, 177]);
     term.master.write_all(&[0x1d]).unwrap();
     assert_eq!(term.exit_status(), 0);
     let mut picker = Terminal::spawn(&["spark", "config"], &shell, home.path(), &[]);
@@ -494,6 +495,12 @@ fn spark_follows_wrapped_prompt_jumps_and_restores_the_editable_line() {
     let Some(shell) = find("zsh") else { return };
     let home = tempfile::tempdir().unwrap();
     std::fs::write(home.path().join(".zshrc"), "bindkey -e\nPROMPT='SPARK> '\n").unwrap();
+    std::fs::create_dir(home.path().join("rsille")).unwrap();
+    std::fs::write(
+        home.path().join("rsille/spark.toml"),
+        "[effects]\nember=true\nscope=false\nripples=false\nportals=true\n",
+    )
+    .unwrap();
     let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
     term.wait_for_any("spark prompt", &["SPARK>"]);
     let start = term.grid.screen().cursor_position();
@@ -602,7 +609,9 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         std::fs::write(home_path.join("spark-example"), "").unwrap();
         std::fs::create_dir(home_path.join("rsille")).unwrap();
         std::fs::write(home_path.join("rsille/spark.toml"),
-            "[effects]\nember = false\nfountain = true\nrelay = true\nflipboard = false\nzipper = true\noverprint = false\nslash = false\nrejoin = false\n",
+            "[effects]\nscope=false\nfountain=true\nrelay=true\nripples=false\n\
+             overprint=false\nhard-drop=false\nzipper=true\n\
+             slash=false\nswallow=true\nrejoin=false\nrelease=true\ncube-turn=false\ncrossing=true\n",
         ).unwrap();
         let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
         term.wait_for_any("spark prompt", &["SPARK>"]);
@@ -662,7 +671,8 @@ fn spark_animates_history_yank_and_transpose_at_the_end_of_a_line() {
     std::fs::create_dir(home.path().join("rsille")).unwrap();
     std::fs::write(
         home.path().join("rsille/spark.toml"),
-        "[effects]\ntape-seek = false\nslash = false\nrejoin = false\n",
+        "[effects]\ntape-seek=false\netching=false\nhard-cut=false\npages=true\n\
+         slash=false\nswallow=true\nrejoin=false\nrelease=true\ncube-turn=false\ncrossing=true\n",
     )
     .unwrap();
     let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &[]);
@@ -704,7 +714,7 @@ fn spark_arcade_effects_follow_live_edits_and_wrapped_jumps() {
     std::fs::write(
         home.path().join("rsille/spark.toml"),
         "[effects]\nember=false\nscope=true\nportals=false\nlightcycle=true\n\
-         flipboard=false\noverprint=false\nterrain-scan=true\npages=false\ntape-seek=false\nhard-cut=true\n\
+         hard-drop=false\noverprint=false\nterrain-scan=true\netching=false\ntape-seek=false\nhard-cut=true\n\
          swallow=false\nslash=false\nrollup=true\nunroll=true\n",
     )
     .unwrap();

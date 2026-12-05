@@ -189,29 +189,24 @@ impl Settings {
     }
 
     pub fn enabled(&self, kind: EffectKind) -> bool {
-        self.overrides.get(&kind).copied().unwrap_or(!matches!(
+        self.overrides.get(&kind).copied().unwrap_or(matches!(
             kind,
-            EffectKind::ComicPanels
-                | EffectKind::HardDrop
-                | EffectKind::Chomp
-                | EffectKind::Seismic
-                | EffectKind::DitherDrift
-                | EffectKind::CubeTurn
-                | EffectKind::Fountain
-                | EffectKind::Relay
-                | EffectKind::Zipper
-                | EffectKind::Ripples
+            EffectKind::Scope
+                | EffectKind::Comet
+                | EffectKind::Shadow
                 | EffectKind::Grapple
-                | EffectKind::GravityWell
-                | EffectKind::GravityReturn
-                | EffectKind::Scope
-                | EffectKind::Rollup
-                | EffectKind::Unroll
-                | EffectKind::HardCut
-                | EffectKind::Lightcycle
-                | EffectKind::TerrainScan
-                | EffectKind::Inkbrush
+                | EffectKind::Overprint
+                | EffectKind::HardDrop
+                | EffectKind::Vortex
+                | EffectKind::Shatter
+                | EffectKind::Slash
+                | EffectKind::Rejoin
+                | EffectKind::Ripples
+                | EffectKind::Chevron
+                | EffectKind::TapeSeek
                 | EffectKind::Etching
+                | EffectKind::HardCut
+                | EffectKind::CubeTurn
         ))
     }
 

@@ -22,7 +22,7 @@
 | `rsille voxel` *（别名 `craft`）* | 第一人称 3D 方块沙盒：漫步山丘、湖泊与木屋，挖掘搭建、自由飞行、切换昼夜。 | 任意真彩色终端 |
 | `rsille desk` *（别名 `lumen`）* | 桌面式 TUI 工作台：可拖拽缩放浮窗、Dock、实时 3D 画布、流光特效、命令面板（`Ctrl+K`）与多主题。 | 任意真彩色终端 |
 | `rsille clockwork` | 132 个黄铜、钢与陶瓷零件实时拆解重组为步行机、扑翼机与机械花，支持磁力脉冲震散与拖拽旋转视角。 | 任意真彩色终端 |
-| `rsille spark` | 打字时，刚敲下的字符从暖白渐变至金黄、暗红。退格会卷起琥珀色旋涡，向前删除甩出玫红碎片。长跳时光点可以穿过双端传送门。Tab 补入的字符可以逐字翻牌，也可以用青色和洋红色套印。在 `rsille spark config` 中可以开启经典打字火花（`fountain`）、连击电弧（`relay`）和补全拉链（`zipper`）。按 `Ctrl+]` 退出。 | macOS 或 Linux，bash、fish 或 zsh，支持盲文字符的终端 |
+| `rsille spark` | 连续打字时，绿色波形随击键起伏。退格卷起琥珀色旋涡，向前删除甩出玫红碎片。Tab 补全时，新增字符以双色套印或方块落下的方式显现。按 `Ctrl+]` 退出。 | macOS 或 Linux，bash、fish 或 zsh，支持盲文字符的终端 |
 | `rsille hud` | 浮在真实 shell 角落的实用工具栏：可拖拽目录树（一键 `cd here`）、命令耗时徽章、待办清单与快捷宏（按 `Ctrl+]` 退出）。 | 任意终端 |
 | [`rsille draw`](function-plotter/README_cn.md) | 内联 2D/3D 数学函数绘图 REPL，支持极坐标、参数方程、旋转 3D 曲面与 `:grid` 多图布局*（`function-plotter` 别名）*。 | kitty、Ghostty、iTerm2、Rio、WezTerm、foot、Windows Terminal 1.22+ |
 | [`rsille jellyfish`](jellyfish/README_cn.md) | 深海发光水母水族箱，在任意真彩色终端里流畅漂浮。 | 任意真彩色终端 |
@@ -30,9 +30,9 @@
 
 用 `rsille spark config` 按操作浏览和预览特效。按 ↑ / ↓ 选择，PgUp / PgDn 翻页，空格开关当前特效，`r` 让当前项恢复默认设置，Enter 保存，Esc 放弃。下次启动 Spark 时，只有已开启且适用的特效会播放。跨行长跳支持 `portals`、`lightcycle` 和 `comic-panels`。
 
-以下四种特效默认关闭，可在选择器中逐项预览和开启。同一行内长跳可用 `grapple` 甩出钩索，Tab 补全可用 `inkbrush` 以飞白笔触扫出新增字符。切换历史记录时，`etching` 保留相同前缀，让变化部分以黑白网点显影。将剪词组的 `gravity-well` 与取回组的 `gravity-return` 一起开启，可用 Ctrl+W 和 Ctrl+Y 看到字符旋入和飞回。
+同一行内长跳可用 `grapple` 甩出钩索，Tab 补全可用 `inkbrush` 以飞白笔触扫出新增字符。切换历史记录时，`etching` 保留相同前缀，让变化部分以黑白网点显影。将剪词组的 `gravity-well` 与取回组的 `gravity-return` 一起开启，可用 Ctrl+W 和 Ctrl+Y 看到字符旋入和飞回。
 
-以下特效也可在选择器中预览和开启，默认关闭。
+选择器还可以预览以下特效。
 
 | 特效 | 操作与画面 |
 | --- | --- |
@@ -48,27 +48,31 @@
 | `dither-drift` | ↑ / ↓ 切换历史时，使用终端前景色的网点向左或向右扫过变化的命令。 |
 | `comic-panels` | 跨行长跳时，起点的速度线与落点的斜分镜、四角星同时入画。 |
 
-空格涟漪默认关闭，可在选择器的 Space 分组勾选 `ripples`。选择器只保存改过的项，文件位于 `$XDG_CONFIG_HOME/rsille/spark.toml`（默认 `~/.config/rsille/spark.toml`），也可手动编辑：
+选择器只保存改过的项，文件位于 `$XDG_CONFIG_HOME/rsille/spark.toml`（默认 `~/.config/rsille/spark.toml`），也可手动编辑：
 
 ```toml
 [effects]
 shadow = false
-ripples = true
+ripples = false
 ```
 
 升级后，新特效会使用各自的默认值。旧版本会跳过不认识的特效名，并在保存时保留这些设置。如果读取或解析配置出错，Spark 会提示原因并按默认设置启动。此时运行 `rsille spark config` 可查看出错的文件路径，修正后即可继续编辑。
 
-在 `rsille spark` 的提示符下试试这些编辑动作（按键取决于 shell 绑定）：
+Spark 默认开启以下特效。按键取决于 shell 绑定。
 
 | 操作 | 特效 |
 | --- | --- |
-| 快速连续打字 | 最新的字符亮起暖白色，词尾留着几格金黄到暗红的余烬，停手后恢复原来的文字颜色。 |
-| 按 ← / → 或 `Ctrl+B` / `Ctrl+F` 逐字移动 | 冰蓝色小箭头朝移动方向一闪 |
-| 按 ↑ / ↓ 或 `Ctrl+P` / `Ctrl+N` 切换历史命令 | 磁带扫描线随按键向上或向下扫过命令，连续翻找时保持滚动（`tape-seek`）；也可随机出现翻页光纹（`pages`） |
-| 按 `Ctrl+A` / `Ctrl+E`、Home / End 或按词跳转 | 跨行长跳时，白色光点钻进起点行内的紫门，从落点行内的薄荷绿门弹出。门环以文字行为中心，上下各伸出一格。同一行内长跳也可能出现彗星或方块拖影。 |
-| 用 `Ctrl+W` 剪掉一个词，再按 `Ctrl+Y` 取回 | 白色斜光切开红色字影（`slash`），取回时红色半块重新合拢（`rejoin`）。同组还可选鳄鱼吞字和吐字。 |
-| 用 Tab 补全路径或参数 | 补入的文字以洋红错版、青色印迹和亮白合版依次显形（`overprint`），也可逐字翻牌（`flipboard`）。 |
-| 在两个不同字符后按 `Ctrl+T` 交换字符 | 玫红与琥珀色的两点光沿弧线交换位置 |
+| 连续打字 | `scope` |
+| 按 ← / → 逐字移动 | `chevron` |
+| 在同一行内用 Home / End 或按词跳转 | `comet`、`shadow`、`grapple` |
+| 用 Tab 补全 | `overprint`、`hard-drop` |
+| 退格 | `vortex` |
+| 向前删除 | `shatter` |
+| 用 Ctrl+W 剪掉一个词 | `slash` |
+| 用 Ctrl+Y 取回 | `rejoin` |
+| 输入空格 | `ripples` |
+| 按 ↑ / ↓ 切换历史命令 | `tape-seek`、`etching`、`hard-cut` |
+| 用 Ctrl+T 交换相邻字符 | `cube-turn` |
 
 在 foot 和 Windows Terminal 1.22+ 中，打开 Neovim 等全屏程序时，宠物会暂时隐藏，回到 shell 后重新出现。
 

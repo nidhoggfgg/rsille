@@ -772,7 +772,7 @@ mod tests {
     fn relay_needs_three_adjacent_strikes_and_restarts_after_a_pause_or_wrap() {
         let mut spark = Spark::default();
         spark.settings.overrides.extend([
-            (EffectKind::Ember, false),
+            (EffectKind::Scope, false),
             (EffectKind::Fountain, true),
             (EffectKind::Relay, true),
         ]);
@@ -807,6 +807,7 @@ mod tests {
         let mut spark = Spark::default();
         spark.settings.overrides.insert(EffectKind::Portals, false);
         spark.settings.overrides.insert(EffectKind::Shadow, false);
+        spark.settings.overrides.insert(EffectKind::Grapple, false);
         let shell = Screen::new(2, 24, (1, 1)).unwrap();
         let jump = || Pending {
             gesture: Gesture::Jump,
