@@ -36,7 +36,7 @@ macro_rules! catalog {
 catalog! {
     Type ("Typing") => { Ember: "ember", Fountain: "fountain", Relay: "relay", Scope: "scope" },
     Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow", Grapple: "grapple", Lightcycle: "lightcycle", ComicPanels: "comic-panels" },
-    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush", TerrainScan: "terrain-scan", HardDrop: "hard-drop" },
+    Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush", TerrainScan: "terrain-scan", HardDrop: "hard-drop", Magnify: "magnify" },
     Backspace ("Backspace") => { Vortex: "vortex", Chomp: "chomp" },
     Delete ("Delete") => { Shatter: "shatter" },
     CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash", GravityWell: "gravity-well", Rollup: "rollup" },
@@ -59,6 +59,11 @@ impl EffectKind {
     ) -> Option<Effect> {
         let span = || before.as_ref()?.edit(screen, self.gesture());
         Some(match self {
+            Self::Magnify => {
+                let span = span()?;
+                let (text, inserted) = super::effects::magnify::completed_word(&span, screen)?;
+                Effect::Magnify { text, inserted }
+            }
             Self::ComicPanels => Effect::ComicPanels,
             Self::HardDrop => Effect::HardDrop(span()?),
             Self::Chomp => Effect::Chomp { phase: 0.0 },

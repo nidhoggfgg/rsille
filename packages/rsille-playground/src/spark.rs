@@ -183,6 +183,10 @@ fn relay_hits(hits: &[Hit]) -> &[Hit] {
 }
 
 enum Effect {
+    Magnify {
+        text: String,
+        inserted: std::ops::Range<usize>,
+    },
     ComicPanels,
     HardDrop(CellSpan),
     Chomp {
@@ -247,6 +251,7 @@ enum Effect {
 impl Effect {
     fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
+            Self::Magnify { .. } => 1100,
             Self::ComicPanels => 480,
             Self::HardDrop(_) => 490,
             Self::Chomp { .. } => 275,
@@ -515,27 +520,34 @@ impl Spark {
             effects::Glyph::Dots(_) => cell.contents(),
             effects::Glyph::Paper(block)
             | effects::Glyph::Block(block)
-            | effects::Glyph::Flap(block) => block.encode_utf8(&mut utf8),
+            | effects::Glyph::Flap(block)
+            | effects::Glyph::Tile(block, _) => block.encode_utf8(&mut utf8),
             effects::Glyph::Crocodile => "🐊",
             effects::Glyph::Tint => cell.contents(),
             effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => echo.contents(),
         };
         write!(out, "\x1b[{};{}H", y + 1, x + 1).unwrap();
-        if matches!(
-            glyph,
-            effects::Glyph::Paper(_) | effects::Glyph::PaperEcho(_)
-        ) {
-            out.extend_from_slice(b"\x1b[0m");
-        } else {
-            write!(out, "\x1b[0;38;2;{red};{green};{blue}m").unwrap();
-        }
-        if matches!(glyph, effects::Glyph::Flap(_)) {
-            out.extend_from_slice(b"\x1b[48;2;49;39;34m");
+        match glyph {
+            effects::Glyph::Paper(_) | effects::Glyph::PaperEcho(_) => {
+                out.extend_from_slice(b"\x1b[0m");
+            }
+            effects::Glyph::Tile(_, [br, bg, bb]) => {
+                write!(out, "\x1b[0;38;2;{red};{green};{blue};48;2;{br};{bg};{bb}m").unwrap();
+            }
+            effects::Glyph::Flap(_) => {
+                write!(out, "\x1b[0;38;2;{red};{green};{blue};48;2;49;39;34m").unwrap();
+            }
+            _ => {
+                write!(out, "\x1b[0;38;2;{red};{green};{blue}m").unwrap();
+            }
         }
         out.extend_from_slice(text.as_bytes());
         if matches!(
             glyph,
-            effects::Glyph::Paper(_) | effects::Glyph::Block(_) | effects::Glyph::Flap(_)
+            effects::Glyph::Paper(_)
+                | effects::Glyph::Block(_)
+                | effects::Glyph::Flap(_)
+                | effects::Glyph::Tile(_, _)
         ) && width == 2
         {
             out.extend_from_slice(text.as_bytes());
@@ -1327,6 +1339,79 @@ mod tests {
         assert_eq!(crossed, [true, true]);
         assert_eq!(display.grid().contents(), expected);
         assert!(display.grid().row_wrapped(0));
+        for y in 0..rows {
+            for x in 0..cols {
+                assert_eq!(
+                    display.grid().cell(y, x),
+                    cx.screen.as_ref().unwrap().grid().cell(y, x)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn magnify_renders_large_centered_completion_and_restores_covered_text() {
+        let (cols, rows) = (80, 14);
+        let mut screen = Screen::new(rows, cols, (1, 1));
+        let mut display = Screen::new(rows, cols, (1, 1)).unwrap();
+        let initial = "\x1b[7;30H\x1b[32m背景水text\x1b[0m\x1b[12;1H$ git che".as_bytes();
+        screen.as_mut().unwrap().feed(initial);
+        display.feed(initial);
+
+        let now = Instant::now();
+        let mut spark = Spark {
+            editing: true,
+            ..Spark::default()
+        };
+        for &k in EffectKind::ALL {
+            spark.settings.overrides.insert(k, k == EffectKind::Magnify);
+        }
+
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols,
+            rows,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut out = Vec::new();
+        spark.draw(&mut cx, &mut out).unwrap();
+        spark.input(b"\t");
+        spark.hide(&mut cx, &mut out);
+        cx.screen.as_mut().unwrap().feed(b"ckout");
+        display.feed(b"ckout");
+        out.clear();
+        spark.draw(&mut cx, &mut out).unwrap();
+        display.consume(&out);
+
+        assert!(matches!(
+            spark.strokes.as_slice(),
+            [Stroke {
+                effect: Effect::Magnify { text, inserted },
+                ..
+            }] if text == "checkout" && *inserted == (3..8)
+        ));
+        // Banner spans multiple rows in the middle of the screen using block tiles.
+        let painted_rows: std::collections::BTreeSet<u16> =
+            spark.painted.iter().map(Area::y).collect();
+        assert!(
+            painted_rows.len() >= 6,
+            "expected tall giant banner, got {painted_rows:?}"
+        );
+        assert!(painted_rows.contains(&(rows / 2)));
+
+        // After completion, every underlying cell (including covered CJK text) is restored.
+        cx.now += Duration::from_millis(1200);
+        out.clear();
+        spark.draw(&mut cx, &mut out).unwrap();
+        display.consume(&out);
+        assert!(spark.strokes.is_empty());
         for y in 0..rows {
             for x in 0..cols {
                 assert_eq!(

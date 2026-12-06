@@ -821,3 +821,33 @@ fn spark_arcade_effects_follow_live_edits_and_wrapped_jumps() {
     term.master.write_all(&[0x1d]).unwrap();
     assert_eq!(term.exit_status(), 0);
 }
+
+#[test]
+fn spark_magnify_shows_completion_banner_in_live_shells() {
+    for name in ["zsh", "bash"] {
+        let Some(shell) = find(name) else { continue };
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path();
+        std::fs::write(home_path.join(".zshrc"), "bindkey -e\nPROMPT='SPARK> '\n").unwrap();
+        std::fs::write(home_path.join(".bashrc"), "set -o emacs\nPS1='SPARK> '\n").unwrap();
+        std::fs::write(home_path.join("spark-magnify"), "").unwrap();
+        std::fs::create_dir(home_path.join("rsille")).unwrap();
+        std::fs::write(
+            home_path.join("rsille/spark.toml"),
+            "[effects]\noverprint=false\nhard-drop=false\nmagnify=true\n",
+        )
+        .unwrap();
+
+        let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
+        term.wait_for_any("spark prompt", &["SPARK>"]);
+        term.type_slowly(b"ls ~/spark-ma");
+        expect_spark(&mut term, b"\t", [255, 238, 72]);
+        assert!(
+            term.text().contains("spark-magnify"),
+            "{name} magnify completion"
+        );
+
+        term.master.write_all(&[0x1d]).unwrap();
+        assert_eq!(term.exit_status(), 0);
+    }
+}
