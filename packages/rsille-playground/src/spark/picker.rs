@@ -374,7 +374,7 @@ impl Preview {
             rows,
             history_older: true,
             sample: match kind {
-                EffectKind::HardDrop => Sample {
+                EffectKind::HardDrop | EffectKind::Magnify => Sample {
                     before: CommandLine::end("git che"),
                     after: CommandLine::end("git checkout"),
                 },
