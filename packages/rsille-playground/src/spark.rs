@@ -96,20 +96,28 @@ fn long_word_before(screen: &rsille_overlay::vt100::Screen, (mut x, mut y): Poin
     true
 }
 
-// fish negotiates the Kitty keyboard protocol. A Ctrl+letter press can then
-// arrive as CSI <codepoint>[:alternate keys];5u instead of a C0 byte.
-fn kitty_ctrl(key: &[u8]) -> Option<u8> {
+// fish negotiates the Kitty keyboard protocol. Ctrl+letter and Tab/Shift+Tab
+// presses can then arrive as CSI <codepoint>[:alternate keys][;<mods>]u instead
+// of a C0 byte or CSI Z.
+fn kitty_key(key: &[u8]) -> Option<u8> {
     let params = std::str::from_utf8(key.strip_prefix(b"\x1b[")?.strip_suffix(b"u")?).ok()?;
-    let (codes, modifiers) = params.split_once(';')?;
+    let mut fields = params.split(';');
+    let codes = fields.next()?;
+    let modifiers = fields.next().unwrap_or("1");
+    if fields.next().is_some() && fields.next().is_some() {
+        return None;
+    }
     let (modifiers, event) = modifiers.split_once(':').unwrap_or((modifiers, "1"));
     // Caps Lock and Num Lock are independent of the shortcut modifiers.
-    let flags = modifiers.parse::<u8>().ok()?.checked_sub(1)?;
-
+    let mods = modifiers.parse::<u8>().ok()?.checked_sub(1)? & !(64 | 128);
+    if !matches!(event, "1" | "2") {
+        return None;
+    }
     let code = codes.split(':').next()?.parse::<u8>().ok()?;
-    if code.is_ascii_lowercase() && flags & !(64 | 128) == 4 && matches!(event, "1" | "2") {
-        Some(code - b'a' + 1)
-    } else {
-        None
+    match (code, mods) {
+        (b'a'..=b'z', 4) => Some(code - b'a' + 1),
+        (b'\t', 0 | 1) => Some(b'\t'),
+        _ => None,
     }
 }
 
@@ -625,8 +633,8 @@ impl Overlay for Spark {
             self.key_prefix.extend_from_slice(key);
             return;
         }
-        let ctrl = kitty_ctrl(key);
-        let key = ctrl.as_ref().map_or(key, std::slice::from_ref);
+        let decoded = kitty_key(key);
+        let key = decoded.as_ref().map_or(key, std::slice::from_ref);
         let gesture = match key {
             b"\x01" | b"\x05" => Some(Gesture::Jump),
             b"\x1b[D" | b"\x1bOD" | b"\x02" | b"\x1b[C" | b"\x1bOC" | b"\x06" => {
@@ -641,7 +649,7 @@ impl Overlay for Spark {
             b"\x1bb" | b"\x1bf" | b"\x1b[1;5C" | b"\x1b[1;5D" => Some(Gesture::Jump),
             b"\x1b[H" | b"\x1b[F" | b"\x1bOH" | b"\x1bOF" => Some(Gesture::Jump),
             b"\x04" | b"\x1b[3~" | b"\x0b" => Some(Gesture::Delete),
-            b"\t" => Some(Gesture::Complete),
+            b"\t" | b"\x1b[Z" | b"\x1b[27;2;9~" => Some(Gesture::Complete),
             b"\x17" => Some(Gesture::CutWord),
             b"\x15" => Some(Gesture::Backspace),
             b"\x08" | b"\x7f" => Some(Gesture::Backspace),
@@ -928,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn fish_ctrl_reports_survive_split_writes_and_optional_fields() {
+    fn fish_ctrl_and_shift_tab_reports_survive_split_writes_and_optional_fields() {
         for (report, expected) in [
             (&b"\x1b[119;5u"[..], Some(Gesture::CutWord)),
             (b"\x1b[116::116;5u", Some(Gesture::Transpose)),
@@ -936,7 +944,20 @@ mod tests {
             (b"\x1b[121;133:2u", Some(Gesture::Yank)), // Ctrl + Num Lock, repeat
             (b"\x1b[116;5:3u", None),                  // release
             (b"\x1b[116;7u", None),                    // Ctrl + Alt
+            (b"\x1b[119u", None),                      // unmodified letter
             (b"\x1b[?5u", None),                       // terminal query reply
+            (b"\x1b[u", None),                         // empty CSI u
+            (b"\x1b[Z", Some(Gesture::Complete)),      // Shift+Tab (CSI Z)
+            (b"\x1b[27;2;9~", Some(Gesture::Complete)), // Shift+Tab (modifyOtherKeys)
+            (b"\x1b[9;2u", Some(Gesture::Complete)),   // Kitty Shift+Tab
+            (b"\x1b[9::9;2u", Some(Gesture::Complete)), // Kitty Shift+Tab with alternates
+            (b"\x1b[9;130:2u", Some(Gesture::Complete)), // Kitty Shift+Tab + Num Lock, repeat
+            (b"\x1b[9u", Some(Gesture::Complete)),     // Kitty Tab
+            (b"\x1b[9;1:2u", Some(Gesture::Complete)), // Kitty Tab repeat
+            (b"\x1b[9;1;9u", Some(Gesture::Complete)), // Kitty Tab with associated text
+            (b"\x1b[9;2:3u", None),                    // Kitty Shift+Tab release
+            (b"\x1b[9;5u", None),                      // Kitty Ctrl+Tab
+            (b"\x1b[9;6u", None),                      // Kitty Ctrl+Shift+Tab
         ] {
             for split in 1..report.len() {
                 let mut spark = Spark {
@@ -1066,6 +1087,16 @@ mod tests {
         let long = "$ cd \x1b[32;44m水e\u{301}xyz\x1b[0m";
         for (kind, key, old, new, caret, next_caret) in [
             (EffectKind::HardDrop, &b"\t"[..], short, long, 6, 12),
+            (EffectKind::HardDrop, &b"\x1b[Z"[..], short, long, 6, 12),
+            (EffectKind::HardDrop, &b"\x1b[9;2u"[..], short, long, 6, 12),
+            (
+                EffectKind::Overprint,
+                &b"\x1b[Z"[..],
+                "$ cd longer",
+                "$ cd a",
+                12,
+                7,
+            ),
             (EffectKind::DitherDrift, &b"\x1b[A"[..], short, long, 6, 6),
             (EffectKind::DitherDrift, &b"\x1b[B"[..], long, short, 6, 6),
             (EffectKind::CubeTurn, &b"\x14"[..], "$ a水z", "$ az水", 5, 7),

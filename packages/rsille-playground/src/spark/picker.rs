@@ -141,7 +141,7 @@ impl EffectKind {
             Gesture::Space if self == Self::Seismic => "Space after 4+ chars",
             Gesture::Jump => "Home/End or Ctrl+A/Ctrl+E",
             Gesture::Step => "Left/Right",
-            Gesture::Complete => "Tab",
+            Gesture::Complete => "Tab or Shift+Tab",
             Gesture::Backspace => "Backspace",
             Gesture::Delete => "Delete or Ctrl+D",
             Gesture::CutWord => "Ctrl+W",
