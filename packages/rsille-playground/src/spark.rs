@@ -463,13 +463,26 @@ impl Spark {
         self.strokes.push(stroke);
     }
 
+    fn record_painted(&mut self, x: u16, y: u16, width: u16) {
+        // Neighboring dots often occupy one continuous strip of cells.
+        if let Some(last) = self.painted.last_mut() {
+            if last.y() == y && last.x() + last.width() == x {
+                *last = Area::new(last.pos(), (last.width() + width, 1).into());
+                return;
+            }
+        }
+        self.painted
+            .push(Area::new((x, y).into(), (width, 1).into()));
+    }
+
     fn mark(
         &mut self,
         cx: &Context<'_>,
         out: &mut Vec<u8>,
         point: Point,
         glyph: effects::Glyph,
-        [red, green, blue]: [u8; 3],
+        color: [u8; 3],
+        split_wide: &mut Option<Point>,
     ) {
         let (x, y) = point;
         let Some(grid) = cx.screen.as_ref().map(|s| s.grid()) else {
@@ -478,21 +491,82 @@ impl Spark {
         let Some(cell) = grid.cell(y, x) else {
             return;
         };
-        // A mark must never split a glyph or repaint either half of the cursor cell.
+        let cover = self.settings.cover_output;
+        // A mark must never leave a split glyph or repaint either half of the cursor cell.
         let blank = |cell: &rsille_overlay::vt100::Cell| {
             !cell.is_wide_continuation() && (!cell.has_contents() || cell.contents() == " ")
         };
+        let single_column_cover = match &glyph {
+            effects::Glyph::Dots(_) => cover,
+            effects::Glyph::Paper(_) | effects::Glyph::Block(_) | effects::Glyph::Flap(_) => true,
+            effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => {
+                cover && !echo.is_wide()
+            }
+            effects::Glyph::Crocodile | effects::Glyph::Tint => false,
+        };
+        let mut utf8 = [0; 4];
+        let text = match &glyph {
+            effects::Glyph::Dots(dots) if cover || blank(cell) => {
+                dots.to_char().encode_utf8(&mut utf8)
+            }
+            effects::Glyph::Dots(_) => cell.contents(),
+            effects::Glyph::Paper(block)
+            | effects::Glyph::Block(block)
+            | effects::Glyph::Flap(block) => block.encode_utf8(&mut utf8),
+            effects::Glyph::Crocodile => "🐊",
+            effects::Glyph::Tint => cell.contents(),
+            effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => echo.contents(),
+        };
+        if cell.is_wide_continuation() {
+            let continuation = split_wide.take();
+            if !single_column_cover {
+                return;
+            }
+            if continuation == Some((x, y)) {
+                write!(out, "\x1b[{};{}H", y + 1, x + 1).unwrap();
+                write_style(&glyph, color, out);
+                out.extend_from_slice(text.as_bytes());
+                return;
+            }
+            let Some(base_x) = x.checked_sub(1) else {
+                return;
+            };
+            if self
+                .painted
+                .last()
+                .is_some_and(|area| area.y() == y && base_x < area.x() + area.width())
+            {
+                return;
+            }
+            if (base_x + 2 == cx.cols && grid.row_wrapped(y))
+                || self
+                    .cursor
+                    .is_some_and(|(col, row)| row == y && col >= base_x && col - base_x < 2)
+            {
+                return;
+            }
+            write!(out, "\x1b[{};{}H\x1b[0m ", y + 1, base_x + 1).unwrap();
+            write_style(&glyph, color, out);
+            out.extend_from_slice(text.as_bytes());
+            self.record_painted(base_x, y, 2);
+            return;
+        }
+        *split_wide = None;
         let width = match &glyph {
             effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => {
                 let width = if echo.is_wide() { 2 } else { 1 };
                 // A cut in mid-line shifts the suffix underneath the old word.
                 // Cover complete glyphs only, so restoring the suffix stays lossless.
-                if (width == 1 && cell.is_wide())
+                if (width == 1 && cell.is_wide() && !cover)
                     || (width == 2 && grid.cell(y, x + 1).is_none_or(|next| next.is_wide()))
                 {
                     return;
                 }
-                width
+                if width == 1 && cell.is_wide() {
+                    2
+                } else {
+                    width
+                }
             }
             effects::Glyph::Crocodile => 2,
             effects::Glyph::Tint if blank(cell) => return,
@@ -510,53 +584,41 @@ impl Spark {
         // Erasing the rightmost cell can sever the terminal's soft wrap,
         // even if the original character is subsequently painted back.
         if (x + width == cx.cols && grid.row_wrapped(y))
-            || cell.is_wide_continuation()
             || self
                 .cursor
                 .is_some_and(|(col, row)| row == y && col >= x && col - x < width)
         {
             return;
         }
-        let mut utf8 = [0; 4];
-        let text = match &glyph {
-            effects::Glyph::Dots(dots) if blank(cell) => dots.to_char().encode_utf8(&mut utf8),
-            effects::Glyph::Dots(_) => cell.contents(),
-            effects::Glyph::Paper(block)
-            | effects::Glyph::Block(block)
-            | effects::Glyph::Flap(block) => block.encode_utf8(&mut utf8),
-            effects::Glyph::Crocodile => "🐊",
-            effects::Glyph::Tint => cell.contents(),
-            effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => echo.contents(),
-        };
         write!(out, "\x1b[{};{}H", y + 1, x + 1).unwrap();
-        if matches!(
-            glyph,
-            effects::Glyph::Paper(_) | effects::Glyph::PaperEcho(_)
-        ) {
-            out.extend_from_slice(b"\x1b[0m");
-        } else {
-            write!(out, "\x1b[0;38;2;{red};{green};{blue}m").unwrap();
-        }
-        if matches!(glyph, effects::Glyph::Flap(_)) {
-            out.extend_from_slice(b"\x1b[48;2;49;39;34m");
-        }
+        write_style(&glyph, color, out);
         out.extend_from_slice(text.as_bytes());
-        if matches!(
-            glyph,
-            effects::Glyph::Paper(_) | effects::Glyph::Block(_) | effects::Glyph::Flap(_)
-        ) && width == 2
-        {
-            out.extend_from_slice(text.as_bytes());
-        }
-        // Neighboring dots often occupy one continuous strip of cells.
-        if let Some(last) = self.painted.last_mut() {
-            if last.y() == y && last.x() + last.width() == x {
-                *last = Area::new(last.pos(), (last.width() + width, 1).into());
-                return;
+        if width == 2 && single_column_cover {
+            if matches!(
+                glyph,
+                effects::Glyph::Paper(_) | effects::Glyph::Block(_) | effects::Glyph::Flap(_)
+            ) {
+                out.extend_from_slice(text.as_bytes());
+            } else {
+                out.push(b' ');
             }
+            *split_wide = Some((x + 1, y));
         }
-        self.painted
-            .push(Area::new(point.into(), (width, 1).into()));
+        self.record_painted(x, y, width);
+    }
+}
+
+fn write_style(glyph: &effects::Glyph, [red, green, blue]: [u8; 3], out: &mut Vec<u8>) {
+    if matches!(
+        glyph,
+        effects::Glyph::Paper(_) | effects::Glyph::PaperEcho(_)
+    ) {
+        out.extend_from_slice(b"\x1b[0m");
+    } else {
+        write!(out, "\x1b[0;38;2;{red};{green};{blue}m").unwrap();
+    }
+    if matches!(glyph, effects::Glyph::Flap(_)) {
+        out.extend_from_slice(b"\x1b[48;2;49;39;34m");
     }
 }
 
@@ -756,12 +818,13 @@ impl Overlay for Spark {
         for stroke in &self.strokes {
             let life = stroke.effect.lifetime();
             let t = cx.now.duration_since(stroke.start).as_secs_f32() / life.as_secs_f32();
-            frame.paint(stroke, t, screen.grid());
+            frame.paint(stroke, t, screen.grid(), self.settings.cover_output);
             let next = (cx.now + FRAME).min(stroke.start + life);
             self.next_frame = Some(self.next_frame.unwrap_or(next).min(next));
         }
+        let mut split_wide = None;
         for (point, dot, color) in frame.cells() {
-            self.mark(cx, out, point, dot, color);
+            self.mark(cx, out, point, dot, color, &mut split_wide);
         }
         if !self.painted.is_empty() {
             out.extend_from_slice(b"\x1b[0m");
@@ -1125,65 +1188,74 @@ mod tests {
             (EffectKind::TapeSeek, &b"\x1b[A"[..], short, long, 6, 6),
             (EffectKind::TapeSeek, &b"\x0e"[..], long, short, 6, 6),
         ] {
-            let mut screen = Screen::new(4, 24, (1, 1));
-            let mut display = Screen::new(4, 24, (1, 1)).unwrap();
-            let before = format!("\x1b[1;8Hlog\x1b[2;1H{old} tail\x1b[2;{caret}H");
-            let update = format!("\x1b[2;1H\x1b[K{new} tail\x1b[2;{next_caret}H");
-            screen.as_mut().unwrap().feed(before.as_bytes());
-            display.feed(before.as_bytes());
-            let mut spark = Spark {
-                editing: true,
-                ..Spark::default()
-            };
-            for &k in EffectKind::ALL {
-                spark.settings.overrides.insert(k, k == kind);
-            }
-            let now = Instant::now();
-            let mut cx = Context {
-                now,
-                epoch: now,
-                cols: 24,
-                rows: 4,
-                cell: CellPixels {
-                    width: 8,
-                    height: 16,
-                },
-                graphics: Graphics::Text,
-                alternate: false,
-                screen: &mut screen,
-            };
-            let mut out = Vec::new();
-            spark.draw(&mut cx, &mut out).unwrap();
-            spark.input(key);
-            spark.hide(&mut cx, &mut out);
-            cx.screen.as_mut().unwrap().feed(update.as_bytes());
-            display.feed(update.as_bytes());
-            cx.now = Instant::now();
-            spark.draw(&mut cx, &mut out).unwrap();
-            assert_eq!(spark.strokes.len(), 1, "{kind:?}");
-            if let Effect::TapeSeek { older, .. } = spark.strokes[0].effect {
-                assert_eq!(older, key == b"\x1b[A");
-            }
-            let start = cx.now;
-            for ms in (0..=752).step_by(16) {
-                display.consume(&out);
-                let underlying = cx.screen.as_ref().unwrap().grid();
-                for x in 7..10 {
-                    assert_eq!(display.grid().cell(0, x), underlying.cell(0, x), "{kind:?}");
+            for cover_output in [true, false] {
+                let mut screen = Screen::new(4, 24, (1, 1));
+                let mut display = Screen::new(4, 24, (1, 1)).unwrap();
+                let before = format!("\x1b[1;8Hlog\x1b[2;1H{old} tail\x1b[2;{caret}H");
+                let update = format!("\x1b[2;1H\x1b[K{new} tail\x1b[2;{next_caret}H");
+                screen.as_mut().unwrap().feed(before.as_bytes());
+                display.feed(before.as_bytes());
+                let mut spark = Spark {
+                    editing: true,
+                    ..Spark::default()
+                };
+                spark.settings.cover_output = cover_output;
+                for &k in EffectKind::ALL {
+                    spark.settings.overrides.insert(k, k == kind);
                 }
-                out.clear();
-                cx.now = start + Duration::from_millis(ms);
+                let now = Instant::now();
+                let mut cx = Context {
+                    now,
+                    epoch: now,
+                    cols: 24,
+                    rows: 4,
+                    cell: CellPixels {
+                        width: 8,
+                        height: 16,
+                    },
+                    graphics: Graphics::Text,
+                    alternate: false,
+                    screen: &mut screen,
+                };
+                let mut out = Vec::new();
                 spark.draw(&mut cx, &mut out).unwrap();
-            }
-            display.consume(&out);
-            assert!(spark.strokes.is_empty());
-            for y in 0..4 {
-                for x in 0..24 {
-                    assert_eq!(
-                        display.grid().cell(y, x),
-                        cx.screen.as_ref().unwrap().grid().cell(y, x),
-                        "{kind:?}"
-                    );
+                spark.input(key);
+                spark.hide(&mut cx, &mut out);
+                cx.screen.as_mut().unwrap().feed(update.as_bytes());
+                display.feed(update.as_bytes());
+                cx.now = Instant::now();
+                spark.draw(&mut cx, &mut out).unwrap();
+                assert_eq!(spark.strokes.len(), 1, "{kind:?} cover={cover_output}");
+                if let Effect::TapeSeek { older, .. } = spark.strokes[0].effect {
+                    assert_eq!(older, key == b"\x1b[A");
+                }
+                let start = cx.now;
+                for ms in (0..=752).step_by(16) {
+                    display.consume(&out);
+                    if !cover_output {
+                        let underlying = cx.screen.as_ref().unwrap().grid();
+                        for x in 7..10 {
+                            assert_eq!(
+                                display.grid().cell(0, x),
+                                underlying.cell(0, x),
+                                "{kind:?}"
+                            );
+                        }
+                    }
+                    out.clear();
+                    cx.now = start + Duration::from_millis(ms);
+                    spark.draw(&mut cx, &mut out).unwrap();
+                }
+                display.consume(&out);
+                assert!(spark.strokes.is_empty());
+                for y in 0..4 {
+                    for x in 0..24 {
+                        assert_eq!(
+                            display.grid().cell(y, x),
+                            cx.screen.as_ref().unwrap().grid().cell(y, x),
+                            "{kind:?} cover={cover_output}"
+                        );
+                    }
                 }
             }
         }
@@ -1366,5 +1438,335 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cover_output_overlays_and_restores_wide_styled_and_wrapped_output() {
+        let (cols, rows) = (20, 5);
+        // Fill rows 0..4 with styled ASCII + CJK wide characters, including a
+        // soft-wrapped line from row 2 into row 3, with the prompt on the bottom row.
+        let output_lines = concat!(
+            "\x1b[1;1H\x1b[33m输出0123456789abcdef\x1b[0m",
+            "\x1b[2;1H\x1b[36;44m中文测试输出abcdefgh\x1b[0m",
+            "\x1b[3;1H\x1b[32mwrapped-line-0123456中文输出终端测试文字\x1b[0m",
+        );
+        let run_case = |cover_output: bool, kind: EffectKind, stroke: Stroke| -> (bool, bool) {
+            let mut shell = Screen::new(rows, cols, (1, 1)).unwrap();
+            let mut display = Screen::new(rows, cols, (1, 1)).unwrap();
+            let setup = format!(
+                "{output_lines}\x1b[5;1H$ echo spark\x1b[{};{}H",
+                stroke.to.1 + 1,
+                stroke.to.0 + 1
+            );
+            shell.feed(setup.as_bytes());
+            display.feed(setup.as_bytes());
+            assert!(shell.grid().row_wrapped(2));
+            let expected_wrapped = shell.grid().contents();
+            let now = stroke.start;
+            let life = stroke.effect.lifetime().as_millis() as u64;
+            let mut spark = Spark {
+                settings: Settings {
+                    cover_output,
+                    ..Settings::default()
+                },
+                editing: true,
+                cursor: Some(stroke.to),
+                strokes: vec![stroke],
+                ..Spark::default()
+            };
+            let mut screen = Some(shell);
+            let mut cx = Context {
+                now,
+                epoch: now,
+                cols,
+                rows,
+                cell: CellPixels {
+                    width: 8,
+                    height: 16,
+                },
+                graphics: Graphics::Text,
+                alternate: false,
+                screen: &mut screen,
+            };
+            let mut replaced_output_glyph = false;
+            let mut touched_output_cell = false;
+            for ms in (0..life).step_by(16).chain([life]) {
+                cx.now = now + Duration::from_millis(ms);
+                let mut bytes = Vec::new();
+                spark.draw(&mut cx, &mut bytes).unwrap();
+                display.consume(&bytes);
+                let underlying = cx.screen.as_ref().unwrap().grid();
+                for y in 0..4 {
+                    for x in 0..cols {
+                        let shown = display.grid().cell(y, x).unwrap();
+                        let orig = underlying.cell(y, x).unwrap();
+                        if shown != orig {
+                            touched_output_cell = true;
+                        }
+                        if shown.contents() != orig.contents() {
+                            replaced_output_glyph = true;
+                        }
+                    }
+                }
+            }
+            assert!(spark.strokes.is_empty(), "{kind:?} cover={cover_output}");
+            let underlying = cx.screen.as_ref().unwrap().grid();
+            assert_eq!(
+                display.grid().contents(),
+                expected_wrapped,
+                "{kind:?} cover={cover_output}"
+            );
+            assert!(
+                display.grid().row_wrapped(2),
+                "{kind:?} cover={cover_output}"
+            );
+            for y in 0..rows {
+                for x in 0..cols {
+                    assert_eq!(
+                        display.grid().cell(y, x),
+                        underlying.cell(y, x),
+                        "{kind:?} cover={cover_output} at ({x}, {y})"
+                    );
+                }
+            }
+            (replaced_output_glyph, touched_output_cell)
+        };
+
+        let now = Instant::now();
+        // on_blank effects (Scope, Grapple): cover when enabled, untouched when disabled.
+        for (kind, effect, from, to) in [
+            (
+                EffectKind::Scope,
+                Effect::Scope(vec![0.12, 0.06, 0.0]),
+                (11, 4),
+                (12, 4),
+            ),
+            (EffectKind::Grapple, Effect::Grapple, (2, 4), (12, 4)),
+        ] {
+            let (replaced_on, _) = run_case(
+                true,
+                kind,
+                Stroke {
+                    from,
+                    to,
+                    start: now,
+                    effect: match kind {
+                        EffectKind::Scope => Effect::Scope(vec![0.12, 0.06, 0.0]),
+                        _ => Effect::Grapple,
+                    },
+                },
+            );
+            let (replaced_off, touched_off) = run_case(
+                false,
+                kind,
+                Stroke {
+                    from,
+                    to,
+                    start: now,
+                    effect,
+                },
+            );
+            assert!(replaced_on, "{kind:?} should cover output when enabled");
+            assert!(
+                !replaced_off && !touched_off,
+                "{kind:?} should skip output when disabled"
+            );
+        }
+
+        // Brush / Dots effects (Fountain, Ripples, Portals): replace text with Braille
+        // when enabled, keep original characters intact (tint only) when disabled.
+        for kind in [
+            EffectKind::Fountain,
+            EffectKind::Ripples,
+            EffectKind::Portals,
+        ] {
+            let make = || match kind {
+                EffectKind::Fountain => Stroke {
+                    from: (11, 4),
+                    to: (12, 4),
+                    start: now,
+                    effect: Effect::Fountain,
+                },
+                EffectKind::Ripples => Stroke {
+                    from: (11, 4),
+                    to: (12, 4),
+                    start: now,
+                    effect: Effect::Ripples,
+                },
+                _ => Stroke {
+                    from: (3, 4),
+                    to: (12, 4),
+                    start: now,
+                    effect: Effect::Portals,
+                },
+            };
+            let (replaced_on, _) = run_case(true, kind, make());
+            let (replaced_off, _) = run_case(false, kind, make());
+            assert!(
+                replaced_on,
+                "{kind:?} should draw Braille over output when enabled"
+            );
+            assert!(
+                !replaced_off,
+                "{kind:?} should keep output text characters intact when disabled"
+            );
+        }
+
+        // Adjacent-row effects (Overprint, HardDrop, CubeTurn): cover row above when
+        // at bottom row and enabled, skip row above when disabled.
+        let mut span_screen = Screen::new(rows, cols, (1, 1)).unwrap();
+        span_screen.feed(b"\x1b[5;1H$ cd ");
+        let before_complete = CellSpan::capture(span_screen.grid(), Gesture::Complete);
+        span_screen.feed(b"spark");
+        let complete_span = || {
+            before_complete
+                .edit(span_screen.grid(), Gesture::Complete)
+                .unwrap()
+        };
+        for kind in [
+            EffectKind::Overprint,
+            EffectKind::HardDrop,
+            EffectKind::CubeTurn,
+        ] {
+            let make = || Stroke {
+                from: (5, 4),
+                to: (10, 4),
+                start: now,
+                effect: match kind {
+                    EffectKind::Overprint => Effect::Overprint(complete_span()),
+                    EffectKind::HardDrop => Effect::HardDrop(complete_span()),
+                    _ => Effect::CubeTurn(complete_span()),
+                },
+            };
+            let (replaced_on, _) = run_case(true, kind, make());
+            let (replaced_off, touched_off) = run_case(false, kind, make());
+            assert!(replaced_on, "{kind:?} should cover output row when enabled");
+            assert!(
+                !replaced_off && !touched_off,
+                "{kind:?} should leave output row untouched when disabled"
+            );
+        }
+    }
+
+    #[test]
+    fn mark_covers_either_or_both_halves_of_a_wide_glyph_and_guards_cursor_and_wrap() {
+        use rsille::canvas::braille::{Pixel, PixelOp};
+        use rsille_overlay::vt100::Color;
+
+        let mut dot_a = Pixel::new();
+        dot_a.set(0, 0);
+        let mut dot_b = Pixel::new();
+        dot_b.set(1, 3);
+        let char_a = dot_a.to_char().to_string();
+        let char_b = dot_b.to_char().to_string();
+
+        let (cols, rows) = (8, 2);
+        // Row 0 wraps: "ab水cd星" fills 8 columns and wraps onto row 1 ("tail").
+        let content = "\x1b[32;44mab水cd星\x1b[0mtail";
+        let run = |cursor: Option<Point>, marks: &[(Point, Pixel, [u8; 3])]| -> (Screen, Screen) {
+            let mut shell = Screen::new(rows, cols, (1, 1)).unwrap();
+            let mut display = Screen::new(rows, cols, (1, 1)).unwrap();
+            shell.feed(content.as_bytes());
+            display.feed(content.as_bytes());
+            assert!(shell.grid().row_wrapped(0));
+            let now = Instant::now();
+            let mut screen = Some(shell);
+            let mut cx = Context {
+                now,
+                epoch: now,
+                cols,
+                rows,
+                cell: CellPixels {
+                    width: 8,
+                    height: 16,
+                },
+                graphics: Graphics::Text,
+                alternate: false,
+                screen: &mut screen,
+            };
+            let mut spark = Spark {
+                editing: true,
+                cursor,
+                ..Spark::default()
+            };
+            let mut out = Vec::new();
+            let mut split_wide = None;
+            for &(point, pixel, color) in marks {
+                spark.mark(
+                    &cx,
+                    &mut out,
+                    point,
+                    effects::Glyph::Dots(pixel),
+                    color,
+                    &mut split_wide,
+                );
+            }
+            display.consume(&out);
+            let mut snapshot = Screen::new(rows, cols, (1, 1)).unwrap();
+            snapshot.feed(content.as_bytes());
+            snapshot.consume(&out);
+            out.clear();
+            spark.hide(&mut cx, &mut out);
+            display.consume(&out);
+            assert!(display.grid().row_wrapped(0));
+            for y in 0..rows {
+                for x in 0..cols {
+                    assert_eq!(
+                        display.grid().cell(y, x),
+                        cx.screen.as_ref().unwrap().grid().cell(y, x),
+                        "restore mismatch at ({x}, {y})"
+                    );
+                }
+            }
+            (snapshot, display)
+        };
+
+        // Left half only of '水' (cols 2..4): col 2 gets dot_a, col 3 is cleared to space.
+        let (snap, _) = run(None, &[((2, 0), dot_a, [10, 20, 30])]);
+        assert_eq!(snap.grid().cell(0, 2).unwrap().contents(), char_a);
+        assert_eq!(
+            snap.grid().cell(0, 2).unwrap().fgcolor(),
+            Color::Rgb(10, 20, 30)
+        );
+        assert_eq!(snap.grid().cell(0, 3).unwrap().contents(), " ");
+
+        // Right half only (wide continuation col 3 of '水'): col 2 cleared, col 3 gets dot_b.
+        let (snap, _) = run(None, &[((3, 0), dot_b, [40, 50, 60])]);
+        assert_eq!(snap.grid().cell(0, 2).unwrap().contents(), " ");
+        assert_eq!(snap.grid().cell(0, 3).unwrap().contents(), char_b);
+        assert_eq!(
+            snap.grid().cell(0, 3).unwrap().fgcolor(),
+            Color::Rgb(40, 50, 60)
+        );
+
+        // Both halves of '水': distinct Braille dots and colors on cols 2 and 3.
+        let (snap, _) = run(
+            None,
+            &[((2, 0), dot_a, [10, 20, 30]), ((3, 0), dot_b, [40, 50, 60])],
+        );
+        assert_eq!(snap.grid().cell(0, 2).unwrap().contents(), char_a);
+        assert_eq!(
+            snap.grid().cell(0, 2).unwrap().fgcolor(),
+            Color::Rgb(10, 20, 30)
+        );
+        assert_eq!(snap.grid().cell(0, 3).unwrap().contents(), char_b);
+        assert_eq!(
+            snap.grid().cell(0, 3).unwrap().fgcolor(),
+            Color::Rgb(40, 50, 60)
+        );
+
+        // Cursor on col 2 protects col 3 (wide continuation); wrapped right edge '星' (6..8) is protected.
+        let (snap, _) = run(
+            Some((2, 0)),
+            &[
+                ((3, 0), dot_b, [40, 50, 60]),
+                ((6, 0), dot_a, [10, 20, 30]),
+                ((7, 0), dot_b, [40, 50, 60]),
+            ],
+        );
+        assert_eq!(snap.grid().cell(0, 2).unwrap().contents(), "水");
+        assert!(snap.grid().cell(0, 3).unwrap().is_wide_continuation());
+        assert_eq!(snap.grid().cell(0, 6).unwrap().contents(), "星");
+        assert!(snap.grid().cell(0, 7).unwrap().is_wide_continuation());
     }
 }

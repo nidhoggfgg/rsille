@@ -82,6 +82,7 @@ impl Frame {
         stroke: &Stroke,
         t: f32,
         screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
     ) {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
@@ -89,7 +90,7 @@ impl Frame {
         let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
             Effect::ComicPanels => self.comic_panels(stroke, t, screen),
-            Effect::HardDrop(span) => self.hard_drop(span, t, screen),
+            Effect::HardDrop(span) => self.hard_drop(span, t, screen, cover),
             Effect::Chomp { phase } => brush.chomp(*phase, t),
             Effect::Seismic => {
                 let (row, col) = screen.cursor_position();
@@ -103,37 +104,39 @@ impl Frame {
             Effect::DitherDrift { span, width, older } => {
                 self.dither_drift(span, *width, *older, t, screen)
             }
-            Effect::CubeTurn(span) => self.cube_turn(span, t, screen),
-            Effect::Roll { span, returning } => self.roll(span, *returning, t, screen),
-            Effect::TerrainScan(span) => self.terrain_scan(span, t, screen),
+            Effect::CubeTurn(span) => self.cube_turn(span, t, screen, cover),
+            Effect::Roll { span, returning } => self.roll(span, *returning, t, screen, cover),
+            Effect::TerrainScan(span) => self.terrain_scan(span, t, screen, cover),
             Effect::HardCut { span, width, older } => {
-                self.hard_cut(span, *width, *older, t, screen)
+                self.hard_cut(span, *width, *older, t, screen, cover)
             }
             Effect::Lightcycle => brush.lightcycle(stroke.from, stroke.to, t),
-            Effect::Scope(ages) => brush.on_blank(screen).scope(ages, x, t),
-            Effect::Gravity { span, returning } => self.gravity(span, *returning, t, screen),
-            Effect::Inkbrush(span) => self.inkbrush(span, t, screen),
+            Effect::Scope(ages) => brush.maybe_on_blank(screen, !cover).scope(ages, x, t),
+            Effect::Gravity { span, returning } => self.gravity(span, *returning, t, screen, cover),
+            Effect::Inkbrush(span) => self.inkbrush(span, t, screen, cover),
             Effect::Etching { span, width } => self.etching(span, *width, t, screen),
-            Effect::Grapple => brush.on_blank(screen).grapple(stroke.from.0, x, t),
+            Effect::Grapple => brush
+                .maybe_on_blank(screen, !cover)
+                .grapple(stroke.from.0, x, t),
             Effect::Ember => self.ember(stroke, t, screen),
-            Effect::Slash(span) => self.slash(span, t, false, screen),
-            Effect::Rejoin(span) => self.slash(span, 1.0 - t, true, screen),
-            Effect::Overprint(span) => self.overprint(span, t, screen),
+            Effect::Slash(span) => self.slash(span, t, false, screen, cover),
+            Effect::Rejoin(span) => self.slash(span, 1.0 - t, true, screen, cover),
+            Effect::Overprint(span) => self.overprint(span, t, screen, cover),
             Effect::TapeSeek {
                 span,
                 width,
                 older,
                 phase,
-            } => self.tape_seek(span, *width, *older, *phase, t, screen),
+            } => self.tape_seek(span, *width, *older, *phase, t, screen, cover),
             Effect::Flipboard(span) => self.flipboard(span, t, cols),
             Effect::Relay(hits) => brush.relay(hits, x, t),
-            Effect::Zipper(span) => self.zipper(span, t, screen),
+            Effect::Zipper(span) => self.zipper(span, t, screen, cover),
             Effect::Portals => {
                 self.portal(stroke.from, cols, rows, t, false);
                 self.portal(stroke.to, cols, rows, t, true);
             }
-            Effect::Swallow(span) => self.chomp(span, true, t, screen),
-            Effect::Release(span) => self.chomp(span, false, t, screen),
+            Effect::Swallow(span) => self.chomp(span, true, t, screen, cover),
+            Effect::Release(span) => self.chomp(span, false, t, screen, cover),
             Effect::Fountain => brush.fountain(t, (x % 5) as f32 * 0.09),
             Effect::Vortex => brush.vortex(t),
             Effect::Shatter => brush.shatter(t, if cols - x > 3 { 1.0 } else { -1.0 }),
@@ -193,8 +196,9 @@ impl Frame {
         }
     }
 
-    // Offset impressions only land on empty paper, including both columns
-    // of a wide glyph. The baseline still goes through the usual mark guards.
+    // When covering output is off, offset impressions only land on empty paper,
+    // including both columns of a wide glyph. The baseline still goes through
+    // the usual mark guards.
     fn blank_run(screen: &rsille_overlay::vt100::Screen, x: u16, y: u16, width: u16) -> bool {
         (0..width).all(|dx| {
             x.checked_add(dx)
@@ -205,12 +209,50 @@ impl Frame {
         })
     }
 
+    fn in_bounds(screen: &rsille_overlay::vt100::Screen, x: u16, y: u16, width: u16) -> bool {
+        let (rows, cols) = screen.size();
+        y < rows.get() && x.checked_add(width).is_some_and(|end| end <= cols.get())
+    }
+
+    fn can_paint(
+        screen: &rsille_overlay::vt100::Screen,
+        x: u16,
+        y: u16,
+        width: u16,
+        cover: bool,
+    ) -> bool {
+        if cover {
+            Self::in_bounds(screen, x, y, width)
+        } else {
+            Self::blank_run(screen, x, y, width)
+        }
+    }
+
+    // Prefer an empty adjacent row so neighboring text stays legible when space
+    // exists, and fall back to covering it when covering output is enabled.
+    fn adjacent_row(
+        screen: &rsille_overlay::vt100::Screen,
+        x: u16,
+        y: u16,
+        width: u16,
+        cover: bool,
+    ) -> Option<u16> {
+        adjacent_rows(y)
+            .find(|&row| Self::blank_run(screen, x, row, width))
+            .or_else(|| {
+                cover
+                    .then(|| adjacent_rows(y).find(|&row| Self::in_bounds(screen, x, row, width)))
+                    .flatten()
+            })
+    }
+
     fn slash(
         &mut self,
         span: &CellSpan,
         t: f32,
         rejoin: bool,
         screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
     ) {
         const RED: Color = [255, 39, 65];
         let cols = screen.size().1.get();
@@ -222,9 +264,7 @@ impl Frame {
             let (x, y) = span.point(i, cols);
             let width = if cell.is_wide() { 2 } else { 1 };
             let edge = x.checked_add(1).and_then(|head| {
-                adjacent_rows(y)
-                    .find(|&row| Self::blank_run(screen, head, row, width))
-                    .map(|row| (head, row))
+                Self::adjacent_row(screen, head, y, width, cover).map(|row| (head, row))
             });
             // Give each letter the same cut, staggered by its place in the word.
             let age = t - 0.42 * (i as f32 + 0.5) / count;
@@ -254,7 +294,13 @@ impl Frame {
         }
     }
 
-    fn overprint(&mut self, span: &CellSpan, t: f32, screen: &rsille_overlay::vt100::Screen) {
+    fn overprint(
+        &mut self,
+        span: &CellSpan,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
+    ) {
         const MAGENTA: Color = [251, 55, 153];
         const CYAN: Color = [28, 219, 236];
         let cols = screen.size().1.get();
@@ -267,9 +313,7 @@ impl Frame {
                 let width = if cell.is_wide() { 2 } else { 1 };
                 let shift = u16::from(t < 0.25);
                 if let Some(plate) = x.checked_add(shift) {
-                    if let Some(row) =
-                        adjacent_rows(y).find(|&row| Self::blank_run(screen, plate, row, width))
-                    {
+                    if let Some(row) = Self::adjacent_row(screen, plate, y, width, cover) {
                         self.ink(plate, row, Glyph::Echo(cell.clone()), MAGENTA, 1.0);
                     }
                 }
@@ -285,6 +329,7 @@ impl Frame {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn tape_seek(
         &mut self,
         span: &CellSpan,
@@ -293,6 +338,7 @@ impl Frame {
         phase: f32,
         t: f32,
         screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
     ) {
         let cols = screen.size().1.get();
         let sweep = (phase + t / 0.70).fract();
@@ -331,7 +377,9 @@ impl Frame {
                 1 => Some(y),
                 _ => y.checked_add(1),
             };
-            if let Some(row) = row.filter(|&row| row == y || Self::blank_run(screen, x, row, 1)) {
+            if let Some(row) =
+                row.filter(|&row| row == y || Self::can_paint(screen, x, row, 1, cover))
+            {
                 let stripe = if level % 2 == 0 { '▀' } else { '▄' };
                 self.ink(
                     x,
@@ -350,16 +398,16 @@ impl Frame {
         returning: bool,
         t: f32,
         screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
     ) {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
         let (cx, cy) = span.point(0, cols);
         // Put the core just off the edit line so the real caret remains visible.
-        let core_y = adjacent_rows(cy)
-            .find(|&row| Self::blank_run(screen, cx, row, 1))
-            .unwrap_or(cy);
+        let core_y = Self::adjacent_row(screen, cx, cy, 1, cover).unwrap_or(cy);
         let time = if returning { 1.0 - t } else { t };
-        let mut brush = Brush::new(self, (cx, core_y), cols, rows, 0.0).on_blank(screen);
+        let mut brush =
+            Brush::new(self, (cx, core_y), cols, rows, 0.0).maybe_on_blank(screen, !cover);
         let radius = 1.0 + 6.0 * (PI * time).sin();
         for i in 0..36 {
             let angle = i as f32 * TAU / 36.0 + 5.0 * time;
@@ -408,7 +456,7 @@ impl Frame {
             }
             let pos = (ghost_x as u16, ghost_y as u16);
             if pos == (x, y)
-                || Self::blank_run(screen, pos.0, pos.1, if cell.is_wide() { 2 } else { 1 })
+                || Self::can_paint(screen, pos.0, pos.1, 1 + u16::from(cell.is_wide()), cover)
                 || (returning && pos.1 == y && pos.0 >= cx && pos.0 <= x)
             {
                 self.ink(
@@ -422,7 +470,13 @@ impl Frame {
         }
     }
 
-    fn inkbrush(&mut self, span: &CellSpan, t: f32, screen: &rsille_overlay::vt100::Screen) {
+    fn inkbrush(
+        &mut self,
+        span: &CellSpan,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
+    ) {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
         let length = span.cells.len();
@@ -460,7 +514,7 @@ impl Frame {
             }
         }
         let (x, y) = span.point((head as usize).min(length - 1), cols);
-        let mut brush = Brush::new(self, (x, y), cols, rows, t).on_blank(screen);
+        let mut brush = Brush::new(self, (x, y), cols, rows, t).maybe_on_blank(screen, !cover);
         let flick = (head - length as f32 + 1.0).clamp(0.0, 3.0);
         brush.filament(14, [230, 115, 83], |u| {
             (3.0 * u * flick, 1.0 + u * u * (3.0 + flick))
@@ -536,13 +590,14 @@ impl Frame {
         }
     }
 
-    fn zipper(&mut self, span: &CellSpan, t: f32, screen: &rsille_overlay::vt100::Screen) {
+    fn zipper(
+        &mut self,
+        span: &CellSpan,
+        t: f32,
+        screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
+    ) {
         let cols = screen.size().1.get();
-        let blank = |row, x| {
-            screen.cell(row, x).is_some_and(|c| {
-                !c.is_wide_continuation() && (!c.has_contents() || c.contents() == " ")
-            })
-        };
         let last = span.cells.len() - 1;
         // Start the slider before the span so even a single tooth travels inward.
         const OPEN: f32 = 6.0;
@@ -567,7 +622,7 @@ impl Frame {
                     let Ok(row) = u16::try_from(dot_y.div_euclid(4)) else {
                         continue;
                     };
-                    if row == y || !blank(row, x) {
+                    if row == y || !Self::can_paint(screen, x, row, 1, cover) {
                         continue;
                     }
                     let h = 3 - dot_y.rem_euclid(4);
@@ -582,11 +637,8 @@ impl Frame {
         }
         if t >= 0.76 {
             let (x, y) = span.point(last, cols);
-            for row in adjacent_rows(y) {
-                if blank(row, x) {
-                    self.ink(x, row, Glyph::Block('✦'), PEARL, light);
-                    break;
-                }
+            if let Some(row) = Self::adjacent_row(screen, x, y, 1, cover) {
+                self.ink(x, row, Glyph::Block('✦'), PEARL, light);
             }
         }
     }
@@ -634,7 +686,7 @@ impl Frame {
                     }
                 }
                 if dots != Pixel::new() {
-                    self.ink(x, y, Glyph::Block(dots.to_char()), color, light);
+                    self.ink(x, y, Glyph::Dots(dots), color, light);
                 }
             }
         }
@@ -646,6 +698,7 @@ impl Frame {
         swallow: bool,
         t: f32,
         screen: &rsille_overlay::vt100::Screen,
+        cover: bool,
     ) {
         let cols = screen.size().1.get();
         let len = span.cells.len();
@@ -687,24 +740,31 @@ impl Frame {
         let x = x.min(cols - 2);
         let (cy, cx) = screen.cursor_position();
         // Prefer the bite point. When it straddles the cursor, a wide glyph
-        // or a soft wrap, perch in two empty cells just above or below it.
-        for row in std::iter::once(y).chain(adjacent_rows(y)) {
+        // or a soft wrap, perch in two empty cells just above or below it,
+        // falling back to covering neighboring output when enabled.
+        let fits = |row: u16, require_blank: bool| {
             let (Some(left), Some(right)) = (screen.cell(row, x), screen.cell(row, x + 1)) else {
-                continue;
+                return false;
             };
-            if left.is_wide_continuation()
+            !(left.is_wide_continuation()
                 || right.is_wide()
                 || (cy == row && (x..=x + 1).contains(&cx.min(cols - 1)))
                 || (x + 2 == cols && screen.row_wrapped(row))
-                || (row != y
+                || (require_blank
                     && [left, right]
                         .iter()
-                        .any(|c| c.has_contents() && c.contents() != " "))
-            {
-                continue;
-            }
+                        .any(|c| c.has_contents() && c.contents() != " ")))
+        };
+        let perch = fits(y, false)
+            .then_some(y)
+            .or_else(|| adjacent_rows(y).find(|&row| fits(row, true)))
+            .or_else(|| {
+                cover
+                    .then(|| adjacent_rows(y).find(|&row| fits(row, false)))
+                    .flatten()
+            });
+        if let Some(row) = perch {
             self.ink(x, row, Glyph::Crocodile, color, 1.0);
-            break;
         }
     }
 
@@ -774,8 +834,10 @@ impl<'a> Brush<'a> {
         }
     }
 
-    fn on_blank(mut self, screen: &'a rsille_overlay::vt100::Screen) -> Self {
-        self.blank_only = Some(screen);
+    fn maybe_on_blank(mut self, screen: &'a rsille_overlay::vt100::Screen, enabled: bool) -> Self {
+        if enabled {
+            self.blank_only = Some(screen);
+        }
         self
     }
 
@@ -1050,7 +1112,7 @@ mod tests {
                 effect: Effect::Fountain,
             };
             let mut frame = Frame::default();
-            frame.paint(&stroke, 0.45, shell.grid());
+            frame.paint(&stroke, 0.45, shell.grid(), true);
             let mut off_line = frame.cells().map(|((_, y), _, _)| y).filter(|&y| y != row);
             assert!(off_line.next().is_some_and(|y| (y > row) == below));
             assert!(off_line.all(|y| (y > row) == below));
@@ -1073,7 +1135,7 @@ mod tests {
             (0.92, false, true),
         ] {
             let mut frame = Frame::default();
-            frame.paint(&stroke, t, shell.grid());
+            frame.paint(&stroke, t, shell.grid(), true);
             let points: Vec<_> = frame.cells().map(|(p, _, _)| p).collect();
             assert!(points
                 .iter()
@@ -1110,7 +1172,7 @@ mod tests {
         let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
         for (t, rows) in [(0.0, [1, 5]), (0.5, [2, 4])] {
             let mut frame = Frame::default();
-            frame.zipper(&span, t, shell.grid());
+            frame.zipper(&span, t, shell.grid(), true);
             let teeth: Vec<_> = frame
                 .cells()
                 .filter_map(|((x, y), glyph, _)| {
@@ -1121,7 +1183,7 @@ mod tests {
             assert_eq!(teeth, rows);
         }
         let mut closed = Frame::default();
-        closed.zipper(&span, 0.8, shell.grid());
+        closed.zipper(&span, 0.8, shell.grid(), true);
         assert!(matches!(closed.cells[&(3, 4)].glyph, Glyph::Tint));
     }
 
@@ -1133,7 +1195,7 @@ mod tests {
         shell.feed("def水".as_bytes());
         let span = before.edit(shell.grid(), Gesture::Complete).unwrap();
         let mut frame = Frame::default();
-        frame.zipper(&span, 0.80, shell.grid());
+        frame.zipper(&span, 0.80, shell.grid(), true);
         // The text above 水 occupies the first row. The clasp falls below it.
         assert!(matches!(frame.cells[&(2, 1)].glyph, Glyph::Block('✦')));
         assert!(matches!(frame.cells[&(1, 0)].glyph, Glyph::Tint));
@@ -1149,7 +1211,7 @@ mod tests {
         let screen = shell.grid();
         let span = before.edit(screen, Gesture::Complete).unwrap();
         let mut flash = Frame::default();
-        flash.zipper(&span, 0.5, screen);
+        flash.zipper(&span, 0.5, screen, true);
         let cells: Vec<_> = flash.cells().collect();
         assert!(cells.iter().all(|((x, _), _, _)| (4..10).contains(x)));
         assert!(cells
@@ -1160,7 +1222,7 @@ mod tests {
             .any(|((_, y), g, _)| *y == 1 && matches!(g, Glyph::Dots(_))));
 
         let mut frame = Frame::default();
-        frame.chomp(&span, false, 0.5, screen);
+        frame.chomp(&span, false, 0.5, screen, true);
         assert!(matches!(frame.cells[&(0, 4)].glyph, Glyph::Tint));
         assert!(matches!(frame.cells[&(0, 6)].glyph, Glyph::Crocodile));
         assert!(matches!(frame.cells[&(0, 8)].glyph, Glyph::Block(' ')));

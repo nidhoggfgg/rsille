@@ -142,10 +142,10 @@ pub(super) fn path() -> io::Result<PathBuf> {
     Ok(config.join("rsille/spark.toml"))
 }
 
-fn document(path: &Path) -> io::Result<(DocumentMut, u16)> {
+fn document(path: &Path) -> io::Result<(DocumentMut, u16, bool)> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((DocumentMut::new(), 0)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((DocumentMut::new(), 0, true)),
         Err(e) => return Err(e),
     };
     let doc = source.parse::<DocumentMut>().map_err(io::Error::other)?;
@@ -174,18 +174,35 @@ fn document(path: &Path) -> io::Result<(DocumentMut, u16)> {
                 io::Error::other("bottom_margin must be an integer between 0 and 65535")
             })?,
     };
-    Ok((doc, bottom_margin))
+    let cover_output = match doc.get("cover_output") {
+        None => true,
+        Some(item) => item
+            .as_bool()
+            .ok_or_else(|| io::Error::other("cover_output must be true or false"))?,
+    };
+    Ok((doc, bottom_margin, cover_output))
 }
 
-#[derive(Default, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Settings {
     pub bottom_margin: u16,
+    pub cover_output: bool,
     pub overrides: BTreeMap<EffectKind, bool>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            bottom_margin: 0,
+            cover_output: true,
+            overrides: BTreeMap::new(),
+        }
+    }
 }
 
 impl Settings {
     pub fn load(path: &Path) -> io::Result<Self> {
-        let (doc, bottom_margin) = document(path)
+        let (doc, bottom_margin, cover_output) = document(path)
             .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
         let mut overrides = BTreeMap::new();
         if let Some(table) = doc.get("effects").and_then(Item::as_table_like) {
@@ -197,6 +214,7 @@ impl Settings {
         }
         Ok(Self {
             bottom_margin,
+            cover_output,
             overrides,
         })
     }
@@ -257,13 +275,20 @@ impl Settings {
         // Serialize read/modify/rename across open pickers, including the first save.
         let directory = fs::File::open(dir)?;
         directory.lock()?;
-        let (mut doc, _) = document(path)?;
+        let (mut doc, _, _) = document(path)?;
         if self.bottom_margin != original.bottom_margin {
             let mut value = toml_edit::Value::from(i64::from(self.bottom_margin));
             if let Some(old) = doc.get("bottom_margin").and_then(Item::as_value) {
                 *value.decor_mut() = old.decor().clone();
             }
             doc["bottom_margin"] = Item::Value(value);
+        }
+        if self.cover_output != original.cover_output {
+            let mut value = toml_edit::Value::from(self.cover_output);
+            if let Some(old) = doc.get("cover_output").and_then(Item::as_value) {
+                *value.decor_mut() = old.decor().clone();
+            }
+            doc["cover_output"] = Item::Value(value);
         }
         if self.overrides != original.overrides {
             let effects = doc
@@ -313,15 +338,18 @@ mod tests {
         let original = Settings::load(&path).unwrap();
         assert!(!original.enabled(EffectKind::Ripples));
         assert_eq!(original.bottom_margin, 0);
+        assert!(original.cover_output);
         let mut first = original.clone();
         first.bottom_margin = 3;
         let mut second = original.clone();
         first.overrides.insert(EffectKind::Zipper, true);
+        second.cover_output = false;
         second.overrides.insert(EffectKind::Ripples, true);
         first.save_changes(&path, &original).unwrap();
         second.save_changes(&path, &original).unwrap();
         let saved = Settings::load(&path).unwrap();
         assert_eq!(saved.bottom_margin, 3);
+        assert!(!saved.cover_output);
         assert!(path.is_symlink());
         assert!(fs::read_to_string(&path)
             .unwrap()
@@ -345,7 +373,9 @@ mod tests {
         let mut edited = original.clone();
         edited.overrides.insert(EffectKind::Relay, true);
         edited.save_changes(&path, &original).unwrap();
-        let (saved, _) = document(&path).unwrap();
+        let (saved, _, cover_output) = document(&path).unwrap();
+        assert!(cover_output);
+        assert!(saved.get("cover_output").is_none());
         let effects = saved["effects"].as_table().unwrap();
         assert_eq!(effects.len(), 3);
         assert_eq!(effects["future_effect"].as_bool(), Some(true));
@@ -360,5 +390,9 @@ mod tests {
         fs::write(&path, "[effects]\nshadow = 'yes'").unwrap();
         let error = Settings::load(&path).err().unwrap().to_string();
         assert!(error.contains(path.to_str().unwrap()) && error.contains("effects.shadow"));
+
+        fs::write(&path, "cover_output = 'yes'\n").unwrap();
+        let error = Settings::load(&path).err().unwrap().to_string();
+        assert!(error.contains(path.to_str().unwrap()) && error.contains("cover_output"));
     }
 }

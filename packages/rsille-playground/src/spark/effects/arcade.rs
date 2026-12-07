@@ -4,7 +4,14 @@ use rsille_overlay::vt100::Screen;
 use std::f32::consts::{PI, TAU};
 
 impl Frame {
-    pub(super) fn roll(&mut self, span: &CellSpan, returning: bool, t: f32, screen: &Screen) {
+    pub(super) fn roll(
+        &mut self,
+        span: &CellSpan,
+        returning: bool,
+        t: f32,
+        screen: &Screen,
+        cover: bool,
+    ) {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
         let len = span.cells.len();
@@ -30,7 +37,7 @@ impl Frame {
         }
 
         let radius = 1.9 + 2.4 * travel;
-        let mut brush = Brush::new(self, (x, y), cols, rows, 0.0).on_blank(screen);
+        let mut brush = Brush::new(self, (x, y), cols, rows, 0.0).maybe_on_blank(screen, !cover);
         let direction = brush.vertical;
         let hop = if span.cells[index].is_wide() {
             (PI * edge.fract()).sin() * 2.0
@@ -71,11 +78,12 @@ impl Frame {
                 && row >= 0.0
                 && col < f32::from(cols)
                 && row < f32::from(rows)
-                && Self::blank_run(
+                && Self::can_paint(
                     screen,
                     col as u16,
                     row as u16,
                     1 + u16::from(cell.is_wide()),
+                    cover,
                 )
             {
                 self.ink(
@@ -89,7 +97,7 @@ impl Frame {
         }
     }
 
-    pub(super) fn terrain_scan(&mut self, span: &CellSpan, t: f32, screen: &Screen) {
+    pub(super) fn terrain_scan(&mut self, span: &CellSpan, t: f32, screen: &Screen, cover: bool) {
         let (rows, cols) = screen.size();
         let (rows, cols) = (rows.get(), cols.get());
         let len = span.cells.len();
@@ -106,7 +114,8 @@ impl Frame {
             if behind >= 0.0 && cell.contents() == "/" {
                 let fade =
                     ((1.0 - t) / 0.26 - 0.65 * (1.0 - i as f32 / len as f32)).clamp(0.0, 1.0);
-                let mut brush = Brush::new(self, (x, y), cols, rows, 0.0).on_blank(screen);
+                let mut brush =
+                    Brush::new(self, (x, y), cols, rows, 0.0).maybe_on_blank(screen, !cover);
                 for k in 2..=7 {
                     brush.dot((0.0, k as f32), AMBER, fade);
                 }
@@ -115,7 +124,8 @@ impl Frame {
         }
         if t < 0.74 {
             let (x, y) = span.point((head as usize).min(len - 1), cols);
-            let mut brush = Brush::new(self, (x, y), cols, rows, 0.0).on_blank(screen);
+            let mut brush =
+                Brush::new(self, (x, y), cols, rows, 0.0).maybe_on_blank(screen, !cover);
             brush.filament(14, ICE, |u| (-2.0 * u, 8.0 * u - 2.0));
             brush.dot((0.0, 2.0), PEARL, 1.0);
         }
@@ -128,6 +138,7 @@ impl Frame {
         older: bool,
         t: f32,
         screen: &Screen,
+        cover: bool,
     ) {
         const COBALT: [u8; 3] = [77, 115, 254];
         let cols = screen.size().1.get();
@@ -153,12 +164,10 @@ impl Frame {
                     1.0,
                 );
             }
-            // A shorter bar cuts the other way on the neighboring blank row.
+            // A shorter bar cuts the other way on the neighboring row.
             let back = t * 1.8 - (1.0 - pos);
             if (0.0..0.35).contains(&back) {
-                if let Some(row) =
-                    super::adjacent_rows(y).find(|&r| Self::blank_run(screen, x, r, 1))
-                {
+                if let Some(row) = Self::adjacent_row(screen, x, y, 1, cover) {
                     self.ink(x, row, Glyph::Block('▄'), [255, 218, 66], 1.0);
                 }
             }

@@ -134,10 +134,13 @@ Use ↑ / ↓ to select an effect and see its animation. PgUp / PgDn move throug
 
 Press `+` or `-` to adjust the number of rows below the shell input (default 0). For example, 3 rows give `fountain` room to spray downward at the bottom of the screen. Commands and fullscreen programs still use the full terminal height.
 
+Press `c` to toggle whether animations may temporarily cover existing terminal output and restore it afterward (on by default). Turn it off if you prefer effects to skip or tint existing output so reading stays uninterrupted.
+
 The picker saves your overrides to `$XDG_CONFIG_HOME/rsille/spark.toml` (default `~/.config/rsille/spark.toml`). You can also edit the file directly:
 
 ```toml
 bottom_margin = 3
+cover_output = false
 
 [effects]
 shadow = false
