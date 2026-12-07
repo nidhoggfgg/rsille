@@ -134,10 +134,13 @@ rsille spark config
 
 按 `+` 或 `-` 可以调整输入行下方的留白（默认 0 行）。例如，把留白加到 3 行，`fountain` 喷泉在屏幕底部也有空间向下展开。执行命令和使用全屏程序时仍可用满终端高度。
 
+按 `c` 可以切换动画是否临时覆盖终端中已有的输出并在之后恢复（默认开启）。关闭后，动画会避让或仅给原有文字染色，避免影响阅读。
+
 选择器将改动保存到 `$XDG_CONFIG_HOME/rsille/spark.toml`（默认 `~/.config/rsille/spark.toml`）。也可以直接编辑文件，例如：
 
 ```toml
 bottom_margin = 3
+cover_output = false
 
 [effects]
 shadow = false

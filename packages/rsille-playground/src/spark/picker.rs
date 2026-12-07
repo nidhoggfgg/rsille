@@ -52,7 +52,12 @@ pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
             queue!(bytes, Hide, Clear(ClearType::All), MoveTo(0, 0))?;
             preview = if cols >= 36 && rows >= 11 {
                 page_size = menu(&mut bytes, cols, rows, selected, &settings, path)?;
-                Some(Preview::new(kind, cols.min(80), preview_rows(rows)))
+                Some(Preview::new(
+                    kind,
+                    cols.min(80),
+                    preview_rows(rows),
+                    settings.cover_output,
+                ))
             } else {
                 queue!(bytes, Print("Resize to 36 x 11 (Esc to exit)"))?;
                 None
@@ -94,6 +99,13 @@ pub(super) fn run(path: &Path, mut settings: Settings) -> io::Result<()> {
                     }
                     KeyCode::Char('-') => {
                         settings.bottom_margin = settings.bottom_margin.saturating_sub(1);
+                    }
+                    KeyCode::Char('c')
+                        if !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    {
+                        settings.cover_output = !settings.cover_output;
                     }
                     KeyCode::Char(' ') => {
                         settings.overrides.insert(kind, !settings.enabled(kind));
@@ -265,13 +277,16 @@ fn menu(
         }
     }
     line(out, 1, footer, cols, "↑/↓ move  PgUp/PgDn  Space toggle")?;
-    line(
-        out,
-        1,
-        footer + 1,
-        cols,
-        &format!("-/+ bottom margin: {} rows", settings.bottom_margin),
-    )?;
+    let cover = if settings.cover_output { "on" } else { "off" };
+    let options = if cols >= 52 {
+        format!(
+            "-/+ bottom margin: {} rows  c cover output: {cover}",
+            settings.bottom_margin
+        )
+    } else {
+        format!("-/+ margin: {}  c cover: {cover}", settings.bottom_margin)
+    };
+    line(out, 1, footer + 1, cols, &options)?;
     line(
         out,
         1,
@@ -359,6 +374,7 @@ struct Preview {
     kind: EffectKind,
     cols: u16,
     rows: u16,
+    cover_output: bool,
     sample: Sample,
     history_older: bool,
     screen: Option<Screen>,
@@ -367,11 +383,12 @@ struct Preview {
 }
 
 impl Preview {
-    fn new(kind: EffectKind, cols: u16, rows: u16) -> Self {
+    fn new(kind: EffectKind, cols: u16, rows: u16, cover_output: bool) -> Self {
         Self {
             kind,
             cols,
             rows,
+            cover_output,
             history_older: true,
             sample: match kind {
                 EffectKind::HardDrop => Sample {
@@ -461,6 +478,10 @@ impl Preview {
         )?;
         self.screen.as_mut().unwrap().feed(&out[start..]);
         self.spark = Spark {
+            settings: Settings {
+                cover_output: self.cover_output,
+                ..Settings::default()
+            },
             editing: true,
             cursor: Some((col, caret_row)),
             ..Spark::default()
@@ -657,7 +678,7 @@ mod tests {
     fn completion_shows_the_prefix_before_animating_only_the_added_text() {
         for (cols, rows) in [(36, 11), (80, 30)] {
             let rows = preview_rows(rows);
-            let mut preview = Preview::new(EffectKind::Flipboard, cols, rows);
+            let mut preview = Preview::new(EffectKind::Flipboard, cols, rows, true);
             let mut display = Screen::new(rows, cols, (1, 1)).unwrap();
             let start = Instant::now();
             let mut frame = |preview: &mut Preview, at| {
@@ -698,7 +719,7 @@ mod tests {
             EffectKind::Shadow,
             EffectKind::Grapple,
         ] {
-            let mut preview = Preview::new(kind, 80, 9);
+            let mut preview = Preview::new(kind, 80, 9, true);
             let mut out = Vec::new();
             let start = Instant::now();
             preview.draw(start, &mut out).unwrap();
@@ -721,7 +742,7 @@ mod tests {
     #[test]
     fn each_typed_letter_lights_immediately_while_the_previous_letters_cool() {
         use rsille_overlay::vt100::Color;
-        let mut preview = Preview::new(EffectKind::Ember, 36, 5);
+        let mut preview = Preview::new(EffectKind::Ember, 36, 5, true);
         let mut display = Screen::new(5, 36, (1, 1)).unwrap();
         let mut out = Vec::new();
         let start = Instant::now();
@@ -753,7 +774,7 @@ mod tests {
 
     #[test]
     fn cursor_step_visits_every_column_in_both_directions() {
-        let mut preview = Preview::new(EffectKind::Chevron, 36, 5);
+        let mut preview = Preview::new(EffectKind::Chevron, 36, 5, true);
         let mut out = Vec::new();
         let start = Instant::now();
         preview.draw(start, &mut out).unwrap();
@@ -777,7 +798,7 @@ mod tests {
     #[test]
     fn backspace_and_delete_remove_the_same_word_one_character_at_a_time() {
         for kind in [EffectKind::Vortex, EffectKind::Shatter] {
-            let mut preview = Preview::new(kind, 36, 5);
+            let mut preview = Preview::new(kind, 36, 5, true);
             let mut out = Vec::new();
             preview.draw(Instant::now(), &mut out).unwrap();
             let word = "debug:";
@@ -872,9 +893,33 @@ mod tests {
     }
 
     #[test]
+    fn footer_shows_cover_output_option_at_narrow_and_wide_widths() {
+        for (cols, rows, expected_on, expected_off) in [
+            (36, 11, "c cover: on", "c cover: off"),
+            (80, 30, "c cover output: on", "c cover output: off"),
+        ] {
+            for (cover_output, expected) in [(true, expected_on), (false, expected_off)] {
+                let settings = Settings {
+                    cover_output,
+                    ..Settings::default()
+                };
+                let mut out = Vec::new();
+                menu(&mut out, cols, rows, 0, &settings, Path::new("spark.toml")).unwrap();
+                let mut screen = Screen::new(rows, cols, (1, 1)).unwrap();
+                screen.feed(&out);
+                assert!(
+                    screen.grid().contents().contains(expected),
+                    "cols={cols} cover={cover_output}: {}",
+                    screen.grid().contents()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn each_sample_reaches_its_final_command_and_caret() {
         for &kind in EffectKind::ALL {
-            let mut preview = Preview::new(kind, 36, 5);
+            let mut preview = Preview::new(kind, 36, 5, true);
             let start = Instant::now();
             let mut out = Vec::new();
             preview.draw(start, &mut out).unwrap();

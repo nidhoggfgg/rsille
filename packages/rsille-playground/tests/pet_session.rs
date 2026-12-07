@@ -435,20 +435,22 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
     let open = || Terminal::spawn(&["spark", "config"], "/no-shell", home.path(), &[]);
     let mut picker = open();
     picker.wait_for_any("effects", &["Typing [x] scope"]);
+    picker.wait_for_any("cover default", &["c cover output: on"]);
     picker.master.write_all(b"\x1b[6~").unwrap();
     picker.wait_for_any("one page down", &["Spark effects 17/"]);
     picker.master.write_all(b"\x1b[5~").unwrap();
     picker.wait_for_any("first page", &["Spark effects 1/"]);
-    picker.type_slowly(b" +q");
+    picker.type_slowly(b" +cq");
     assert_eq!(picker.exit_status(), 0);
     assert!(!path.exists());
 
     let mut picker = open();
     picker.wait_for_any("effects", &["Typing [ ] fountain"]);
-    picker.type_slowly(b"j jj +++-\r");
+    picker.type_slowly(b"j jj +++-c\r");
     assert_eq!(picker.exit_status(), 0);
     let saved = std::fs::read_to_string(&path).unwrap();
     assert!(saved.contains("bottom_margin = 2"));
+    assert!(saved.contains("cover_output = false"));
     assert!(saved.contains("scope = false") && saved.contains("fountain = true"));
 
     if let Some(shell) = find("zsh") {
@@ -462,10 +464,12 @@ fn spark_config_previews_saves_cancels_and_restores_an_override() {
 
     let mut picker = open();
     picker.wait_for_any("saved effect", &["Typing [ ] scope *"]);
-    picker.type_slowly(b"jjjr\r");
+    picker.wait_for_any("saved cover off", &["c cover output: off"]);
+    picker.type_slowly(b"jjjrc\r");
     assert_eq!(picker.exit_status(), 0);
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(!saved.contains("scope"));
+    assert!(saved.contains("cover_output = true"));
     assert!(saved.contains("fountain = true"));
 }
 
@@ -838,4 +842,108 @@ fn spark_arcade_effects_follow_live_edits_and_wrapped_jumps() {
     assert!(term.text().contains(&"x".repeat(COLS as usize)));
     term.master.write_all(&[0x1d]).unwrap();
     assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn spark_cover_output_overlays_and_restores_bottom_prompt_output() {
+    let Some(shell) = find("zsh") else { return };
+    for cover_output in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join(".zshrc"), "PROMPT='SPARK> '\n").unwrap();
+        if !cover_output {
+            std::fs::create_dir(home.path().join("rsille")).unwrap();
+            std::fs::write(
+                home.path().join("rsille/spark.toml"),
+                "cover_output = false\n",
+            )
+            .unwrap();
+        }
+        let mut term = Terminal::spawn(&["spark"], &shell, home.path(), &["LANG=en_US.UTF-8"]);
+        term.wait_for_any("spark prompt", &["SPARK>"]);
+        // Fill the viewport so the prompt sits on the bottom row directly below dense output.
+        term.master
+            .write_all(
+                b"for i in {1..40}; do print -r -- \"OUTPUT-LINE-0123456789-abcdef\"; done\r",
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            term.pump();
+            let grid = term.grid.screen();
+            if grid.cursor_position().0 == ROWS - 1
+                && grid
+                    .rows(0, COLS)
+                    .nth(usize::from(ROWS - 1))
+                    .unwrap()
+                    .contains("SPARK>")
+                && grid
+                    .rows(0, COLS)
+                    .nth(usize::from(ROWS - 2))
+                    .unwrap()
+                    .contains("OUTPUT-LINE-0123456789-abcdef")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cover={cover_output}: prompt did not reach bottom row:\n{}",
+                grid.contents()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let before_above: Vec<String> = term
+            .grid
+            .screen()
+            .rows(0, COLS)
+            .take(usize::from(ROWS - 1))
+            .collect();
+        // Type one key at a time so `scope` tracks consecutive hits and draws upward over output.
+        term.type_slowly(b"ab");
+        term.master.write_all(b"c").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut saw_covered = false;
+        let mut settled = false;
+        let mut active = false;
+        while Instant::now() < deadline {
+            term.pump();
+            let grid = term.grid.screen();
+            let above_now: Vec<String> = grid.rows(0, COLS).take(usize::from(ROWS - 1)).collect();
+            active = (0..ROWS - 1).any(|r| {
+                (0..COLS)
+                    .any(|c| matches!(grid.cell(r, c).unwrap().fgcolor(), vt100::Color::Rgb(..)))
+            });
+            if above_now != before_above {
+                saw_covered = true;
+            }
+            if cover_output && saw_covered && !active {
+                settled = true;
+                break;
+            }
+            if !cover_output && Instant::now() + Duration::from_millis(900) >= deadline {
+                settled = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(4));
+        }
+        assert!(
+            settled,
+            "cover={cover_output} did not settle (saw_covered={saw_covered}, active={active})"
+        );
+        assert_eq!(
+            saw_covered, cover_output,
+            "cover={cover_output}: unexpected overlay visibility over output"
+        );
+        let after_above: Vec<String> = term
+            .grid
+            .screen()
+            .rows(0, COLS)
+            .take(usize::from(ROWS - 1))
+            .collect();
+        assert_eq!(
+            after_above, before_above,
+            "cover={cover_output}: output above prompt was not restored"
+        );
+        term.master.write_all(&[0x1d]).unwrap();
+        assert_eq!(term.exit_status(), 0);
+    }
 }

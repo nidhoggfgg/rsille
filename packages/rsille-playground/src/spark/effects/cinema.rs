@@ -6,7 +6,7 @@ use rsille_overlay::vt100::Screen;
 use std::f32::consts::{PI, TAU};
 
 impl Frame {
-    pub(super) fn hard_drop(&mut self, span: &CellSpan, t: f32, screen: &Screen) {
+    pub(super) fn hard_drop(&mut self, span: &CellSpan, t: f32, screen: &Screen, cover: bool) {
         let (rows, cols) = screen.size();
         let cols = cols.get();
         for (i, cell) in span.cells.iter().enumerate() {
@@ -32,11 +32,11 @@ impl Frame {
                 if let Some(row) = row {
                     let width = 1 + u16::from(cell.is_wide());
                     for dx in 0..width {
-                        if Self::blank_run(screen, x + dx, row, 1) {
+                        if Self::can_paint(screen, x + dx, row, 1, cover) {
                             self.ink(x + dx, row, Glyph::Block('▄'), color, 1.0);
                         }
                     }
-                    if i % 3 == [1, 2, 0][group % 3] && Self::blank_run(screen, x, row, 1) {
+                    if i % 3 == [1, 2, 0][group % 3] && Self::can_paint(screen, x, row, 1, cover) {
                         self.ink(x, row, Glyph::Block('█'), color, 1.0);
                     }
                 }
@@ -48,7 +48,7 @@ impl Frame {
         }
     }
 
-    pub(super) fn cube_turn(&mut self, span: &CellSpan, t: f32, screen: &Screen) {
+    pub(super) fn cube_turn(&mut self, span: &CellSpan, t: f32, screen: &Screen, cover: bool) {
         let cols = screen.size().1.get();
         for (i, old) in span.cells.iter().enumerate() {
             let (x, y) = span.point(i, cols);
@@ -78,7 +78,7 @@ impl Frame {
             // A receding top edge makes the rotation legible at two columns wide.
             if let Some(row) = y
                 .checked_sub(1)
-                .filter(|&r| Self::blank_run(screen, x, r, 1))
+                .filter(|&r| Self::can_paint(screen, x, r, 1, cover))
             {
                 let bevel = if t < 0.37 {
                     '▁'
