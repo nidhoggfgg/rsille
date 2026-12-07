@@ -8,7 +8,7 @@ use config::{EffectKind, Settings};
 use span::CellSpan;
 
 use rsille::render::area::Area;
-use rsille_overlay::{Attach, Context, Overlay, Session, ShellEvent};
+use rsille_overlay::{Attach, Context, Overlay, Session, Shell, ShellEvent};
 use std::{
     io::{self, Write},
     time::{Duration, Instant},
@@ -17,6 +17,7 @@ use std::{
 const MAX_STROKES: usize = 4;
 const MAX_HITS: usize = 9;
 const FRAME: Duration = Duration::from_millis(16);
+const EMPTY_FLASH_DELAY: Duration = Duration::from_millis(55);
 type Point = (u16, u16); // (column, row), zero-based
 
 #[derive(clap::Subcommand)]
@@ -113,12 +114,38 @@ fn kitty_ctrl(key: &[u8]) -> Option<u8> {
     }
 }
 
+// Kitty keyboard protocol can report Backspace as CSI 127[;modifiers[:event]]u.
+fn kitty_backspace(key: &[u8]) -> bool {
+    let Some(params) = key
+        .strip_prefix(b"\x1b[")
+        .and_then(|rest| rest.strip_suffix(b"u"))
+        .and_then(|raw| std::str::from_utf8(raw).ok())
+    else {
+        return false;
+    };
+    let (codes, rest) = params
+        .split_once(';')
+        .map_or((params, None), |(codes, rest)| (codes, Some(rest)));
+    if codes.split(':').next() != Some("127") {
+        return false;
+    }
+    let Some(rest) = rest else {
+        return true;
+    };
+    let (modifiers, event) = rest.split_once(':').unwrap_or((rest, "1"));
+    let Some(flags) = modifiers.parse::<u8>().ok().and_then(|n| n.checked_sub(1)) else {
+        return false;
+    };
+    flags & !(64 | 128) == 0 && matches!(event, "1" | "2")
+}
+
 struct Pending {
     gesture: Gesture,
     when: Instant,
     before: Option<String>,
     prefix: Option<CellSpan>,
     space_origin: Option<Point>, // Raw VT position, including delayed wrap.
+    empty_backspace: bool,       // Backspace keystroke eligible for empty-flash.
 }
 
 impl Pending {
@@ -129,6 +156,7 @@ impl Pending {
             before: None,
             prefix: None,
             space_origin: None,
+            empty_backspace: false,
         }
     }
 
@@ -187,6 +215,7 @@ enum Effect {
         text: String,
         inserted: std::ops::Range<usize>,
     },
+    EmptyFlash,
     ComicPanels,
     HardDrop(CellSpan),
     Chomp {
@@ -252,6 +281,7 @@ impl Effect {
     fn lifetime(&self) -> Duration {
         Duration::from_millis(match self {
             Self::Magnify { .. } => 1100,
+            Self::EmptyFlash => 240,
             Self::ComicPanels => 480,
             Self::HardDrop(_) => 490,
             Self::Chomp { .. } => 275,
@@ -298,6 +328,7 @@ struct Stroke {
 #[derive(Default)]
 struct Spark {
     settings: Settings,
+    shell: Option<Shell>,
     editing: bool,
     spaces: u8,
     history_older: bool,
@@ -307,6 +338,13 @@ struct Spark {
     input_first: u16,
     input_last: u16,
     scrolled_rows: u64,
+    zsh_line_empty: Option<bool>,
+    prompt_origin: Option<Point>,
+    prompt_line: Option<String>,
+    prompt_locked: bool,
+    clear_pending: bool,
+    empty_flash_at: Option<Instant>,
+    bell: bool,
     pending: Option<Pending>,
     key_prefix: Vec<u8>,
     pasting: bool,
@@ -324,10 +362,47 @@ impl Spark {
         self.pending = None;
         self.paired_yank = None;
         self.cursor = None;
+        self.zsh_line_empty = None;
+        self.prompt_origin = None;
+        self.prompt_line = None;
+        self.prompt_locked = false;
+        self.clear_pending = false;
+        self.empty_flash_at = None;
+        self.bell = false;
         self.hits.clear();
         self.last_hit = None;
         self.strokes.clear();
         self.next_frame = None;
+    }
+
+    fn is_empty_line(&self, screen: &rsille_overlay::vt100::Screen, cursor: Point) -> bool {
+        if let Some(empty) = self.zsh_line_empty {
+            return empty;
+        }
+        if self.prompt_origin != Some(cursor) {
+            return false;
+        }
+        let Some(prompt_line) = self.prompt_line.as_deref() else {
+            return false;
+        };
+        // Shells often erase the last character with BS + space + BS, leaving
+        // trailing space cells beyond the cursor even though the line is empty.
+        if edited_line(screen, cursor.1).trim_end_matches(' ') != prompt_line.trim_end_matches(' ')
+        {
+            return false;
+        }
+        let cols = screen.size().1.get();
+        let rows = screen.size().0.get();
+        for row in (cursor.1 + 1)..=self.input_last.min(rows.saturating_sub(1)) {
+            if (0..cols).any(|col| {
+                screen
+                    .cell(row, col)
+                    .is_some_and(|c| c.has_contents() && c.contents() != " ")
+            }) {
+                return false;
+            }
+        }
+        true
     }
 
     fn track_typing(&mut self, from: Point, to: Point, when: Instant) {
@@ -404,6 +479,7 @@ impl Spark {
             EffectKind::Ripples => ripple,
             EffectKind::Vortex => !continuing
                 .is_some_and(|s| matches!(s.effect, Effect::Chomp { .. }) && s.to == from),
+            EffectKind::EmptyFlash => false,
             EffectKind::Comet | EffectKind::Shadow | EffectKind::Grapple => from.1 == to.1,
             EffectKind::HardCut => rolling.is_none(),
             EffectKind::TapeSeek => !keep_cut,
@@ -523,6 +599,13 @@ impl Spark {
             | effects::Glyph::Flap(block)
             | effects::Glyph::Tile(block, _) => block.encode_utf8(&mut utf8),
             effects::Glyph::Crocodile => "🐊",
+            effects::Glyph::Reverse => {
+                if cell.has_contents() {
+                    cell.contents()
+                } else {
+                    " "
+                }
+            }
             effects::Glyph::Tint => cell.contents(),
             effects::Glyph::Echo(echo) | effects::Glyph::PaperEcho(echo) => echo.contents(),
         };
@@ -530,6 +613,9 @@ impl Spark {
         match glyph {
             effects::Glyph::Paper(_) | effects::Glyph::PaperEcho(_) => {
                 out.extend_from_slice(b"\x1b[0m");
+            }
+            effects::Glyph::Reverse => {
+                out.extend_from_slice(b"\x1b[0;7m");
             }
             effects::Glyph::Tile(_, [br, bg, bb]) => {
                 write!(out, "\x1b[0;38;2;{red};{green};{blue};48;2;{br};{bg};{bb}m").unwrap();
@@ -572,15 +658,29 @@ impl Overlay for Spark {
                 "rsille spark needs a bash, fish or zsh prompt",
             ));
         }
+        self.shell = attach.shell;
         Ok(())
     }
 
+    fn bell(&mut self) {
+        if self.editing
+            && self.settings.enabled(EffectKind::EmptyFlash)
+            && self.pending.as_ref().is_some_and(|p| p.empty_backspace)
+        {
+            self.bell = true;
+        }
+    }
+
     fn shell(&mut self, event: ShellEvent<'_>) {
-        if matches!(event, ShellEvent::Edit(_)) {
+        if let ShellEvent::Edit(line) = event {
+            self.zsh_line_empty = Some(line.is_empty());
             return;
         }
         self.reset();
         self.editing = matches!(event, ShellEvent::Prompt);
+        if self.editing && self.shell == Some(Shell::Zsh) {
+            self.zsh_line_empty = Some(true);
+        }
     }
 
     fn input(&mut self, bytes: &[u8]) {
@@ -617,6 +717,12 @@ impl Overlay for Spark {
             };
             self.pasting = !self.pasting;
             self.last_hit = None;
+            self.empty_flash_at = None;
+            self.bell = false;
+            self.clear_pending = false;
+            if self.prompt_origin.is_some() {
+                self.prompt_locked = true;
+            }
             self.pending = (!self.pasting).then(|| Pending::new(Gesture::Yank));
             bytes = &bytes[start + marker.len()..];
         }
@@ -639,6 +745,9 @@ impl Overlay for Spark {
         }
         let ctrl = kitty_ctrl(key);
         let key = ctrl.as_ref().map_or(key, std::slice::from_ref);
+        let is_backspace_key = matches!(key, b"\x08" | b"\x7f") || kitty_backspace(key);
+        let pure_backspace =
+            is_backspace_key && bytes[..start].iter().all(|&b| matches!(b, 0x08 | 0x7f));
         let gesture = match key {
             b"\x01" | b"\x05" => Some(Gesture::Jump),
             b"\x1b[D" | b"\x1bOD" | b"\x02" | b"\x1b[C" | b"\x1bOC" | b"\x06" => {
@@ -656,7 +765,7 @@ impl Overlay for Spark {
             b"\t" => Some(Gesture::Complete),
             b"\x17" => Some(Gesture::CutWord),
             b"\x15" => Some(Gesture::Backspace),
-            b"\x08" | b"\x7f" => Some(Gesture::Backspace),
+            _ if is_backspace_key => Some(Gesture::Backspace),
             b" " if bytes == b" "
                 && (self.settings.enabled(EffectKind::Ripples)
                     || self.settings.enabled(EffectKind::Seismic)) =>
@@ -675,14 +784,44 @@ impl Overlay for Spark {
             [32..=126 | 128..=255] => Some(Gesture::Type),
             _ => None,
         };
+        if key == b"\x0c" {
+            self.clear_pending = true;
+        } else {
+            self.clear_pending = false;
+            if self.prompt_origin.is_some() && !pure_backspace {
+                self.prompt_locked = true;
+            }
+        }
+        let now = Instant::now();
+        let prev_inserting = self.pending.as_ref().is_some_and(|p| {
+            matches!(p.gesture, Gesture::Type | Gesture::Space | Gesture::Yank)
+                && now.saturating_duration_since(p.when) < EMPTY_FLASH_DELAY
+        });
+        let empty_backspace = pure_backspace && !prev_inserting;
         if gesture != Some(Gesture::Type) {
             self.last_hit = None;
         }
-        self.pending = gesture.map(Pending::new);
+        self.pending = gesture.map(|gesture| Pending {
+            gesture,
+            when: now,
+            before: None,
+            prefix: None,
+            space_origin: None,
+            empty_backspace,
+        });
+        if empty_backspace && self.settings.enabled(EffectKind::EmptyFlash) {
+            // Preserve the earliest deadline across Backspace key-repeat so
+            // rapid repeats cannot starve the silent-terminal fallback timer.
+            self.empty_flash_at.get_or_insert(now + EMPTY_FLASH_DELAY);
+        } else {
+            self.empty_flash_at = None;
+            self.bell = false;
+        }
     }
 
     fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> io::Result<()> {
         self.hide(cx, out);
+        let bell = std::mem::take(&mut self.bell);
         let Some(screen) = cx.screen.as_ref().filter(|_| self.editing && !cx.alternate) else {
             self.reset();
             return Ok(());
@@ -694,6 +833,7 @@ impl Overlay for Spark {
             .saturating_sub(self.scrolled_rows)
             .min(u64::from(cx.rows)) as u16;
         self.scrolled_rows = scrolled;
+        let old_first = self.input_first;
         let first = span::first_row(screen.grid(), row);
         let last = span::last_row(screen.grid(), row);
         if self.cursor.is_none() {
@@ -709,6 +849,9 @@ impl Overlay for Spark {
             if let Some((_, y)) = &mut self.cursor {
                 *y = y.saturating_sub(shift);
             }
+            if let Some((ox, oy)) = self.prompt_origin {
+                self.prompt_origin = oy.checked_sub(shift).map(|y| (ox, y));
+            }
             if let Some(pending) = &mut self.pending {
                 if let Some((_, y)) = &mut pending.space_origin {
                     *y = y.saturating_sub(shift);
@@ -720,6 +863,18 @@ impl Overlay for Spark {
             self.strokes.clear();
             self.last_hit = None;
         }
+        if !self.prompt_locked {
+            self.prompt_origin = Some(to);
+            self.prompt_line = Some(edited_line(screen.grid(), to.1));
+        } else if self.clear_pending && shift == 0 && first < old_first {
+            // Ctrl+L clears the viewport and redraws the current prompt near the top.
+            if let Some((ox, oy)) = self.prompt_origin {
+                self.prompt_origin = Some((ox, first + oy.saturating_sub(old_first)));
+            }
+            self.input_first = first;
+            self.input_last = last;
+            self.clear_pending = false;
+        }
         if let Some(from) = self.cursor.replace(to) {
             if from != to && self.pending.is_none() {
                 self.last_hit = None;
@@ -729,11 +884,13 @@ impl Overlay for Spark {
                 cx.now.saturating_duration_since(p.when) >= Duration::from_millis(300)
             }) {
                 self.pending = None;
+                self.empty_flash_at = None;
             }
             if let Some(pending) = self
                 .pending
                 .take_if(|p| p.triggered(screen.grid(), from, to, self.input_last))
             {
+                self.empty_flash_at = None;
                 let effect = self.effect(pending, screen.grid(), from, to);
                 if let Some(effect) = effect {
                     self.push_stroke(Stroke {
@@ -750,7 +907,24 @@ impl Overlay for Spark {
                 } else {
                     self.strokes.clear();
                 }
+            } else if self.settings.enabled(EffectKind::EmptyFlash)
+                && self.pending.as_ref().is_some_and(|p| p.empty_backspace)
+                && (bell || self.empty_flash_at.is_some_and(|at| cx.now >= at))
+            {
+                self.pending = None;
+                self.empty_flash_at = None;
+                if self.is_empty_line(screen.grid(), to) {
+                    self.push_stroke(Stroke {
+                        from,
+                        to,
+                        start: cx.now,
+                        effect: Effect::EmptyFlash,
+                    });
+                }
             }
+        }
+        if self.empty_flash_at.is_some_and(|at| cx.now >= at) {
+            self.empty_flash_at = None;
         }
 
         self.next_frame = None;
@@ -814,7 +988,10 @@ impl Overlay for Spark {
     }
 
     fn wake_at(&mut self, _: Instant) -> Option<Instant> {
-        self.next_frame
+        match (self.next_frame, self.empty_flash_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 }
 
@@ -842,6 +1019,7 @@ mod tests {
                         before: None,
                         prefix: None,
                         space_origin: None,
+                        empty_backspace: false,
                     },
                     screen.grid(),
                     from,
@@ -870,6 +1048,7 @@ mod tests {
             before: None,
             prefix: None,
             space_origin: None,
+            empty_backspace: false,
         };
         assert!(spark
             .effect(jump(), shell.grid(), (12, 1), (0, 0))
@@ -902,6 +1081,7 @@ mod tests {
             before: None,
             prefix: None,
             space_origin: Some((8, 0)),
+            empty_backspace: false,
         };
         assert!(!pending.triggered(term.grid(), (7, 0), (7, 0), 0));
         term.feed(b" ");
@@ -1014,6 +1194,7 @@ mod tests {
             before: None,
             prefix: Some(CellSpan::capture_history(shell.grid(), 0)),
             space_origin: None,
+            empty_backspace: false,
         };
         assert!(!pending.triggered(shell.grid(), (3, 1), (0, 0), 1));
         // Replace a character on the first row, leaving the suffix and cursor intact.
@@ -1420,5 +1601,363 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn empty_flash_is_off_by_default_and_leaves_wake_at_idle() {
+        assert!(!Settings::default().enabled(EffectKind::EmptyFlash));
+        let mut screen = Screen::new(3, 24, (1, 1));
+        screen.as_mut().unwrap().feed(b"$ ");
+        let now = Instant::now();
+        let mut spark = Spark::default();
+        spark.shell(ShellEvent::Prompt);
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols: 24,
+            rows: 3,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut out = Vec::new();
+        spark.draw(&mut cx, &mut out).unwrap();
+        spark.input(b"\x7f");
+        assert!(spark.wake_at(now).is_none());
+        spark.bell();
+        cx.now = Instant::now() + Duration::from_millis(100);
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(spark.strokes.is_empty());
+        assert!(spark.wake_at(cx.now).is_none());
+    }
+
+    #[test]
+    fn empty_flash_triggers_on_bell_and_restores_styled_wide_prompt_cells() {
+        let (cols, rows) = (24, 3);
+        let mut screen = Screen::new(rows, cols, (1, 1));
+        let mut display = Screen::new(rows, cols, (1, 1)).unwrap();
+        let prompt = "\x1b[2;1H\x1b[32m水\x1b[0m$ ".as_bytes();
+        screen.as_mut().unwrap().feed(prompt);
+        display.feed(prompt);
+
+        let now = Instant::now();
+        let mut spark = Spark::default();
+        spark
+            .settings
+            .overrides
+            .insert(EffectKind::EmptyFlash, true);
+        spark.shell(ShellEvent::Prompt);
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols,
+            rows,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut out = Vec::new();
+        spark.draw(&mut cx, &mut out).unwrap();
+
+        spark.input(b"\x7f");
+        spark.bell();
+        out.clear();
+        spark.draw(&mut cx, &mut out).unwrap();
+        display.consume(&out);
+
+        assert!(matches!(
+            spark.strokes.as_slice(),
+            [Stroke {
+                effect: Effect::EmptyFlash,
+                ..
+            }]
+        ));
+        assert!(display.grid().cell(1, 0).unwrap().inverse());
+        assert_eq!(display.grid().cell(1, 0).unwrap().contents(), "水");
+        assert!(display.grid().cell(1, 2).unwrap().inverse());
+        assert_eq!(display.grid().cell(1, 2).unwrap().contents(), "$");
+        assert!(!display.grid().cell(1, 4).unwrap().inverse()); // cursor cell skipped
+        assert!(display.grid().cell(1, cols - 1).unwrap().inverse());
+
+        let start = cx.now;
+        let mut saw_feather = false;
+        for ms in (16..=256).step_by(16) {
+            cx.now = start + Duration::from_millis(ms);
+            out.clear();
+            spark.draw(&mut cx, &mut out).unwrap();
+            display.consume(&out);
+            saw_feather |= (5..cols).any(|x| {
+                matches!(
+                    display.grid().cell(1, x).unwrap().contents(),
+                    "▓" | "▒" | "░"
+                )
+            });
+        }
+        assert!(saw_feather);
+        assert!(spark.strokes.is_empty());
+        assert!(spark.wake_at(cx.now).is_none());
+        for y in 0..rows {
+            for x in 0..cols {
+                assert_eq!(
+                    display.grid().cell(y, x),
+                    cx.screen.as_ref().unwrap().grid().cell(y, x)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_flash_silent_fallback_wakes_and_preserves_earliest_repeat_deadline() {
+        let mut screen = Screen::new(3, 24, (1, 1));
+        screen.as_mut().unwrap().feed(b"$ ");
+        let now = Instant::now();
+        let mut spark = Spark::default();
+        spark
+            .settings
+            .overrides
+            .insert(EffectKind::EmptyFlash, true);
+        spark.shell(ShellEvent::Prompt);
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols: 24,
+            rows: 3,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut out = Vec::new();
+        spark.draw(&mut cx, &mut out).unwrap();
+
+        spark.input(b"\x7f");
+        let first_wake = spark.wake_at(now).expect("silent fallback deadline");
+        std::thread::sleep(Duration::from_millis(10));
+        // A key-repeat Backspace must keep the earliest deadline rather than starving it.
+        spark.input(b"\x7f");
+        assert_eq!(spark.wake_at(Instant::now()), Some(first_wake));
+
+        cx.now = first_wake - Duration::from_millis(1);
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(spark.strokes.is_empty());
+        assert_eq!(spark.wake_at(cx.now), Some(first_wake));
+
+        cx.now = first_wake;
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(matches!(
+            spark.strokes.as_slice(),
+            [Stroke {
+                effect: Effect::EmptyFlash,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn empty_flash_skips_ctrl_a_non_empty_lines_ctrl_u_and_real_deletions() {
+        // Screen-based detection (bash / fish).
+        let mut screen = Screen::new(3, 24, (1, 1));
+        screen.as_mut().unwrap().feed(b"$ ");
+        let now = Instant::now();
+        let mut spark = Spark::default();
+        spark
+            .settings
+            .overrides
+            .insert(EffectKind::EmptyFlash, true);
+        spark.shell(ShellEvent::Prompt);
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols: 24,
+            rows: 3,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut out = Vec::new();
+        spark.draw(&mut cx, &mut out).unwrap();
+
+        // Type "a", jump to start of line with Ctrl+A, then press Backspace.
+        spark.input(b"a");
+        spark.hide(&mut cx, &mut out);
+        cx.screen.as_mut().unwrap().feed(b"a");
+        spark.draw(&mut cx, &mut out).unwrap();
+
+        spark.input(b"\x01");
+        spark.hide(&mut cx, &mut out);
+        cx.screen.as_mut().unwrap().feed(b"\x1b[1;3H");
+        spark.draw(&mut cx, &mut out).unwrap();
+        spark.strokes.clear();
+
+        spark.input(b"\x7f");
+        spark.bell();
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(spark.strokes.is_empty(), "Ctrl+A bell must not flash");
+
+        spark.input(b"\x7f");
+        cx.now = Instant::now() + Duration::from_millis(80);
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(spark.strokes.is_empty(), "Ctrl+A timeout must not flash");
+
+        // Jump to end and delete the last character: normal Backspace effect, not empty-flash.
+        spark.input(b"\x05");
+        spark.hide(&mut cx, &mut out);
+        cx.screen.as_mut().unwrap().feed(b"\x1b[1;4H");
+        spark.draw(&mut cx, &mut out).unwrap();
+
+        spark.input(b"\x7f");
+        spark.hide(&mut cx, &mut out);
+        cx.screen.as_mut().unwrap().feed(b"\x08 \x08");
+        cx.now = Instant::now();
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(matches!(
+            spark.strokes.as_slice(),
+            [Stroke {
+                effect: Effect::Vortex,
+                ..
+            }]
+        ));
+        assert!(spark.empty_flash_at.is_none());
+
+        // Ctrl+U on an empty line does not trigger empty-flash.
+        spark.strokes.clear();
+        spark.input(b"\x15");
+        spark.bell();
+        cx.now = Instant::now() + Duration::from_millis(80);
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(spark.strokes.is_empty());
+
+        // Backspace now that the line is truly empty triggers empty-flash.
+        spark.input(b"\x7f");
+        cx.now = Instant::now() + Duration::from_millis(80);
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(matches!(
+            spark.strokes.as_slice(),
+            [Stroke {
+                effect: Effect::EmptyFlash,
+                ..
+            }]
+        ));
+
+        // Zsh ShellEvent::Edit tracks empty state even with a changing RPROMPT.
+        let mut zsh = Spark::default();
+        zsh.settings.overrides.insert(EffectKind::EmptyFlash, true);
+        zsh.attach(&Attach {
+            epoch: now,
+            graphics: Graphics::Text,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            cols: 24,
+            rows: 3,
+            shell: Some(Shell::Zsh),
+        })
+        .unwrap();
+        let mut zsh_screen = Screen::new(3, 24, (1, 1));
+        zsh_screen.as_mut().unwrap().feed(b"% ");
+        cx.screen = &mut zsh_screen;
+        cx.now = Instant::now();
+        zsh.shell(ShellEvent::Prompt);
+        zsh.draw(&mut cx, &mut out).unwrap();
+
+        zsh.shell(ShellEvent::Edit("hi"));
+        zsh.input(b"\x7f");
+        zsh.bell();
+        zsh.draw(&mut cx, &mut out).unwrap();
+        assert!(zsh.strokes.is_empty());
+
+        zsh.shell(ShellEvent::Edit(""));
+        // Simulate an async RPROMPT update on the same row.
+        cx.screen.as_mut().unwrap().feed(b"\x1b[1;20Hmain\x1b[1;3H");
+        zsh.draw(&mut cx, &mut out).unwrap();
+        zsh.input(b"\x7f");
+        zsh.bell();
+        zsh.draw(&mut cx, &mut out).unwrap();
+        assert!(matches!(
+            zsh.strokes.as_slice(),
+            [Stroke {
+                effect: Effect::EmptyFlash,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn empty_flash_tracks_scroll_ctrl_l_and_kitty_backspace() {
+        assert!(kitty_backspace(b"\x1b[127u"));
+        assert!(kitty_backspace(b"\x1b[127;1u"));
+        assert!(kitty_backspace(b"\x1b[127;1:2u"));
+        assert!(kitty_backspace(b"\x1b[127;65:1u"));
+        assert!(!kitty_backspace(b"\x1b[127;1:3u"));
+        assert!(!kitty_backspace(b"\x1b[127;5u"));
+
+        let mut screen = Screen::new(3, 12, (1, 1));
+        screen.as_mut().unwrap().feed(b"\x1b[3;1H$ ");
+        let now = Instant::now();
+        let mut spark = Spark::default();
+        spark
+            .settings
+            .overrides
+            .insert(EffectKind::EmptyFlash, true);
+        spark.shell(ShellEvent::Prompt);
+        let mut cx = Context {
+            now,
+            epoch: now,
+            cols: 12,
+            rows: 3,
+            cell: CellPixels {
+                width: 8,
+                height: 16,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            screen: &mut screen,
+        };
+        let mut out = Vec::new();
+        spark.draw(&mut cx, &mut out).unwrap();
+
+        // Wrapping onto a new bottom row scrolls the prompt up by 1 row.
+        spark.input(b"x");
+        spark.hide(&mut cx, &mut out);
+        cx.screen.as_mut().unwrap().feed(b"1234567890ab");
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert_eq!(spark.prompt_origin, Some((2, 1)));
+
+        // Ctrl+L clears the viewport and repositions the prompt to row 0.
+        spark.input(b"\x0c");
+        spark.hide(&mut cx, &mut out);
+        cx.screen.as_mut().unwrap().feed(b"\x1b[2J\x1b[H$ ");
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert_eq!(spark.prompt_origin, Some((2, 0)));
+
+        // Split Kitty Backspace repeat sequence triggers empty-flash.
+        spark.input(b"\x1b[127;");
+        assert!(spark.pending.is_none());
+        spark.input(b"1:2u");
+        cx.now = Instant::now() + Duration::from_millis(80);
+        spark.draw(&mut cx, &mut out).unwrap();
+        assert!(matches!(
+            spark.strokes.as_slice(),
+            [Stroke {
+                effect: Effect::EmptyFlash,
+                ..
+            }]
+        ));
     }
 }

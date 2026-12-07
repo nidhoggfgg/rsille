@@ -851,3 +851,122 @@ fn spark_magnify_shows_completion_banner_in_live_shells() {
         assert_eq!(term.exit_status(), 0);
     }
 }
+
+fn expect_empty_flash(term: &mut Terminal, label: &str) {
+    term.master.write_all(b"\x7f").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut saw_inverse = false;
+    while Instant::now() < deadline {
+        term.pump();
+        let screen = term.grid.screen();
+        let (cursor_row, cursor_col) = screen.cursor_position();
+        assert!(
+            !screen.cell(cursor_row, cursor_col).unwrap().inverse(),
+            "{label}: empty-flash must skip the cursor cell"
+        );
+        let inverse_cols = (0..COLS)
+            .filter(|&c| screen.cell(cursor_row, c).unwrap().inverse())
+            .count();
+        let any_inverse =
+            (0..ROWS).any(|r| (0..COLS).any(|c| screen.cell(r, c).unwrap().inverse()));
+        let any_shade = (0..COLS).any(|c| {
+            matches!(
+                screen.cell(cursor_row, c).unwrap().contents(),
+                "▓" | "▒" | "░"
+            )
+        });
+        if inverse_cols >= usize::from(COLS) / 2 {
+            saw_inverse = true;
+        }
+        if saw_inverse && !any_inverse && !any_shade {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    panic!(
+        "{label}: expected empty-flash reverse highlight and clean restore (saw_inverse={saw_inverse}), screen:\n{}",
+        term.grid.screen().contents()
+    );
+}
+
+#[test]
+fn spark_empty_flash_triggers_on_empty_backspace_and_skips_ctrl_a_in_live_shells() {
+    let cases: &[(&str, &str, &str)] = &[
+        ("zsh", "zsh-bell", "bindkey -e\nPROMPT='SPARK> '\n"),
+        (
+            "zsh",
+            "zsh-silent",
+            "bindkey -e\nunsetopt beep\nPROMPT='SPARK> '\n",
+        ),
+        ("bash", "bash-bell", "set -o emacs\nPS1='SPARK> '\n"),
+        (
+            "bash",
+            "bash-silent",
+            "set -o emacs\nbind 'set bell-style none'\nPS1='SPARK> '\n",
+        ),
+        (
+            "fish",
+            "fish-silent",
+            "set -g fish_greeting\nfunction fish_prompt; printf 'SPARK> '; end\n",
+        ),
+    ];
+
+    for &(name, label, rc) in cases {
+        let Some(shell) = find(name) else { continue };
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path();
+        match name {
+            "zsh" => std::fs::write(home_path.join(".zshrc"), rc).unwrap(),
+            "bash" => std::fs::write(home_path.join(".bashrc"), rc).unwrap(),
+            "fish" => {
+                std::fs::create_dir(home_path.join("fish")).unwrap();
+                std::fs::write(home_path.join("fish/config.fish"), rc).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        std::fs::create_dir(home_path.join("rsille")).unwrap();
+        std::fs::write(
+            home_path.join("rsille/spark.toml"),
+            "[effects]\nempty-flash=true\n",
+        )
+        .unwrap();
+
+        let mut term = Terminal::spawn(&["spark"], &shell, home_path, &["LANG=en_US.UTF-8"]);
+        term.wait_for_any(label, &["SPARK>"]);
+        // Let the initial prompt settle before pressing Backspace.
+        std::thread::sleep(Duration::from_millis(60));
+        term.pump();
+
+        expect_empty_flash(&mut term, label);
+        assert!(term.text().contains("SPARK>"), "{label} prompt preserved");
+
+        // Non-empty line with cursor at start (Ctrl+A): Backspace must NOT flash.
+        term.type_slowly(b"abc");
+        term.wait_for_any("typed abc", &["SPARK>abc"]);
+        term.master.write_all(b"\x01").unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        term.pump();
+        term.master.write_all(b"\x7f").unwrap();
+        let watch = Instant::now() + Duration::from_millis(200);
+        while Instant::now() < watch {
+            term.pump();
+            let screen = term.grid.screen();
+            assert!(
+                !(0..ROWS).any(|r| (0..COLS).any(|c| screen.cell(r, c).unwrap().inverse())),
+                "{label}: Ctrl+A on non-empty line must not trigger empty-flash"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // Delete back to empty and confirm empty-flash triggers again.
+        term.master.write_all(b"\x05").unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        term.type_slowly(b"\x7f\x7f\x7f");
+        std::thread::sleep(Duration::from_millis(120));
+        term.pump();
+        expect_empty_flash(&mut term, &format!("{label} after erase"));
+
+        term.master.write_all(&[0x1d]).unwrap();
+        assert_eq!(term.exit_status(), 0);
+    }
+}

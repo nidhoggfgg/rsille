@@ -142,6 +142,7 @@ impl EffectKind {
             Gesture::Jump => "Home/End or Ctrl+A/Ctrl+E",
             Gesture::Step => "Left/Right",
             Gesture::Complete => "Tab",
+            Gesture::Backspace if self == Self::EmptyFlash => "Backspace on empty line",
             Gesture::Backspace => "Backspace",
             Gesture::Delete => "Delete or Ctrl+D",
             Gesture::CutWord => "Ctrl+W",
@@ -378,6 +379,10 @@ impl Preview {
                     before: CommandLine::end("git che"),
                     after: CommandLine::end("git checkout"),
                 },
+                EffectKind::EmptyFlash => Sample {
+                    before: CommandLine::end(""),
+                    after: CommandLine::end(""),
+                },
                 EffectKind::ComicPanels => {
                     let commands = [
                         "cargo test --workspace --release --all-features",
@@ -491,6 +496,7 @@ impl Preview {
                 let next = if col < target_col { col + 1 } else { col - 1 };
                 queue!(out, MoveTo(next, row))?;
             }
+            Gesture::Backspace if self.kind == EffectKind::EmptyFlash => {}
             Gesture::Backspace | Gesture::Delete => {
                 let next = col - u16::from(gesture == Gesture::Backspace);
                 queue!(out, MoveTo(next, row))?;
@@ -520,6 +526,7 @@ impl Preview {
                 BETWEEN_KEYS
             }),
             Gesture::Step if next_col != target_col => Some(Duration::from_millis(160)),
+            Gesture::Backspace if self.kind == EffectKind::EmptyFlash => None,
             Gesture::Backspace | Gesture::Delete
                 if grid.contents_between(row, COMMAND_COL, row, self.cols) != target.text =>
             {
@@ -642,6 +649,7 @@ fn preview_lifetime(effect: &Effect) -> Duration {
         Effect::Ember | Effect::Fountain | Effect::Scope(_) | Effect::Chomp { .. } => {
             effect.lifetime()
         }
+        Effect::EmptyFlash => effect.lifetime().mul_f64(1.5),
         _ => effect
             .lifetime()
             .mul_f64(1.6)

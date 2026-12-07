@@ -1,6 +1,7 @@
 //! Compose text, block shapes and Braille strokes into one restorable cell layer.
 mod arcade;
 mod cinema;
+mod empty_flash;
 pub(super) mod magnify;
 
 pub(super) const CHOMPS_PER_SECOND: f32 = 5.0;
@@ -48,6 +49,7 @@ pub(super) enum Glyph {
     PaperEcho(rsille_overlay::vt100::Cell),
     Flap(char),
     Tile(char, Color),
+    Reverse,
     Echo(rsille_overlay::vt100::Cell),
     Tint,
     Crocodile,
@@ -91,6 +93,7 @@ impl Frame {
         let mut brush = Brush::new(self, stroke.to, cols, rows, t);
         match &stroke.effect {
             Effect::Magnify { text, inserted } => self.magnify(text, inserted, t, screen),
+            Effect::EmptyFlash => self.empty_flash(stroke.to, t, screen),
             Effect::ComicPanels => self.comic_panels(stroke, t, screen),
             Effect::HardDrop(span) => self.hard_drop(span, t, screen),
             Effect::Chomp { phase } => brush.chomp(*phase, t),

@@ -37,7 +37,7 @@ catalog! {
     Type ("Typing") => { Ember: "ember", Fountain: "fountain", Relay: "relay", Scope: "scope" },
     Jump ("Long jump") => { Portals: "portals", Comet: "comet", Shadow: "shadow", Grapple: "grapple", Lightcycle: "lightcycle", ComicPanels: "comic-panels" },
     Complete ("Completion") => { Flipboard: "flipboard", Zipper: "zipper", Overprint: "overprint", Inkbrush: "inkbrush", TerrainScan: "terrain-scan", HardDrop: "hard-drop", Magnify: "magnify" },
-    Backspace ("Backspace") => { Vortex: "vortex", Chomp: "chomp" },
+    Backspace ("Backspace") => { Vortex: "vortex", Chomp: "chomp", EmptyFlash: "empty-flash" },
     Delete ("Delete") => { Shatter: "shatter" },
     CutWord ("Cut word") => { Swallow: "swallow", Slash: "slash", GravityWell: "gravity-well", Rollup: "rollup" },
     Yank ("Yank / paste") => { Release: "release", Rejoin: "rejoin", GravityReturn: "gravity-return", Unroll: "unroll" },
@@ -64,6 +64,7 @@ impl EffectKind {
                 let (text, inserted) = super::effects::magnify::completed_word(&span, screen)?;
                 Effect::Magnify { text, inserted }
             }
+            Self::EmptyFlash => Effect::EmptyFlash,
             Self::ComicPanels => Effect::ComicPanels,
             Self::HardDrop => Effect::HardDrop(span()?),
             Self::Chomp => Effect::Chomp { phase: 0.0 },
