@@ -673,10 +673,14 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         let home_path = home.path();
         std::fs::write(
             home_path.join(".zshrc"),
-            "bindkey -e\nbindkey '^[[3~' delete-char\nPROMPT='SPARK> '\n",
+            "bindkey -e\nbindkey '^[[3~' delete-char\nbindkey '^[[Z' reverse-menu-complete\nPROMPT='SPARK> '\n",
         )
         .unwrap();
-        std::fs::write(home_path.join(".bashrc"), "set -o emacs\nPS1='SPARK> '\n").unwrap();
+        std::fs::write(
+            home_path.join(".bashrc"),
+            "set -o emacs\nbind '\"\\e[Z\": menu-complete'\nPS1='SPARK> '\n",
+        )
+        .unwrap();
         std::fs::create_dir(home_path.join("fish")).unwrap();
         std::fs::write(
             home_path.join("fish/config.fish"),
@@ -684,6 +688,7 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         )
         .unwrap();
         std::fs::write(home_path.join("spark-example"), "").unwrap();
+        std::fs::write(home_path.join("spark-backtab"), "").unwrap();
         std::fs::create_dir(home_path.join("rsille")).unwrap();
         std::fs::write(home_path.join("rsille/spark.toml"),
             "[effects]\nscope=false\nfountain=true\nrelay=true\nripples=false\n\
@@ -697,6 +702,19 @@ fn spark_animates_typing_erasing_and_completing_in_live_shells() {
         expect_spark(&mut term, b" ~/spark-ex", [94, 238, 177]);
         expect_spark(&mut term, b"\t", [180, 138, 255]);
         assert!(term.text().contains("spark-example"), "{name} completion");
+        let shift_tab: &[u8] = if name == "fish" && term.queried_kitty_keyboard {
+            b"\x1b[9;2u"
+        } else {
+            b"\x1b[Z"
+        };
+        term.master.write_all(b"\x15").unwrap(); // clear line
+        term.type_slowly(b"echo ");
+        expect_spark(&mut term, b"~/spark-ba", [94, 238, 177]);
+        expect_spark(&mut term, shift_tab, [180, 138, 255]);
+        assert!(
+            term.text().contains("spark-backtab"),
+            "{name} Shift+Tab completion"
+        );
         term.master.write_all(b"\x15").unwrap(); // clear line
         term.type_slowly(b"echo ");
         expect_spark(&mut term, "水aa".as_bytes(), [94, 238, 177]);
