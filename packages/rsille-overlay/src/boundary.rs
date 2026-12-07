@@ -31,10 +31,35 @@ pub(crate) enum Event {
     },
 }
 
+#[derive(Clone, Copy, Default)]
+enum OscProbe {
+    #[default]
+    Idle,
+    Start,
+    Code8,
+    HyperParams,
+    HyperUri,
+    Other,
+}
+
+/// Terminal modes enabled by the child that may need cleanup on abrupt teardown.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(crate) struct ChildModes {
+    pub cursor_hidden: bool,
+    pub focus_events: bool,
+    pub bracketed_paste: bool,
+    pub modify_other_keys: bool,
+    pub kitty_keyboard_depth: [u16; 2],
+    pub kitty_keyboard_set: [bool; 2],
+    pub origin_mode: [bool; 2],
+    pub scroll_region: [bool; 2],
+}
+
 /// Parser state for one output stream. Feed every byte the child writes.
 #[derive(Default)]
 pub struct Boundary {
     state: State,
+    osc_probe: OscProbe,
     continuation: u8,
     csi: Vec<u8>,
     kitty_header: Vec<u8>,
@@ -42,6 +67,9 @@ pub struct Boundary {
     synchronized: bool,
     clear_pending: [bool; 2],
     saved_cursor: [bool; 2],
+    saved_origin_mode: [bool; 2],
+    modes: ChildModes,
+    alt_degraded: bool,
     pub(crate) mouse: MouseModes,
     pub(crate) alternate: bool,
     /// The last batch included a screen selection, even if it switched back.
@@ -79,21 +107,56 @@ impl Boundary {
         self.synchronized
     }
 
+    pub(crate) fn origin_mode(&self) -> bool {
+        self.modes.origin_mode[usize::from(self.alternate)]
+    }
+
+    pub(crate) fn alt_degraded(&self) -> bool {
+        self.alt_degraded
+    }
+
+    pub(crate) fn child_modes(&self) -> ChildModes {
+        self.modes
+    }
+
     pub(crate) fn child_mouse(&self) -> bool {
         self.alternate || self.mouse.tracking != 0
     }
 
     fn private_mode(&mut self, param: &[u8], set: bool) -> bool {
         match param {
+            b"6" => self.modes.origin_mode[usize::from(self.alternate)] = set,
+            b"25" => self.modes.cursor_hidden = !set,
             b"47" | b"1047" | b"1049" => {
+                if param == b"1049" {
+                    if set {
+                        self.saved_origin_mode[0] = self.modes.origin_mode[0];
+                        self.saved_cursor[1] = false;
+                        self.modes.origin_mode[1] = false;
+                        self.saved_origin_mode[1] = false;
+                        self.modes.scroll_region[1] = false;
+                        self.modes.kitty_keyboard_depth[1] = 0;
+                        self.modes.kitty_keyboard_set[1] = false;
+                    } else {
+                        self.modes.origin_mode[0] = self.saved_origin_mode[0];
+                    }
+                }
                 self.alternate = set;
                 self.screen_selected = true;
-                if set && param == b"1049" {
-                    self.saved_cursor[1] = false;
-                }
+                self.alt_degraded = false;
             }
             b"2026" => self.synchronized = set,
-            b"1048" => self.saved_cursor[usize::from(self.alternate)] = set,
+            b"1004" => self.modes.focus_events = set,
+            b"2004" => self.modes.bracketed_paste = set,
+            b"1048" => {
+                let screen = usize::from(self.alternate);
+                self.saved_cursor[screen] = set;
+                if set {
+                    self.saved_origin_mode[screen] = self.modes.origin_mode[screen];
+                } else {
+                    self.modes.origin_mode[screen] = self.saved_origin_mode[screen];
+                }
+            }
             b"9" | b"1000" | b"1001" | b"1002" | b"1003" => {
                 self.mouse.tracking = if set { decimal(param) } else { 0 };
                 return true;
@@ -206,6 +269,9 @@ impl Boundary {
                     } else if b == b'J' && matches!(self.csi.as_slice(), b"2" | b"22") {
                         self.display_erased = true;
                         self.placement_disturbed = true;
+                        if self.alternate {
+                            self.alt_degraded = false;
+                        }
                     } else if b == b'J'
                         || (matches!(b, b'S' | b'T' | b'L' | b'M')
                             && !self.csi.starts_with(b"?")
@@ -213,7 +279,53 @@ impl Boundary {
                     {
                         self.placement_disturbed = true;
                     } else if b == b'p' && self.csi == b"!" {
+                        let screen = usize::from(self.alternate);
                         self.graphics_deleted = true;
+                        self.modes.cursor_hidden = false;
+                        self.modes.origin_mode[screen] = false;
+                        self.saved_origin_mode[screen] = false;
+                        self.modes.scroll_region[screen] = false;
+                        self.saved_cursor[screen] = false;
+                    } else if b == b'm' {
+                        if let Some(params) = self.csi.strip_prefix(b">") {
+                            let mut parts = params.split(|&c| c == b';');
+                            if parts.next() == Some(b"4") {
+                                self.modes.modify_other_keys =
+                                    parse_u16_or(parts.next().unwrap_or_default(), 0) != 0;
+                            }
+                        } else if self.alternate
+                            && !self
+                                .csi
+                                .first()
+                                .is_some_and(|c| matches!(c, b'?' | b'<' | b'='))
+                            && sgr_degrades_restoration(&self.csi)
+                        {
+                            self.alt_degraded = true;
+                        }
+                    } else if b == b'u' {
+                        let screen = usize::from(self.alternate);
+                        if self.csi.starts_with(b">") {
+                            self.modes.kitty_keyboard_depth[screen] =
+                                self.modes.kitty_keyboard_depth[screen].saturating_add(1);
+                        } else if let Some(rest) = self.csi.strip_prefix(b"<") {
+                            let pop = parse_u16_or(rest, 1).max(1);
+                            self.modes.kitty_keyboard_depth[screen] =
+                                self.modes.kitty_keyboard_depth[screen].saturating_sub(pop);
+                        } else if let Some(rest) = self.csi.strip_prefix(b"=") {
+                            let flags = rest.split(|&c| c == b';').next().unwrap_or_default();
+                            self.modes.kitty_keyboard_set[screen] =
+                                parse_u16_or(flags, 0) != 0;
+                        }
+                    } else if b == b'r'
+                        && !self
+                            .csi
+                            .first()
+                            .is_some_and(|c| matches!(c, b'?' | b'>' | b'<' | b'='))
+                        && self.csi.iter().all(|&c| c.is_ascii_digit() || c == b';')
+                    {
+                        let screen = usize::from(self.alternate);
+                        self.modes.scroll_region[screen] =
+                            !(self.csi.is_empty() || self.csi == b";");
                     }
                 } else if self.csi.len() < 128 {
                     self.csi.push(b);
@@ -223,11 +335,23 @@ impl Boundary {
             }
             if matches!(self.state, Escape) {
                 if matches!(b, b'7' | b'8') {
-                    self.saved_cursor[usize::from(self.alternate)] = b == b'7';
+                    let screen = usize::from(self.alternate);
+                    self.saved_cursor[screen] = b == b'7';
+                    if b == b'7' {
+                        self.saved_origin_mode[screen] = self.modes.origin_mode[screen];
+                    } else {
+                        self.modes.origin_mode[screen] = self.saved_origin_mode[screen];
+                    }
                 } else if matches!(b, b'D' | b'E' | b'M') {
                     self.placement_disturbed = true;
                 } else if b == b'c' {
                     self.graphics_deleted = true;
+                    self.synchronized = false;
+                    self.alternate = false;
+                    self.saved_cursor = [false; 2];
+                    self.saved_origin_mode = [false; 2];
+                    self.modes = ChildModes::default();
+                    self.alt_degraded = false;
                 }
             }
             if self.ready() && matches!(b, b'\n' | 0x0b | 0x0c | 0x84 | 0x85 | 0x8d) {
@@ -244,6 +368,23 @@ impl Boundary {
                 (self.state, b),
                 (Escape, b'_' | b'P' | b']') | (_, 0x9f | 0x90 | 0x9d)
             );
+            if matches!(self.state, String { osc: true, esc: false })
+                && !matches!(b, 7 | 0x18 | 0x1a | 0x1b | 0x9c)
+            {
+                self.osc_probe = match (self.osc_probe, b) {
+                    (OscProbe::Start, b'8') => OscProbe::Code8,
+                    (OscProbe::Code8, b';') => OscProbe::HyperParams,
+                    (OscProbe::HyperParams, b';') => OscProbe::HyperUri,
+                    (OscProbe::HyperParams, _) => OscProbe::HyperParams,
+                    (OscProbe::HyperUri, _) => {
+                        if self.alternate {
+                            self.alt_degraded = true;
+                        }
+                        OscProbe::Other
+                    }
+                    _ => OscProbe::Other,
+                };
+            }
             let prev_state = self.state;
             self.state = match (self.state, b) {
                 (_, 0x18 | 0x1a | 0x9c) => Ground, // CAN, SUB, ST
@@ -254,6 +395,9 @@ impl Boundary {
                 },
                 (ApcStart, b'G') => {
                     self.kitty_header.clear();
+                    if self.alternate {
+                        self.alt_degraded = true;
+                    }
                     KittyHeader
                 }
                 (KittyHeader, b';' | 0x1b) | (ApcStart, _) => String {
@@ -263,10 +407,13 @@ impl Boundary {
                 (Escape, b'_') | (_, 0x9f) => ApcStart,
                 (_, 0x1b) => Escape,
                 (Escape, b'[') | (_, 0x9b) => Csi,
-                (Escape, b']') | (_, 0x9d) => String {
-                    osc: true,
-                    esc: false,
-                },
+                (Escape, b']') | (_, 0x9d) => {
+                    self.osc_probe = OscProbe::Start;
+                    String {
+                        osc: true,
+                        esc: false,
+                    }
+                }
                 (Escape, b'P' | b'X' | b'^') | (_, 0x90 | 0x98 | 0x9e) => String {
                     osc: false,
                     esc: false,
@@ -275,6 +422,9 @@ impl Boundary {
                 (Escape | Intermediate, 0x30..=0x7e) | (Csi, 0x40..=0x7e) => Ground,
                 (s, _) => s,
             };
+            if !matches!(self.state, String { osc: true, .. }) {
+                self.osc_probe = OscProbe::Idle;
+            }
             match self.state {
                 Escape => {
                     esc_idx = Some(idx);
@@ -321,7 +471,79 @@ fn strip_sync_param(params: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn decimal(digits: &[u8]) -> u16 {
-    digits.iter().fold(0, |n, c| n * 10 + u16::from(c - b'0'))
+    digits
+        .iter()
+        .fold(0u16, |n, c| n.saturating_mul(10).saturating_add(u16::from(c - b'0')))
+}
+
+fn parse_u16_or(digits: &[u8], default: u16) -> u16 {
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return default;
+    }
+    decimal(digits)
+}
+
+/// Detect SGR attributes that `vt100 0.18.1` cannot losslessly preserve when
+/// restoring cells covered by a text overlay.
+fn sgr_degrades_restoration(params: &[u8]) -> bool {
+    let mut iter = params.split(|&c| c == b';');
+    while let Some(part) = iter.next() {
+        match part {
+            b"38" | b"48" => match iter.next() {
+                Some(b"5") => {
+                    let _ = iter.next();
+                }
+                Some(b"2") => {
+                    let _ = iter.next();
+                    let _ = iter.next();
+                    let _ = iter.next();
+                }
+                _ => {}
+            },
+            b"58" | b"9" => return true,
+            p if p.starts_with(b"58:") => return true,
+            p if p.starts_with(b"4:") => {
+                if !matches!(p, b"4:0" | b"4:1") {
+                    return true;
+                }
+            }
+            p if p.starts_with(b"38:2:") || p.starts_with(b"48:2:") => {
+                // `vt100` parses 5-part `38:2:r:g:b` (4 colons) but drops 6-part `38:2:cs:r:g:b` (5+ colons).
+                if p.iter().filter(|&&b| b == b':').count() >= 5 {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Fast tail check for a completed synchronized update (`CSI ? ... 2026 ... l`),
+/// optionally followed by a cursor visibility toggle. Used only as a latency
+/// hint to flush `batch` early; full parsing still runs in `relay_modes`.
+pub(crate) fn ends_with_sync_end(mut bytes: &[u8]) -> bool {
+    for suffix in [b"\x1b[?25h".as_slice(), b"\x1b[?25l".as_slice()] {
+        if let Some(rest) = bytes.strip_suffix(suffix) {
+            bytes = rest;
+            break;
+        }
+    }
+    let Some(body) = bytes.strip_suffix(b"l") else {
+        return false;
+    };
+    let tail = &body[body.len().saturating_sub(32)..];
+    let Some(pos) = tail.iter().rposition(|&b| b == b'?') else {
+        return false;
+    };
+    let prefix = &tail[..pos];
+    if !(prefix.ends_with(b"\x1b[") || prefix.ends_with(&[0x9b])) {
+        return false;
+    }
+    let params = &tail[pos + 1..];
+    !params.is_empty()
+        && params.iter().all(|&b| b.is_ascii_digit() || b == b';')
+        && params.split(|&b| b == b';').any(|p| p == b"2026")
 }
 
 #[cfg(test)]
@@ -485,5 +707,88 @@ mod tests {
             b.feed(delete);
             assert!(b.graphics_deleted, "{delete:?}");
         }
+    }
+
+    #[test]
+    fn tracks_origin_mode_across_save_restore_and_alt_screen() {
+        let mut b = Boundary::default();
+        assert!(!b.origin_mode());
+        b.feed(b"\x1b[?6h");
+        assert!(b.origin_mode());
+        b.feed(b"\x1b[?1049h");
+        assert!(!b.origin_mode(), "alt screen starts with origin mode off");
+        b.feed(b"\x1b[?6h\x1b7\x1b[?6l");
+        assert!(!b.origin_mode());
+        b.feed(b"\x1b8");
+        assert!(b.origin_mode(), "DECRC restores origin mode");
+        b.feed(b"\x1b[?1049l");
+        assert!(b.origin_mode(), "leaving ?1049 restores primary origin mode");
+        b.feed(b"\x1b[?6l");
+        assert!(!b.origin_mode());
+    }
+
+    #[test]
+    fn tracks_child_modes_for_abrupt_teardown() {
+        let mut b = Boundary::default();
+        b.feed(b"\x1b[?25l\x1b[?1004h\x1b[?2004h\x1b[>4;2m\x1b[>1u\x1b[2;10r");
+        let m = b.child_modes();
+        assert!(m.cursor_hidden);
+        assert!(m.focus_events);
+        assert!(m.bracketed_paste);
+        assert!(m.modify_other_keys);
+        assert_eq!(m.kitty_keyboard_depth, [1, 0]);
+        assert!(m.scroll_region[0]);
+
+        b.feed(b"\x1b[?1049h\x1b[>5u\x1b[>1u\x1b[<1u");
+        assert_eq!(b.child_modes().kitty_keyboard_depth, [1, 1]);
+
+        b.feed(b"\x1b[?1049l\x1b[<u\x1b[>4;0m\x1b[?25h\x1b[?1004l\x1b[?2004l\x1b[r");
+        let m = b.child_modes();
+        assert!(!m.cursor_hidden);
+        assert!(!m.focus_events);
+        assert!(!m.bracketed_paste);
+        assert!(!m.modify_other_keys);
+        assert_eq!(m.kitty_keyboard_depth[0], 0);
+        assert!(!m.scroll_region[0]);
+    }
+
+    #[test]
+    fn detects_lossy_alt_screen_sgr_and_osc8_without_false_positives_on_colors() {
+        let mut b = Boundary::default();
+        b.feed(b"\x1b[?1049h");
+        // Standard 256/truecolor containing 9 or 58 as channel/index values must NOT degrade.
+        b.feed(b"\x1b[38;5;9m\x1b[38;2;9;58;100m\x1b[48;2;58;9;12m\x1b[4:1m\x1b[38:2:9:58:1m");
+        // Defensive closing OSC 8 reset without URI must NOT degrade.
+        b.feed(b"\x1b]8;;\x1b\\");
+        assert!(!b.alt_degraded());
+
+        for seq in [
+            b"\x1b[4:3m".as_slice(),
+            b"\x1b[58;2;255;0;0m",
+            b"\x1b[58:2::255:0:0m",
+            b"\x1b[9m",
+            b"\x1b[38:2::255:0:0m",
+            b"\x1b]8;;https://example.com\x07",
+            b"\x1b]8;id=1;file:///tmp/a\x1b\\",
+        ] {
+            b.feed(b"\x1b[2J");
+            assert!(!b.alt_degraded());
+            b.feed(seq);
+            assert!(b.alt_degraded(), "expected degradation for {seq:?}");
+        }
+        b.feed(b"\x1b[?1049l");
+        assert!(!b.alt_degraded());
+    }
+
+    #[test]
+    fn detects_trailing_sync_end_sequences() {
+        use super::ends_with_sync_end;
+        assert!(ends_with_sync_end(b"\x1b[?2026hhello\x1b[?2026l"));
+        assert!(ends_with_sync_end(b"frame\x1b[?25;2026l"));
+        assert!(ends_with_sync_end(b"frame\x1b[?2026l\x1b[?25h"));
+        assert!(ends_with_sync_end(b"frame\x1b[?2026l\x1b[?25l"));
+        assert!(!ends_with_sync_end(b"frame\x1b[?2026h"));
+        assert!(!ends_with_sync_end(b"frame\x1b[?2026lmore"));
+        assert!(!ends_with_sync_end(b"frame\x1b[?25l"));
     }
 }

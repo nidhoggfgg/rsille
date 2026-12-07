@@ -422,6 +422,7 @@ mod tests {
             },
             graphics: Graphics::Kitty,
             alternate: false,
+            support: rsille_overlay::ScreenSupport::Primary,
             screen: &mut None,
         };
         let mut frame = Frame {

@@ -4,7 +4,7 @@
 //! and reads its output into a terminal emulator.
 #![cfg(unix)]
 
-use rsille_overlay::{Anchor, Session, ShellEvent, WidgetOverlay};
+use rsille_overlay::{AltScreenText, Anchor, ScreenSupport, Session, ShellEvent, WidgetOverlay};
 use rsille_tui::prelude::{button, label, row, App, Widget};
 use std::{
     ffi::CString,
@@ -34,6 +34,105 @@ fn session_child() {
     let Some(mode) = std::env::var_os(CHILD) else {
         return;
     };
+    if mode == "alt-text-allow" || mode == "alt-text-deny" || mode == "alt-text-origin" {
+        use rsille_overlay::{Context, Overlay};
+        use rsille_render::area::Area;
+
+        struct TextProbe {
+            painted: Option<Area>,
+        }
+        impl Overlay for TextProbe {
+            fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
+                self.hide(cx, out);
+                let tag = match cx.support {
+                    ScreenSupport::Primary => "[PRIMARY]",
+                    ScreenSupport::Full => "[FULL]   ",
+                    ScreenSupport::Partial => "[PARTIAL]",
+                    ScreenSupport::Unsupported => "[BAD]    ",
+                };
+                write!(out, "\x1b[1;1H{tag}")?;
+                self.painted = Some(Area::new((0, 0).into(), (tag.len() as u16, 1).into()));
+                Ok(())
+            }
+            fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+                if let Some(area) = self.painted.take() {
+                    cx.erase(area, out);
+                }
+            }
+        }
+        let (policy, child) = match mode.to_str().unwrap() {
+            "alt-text-allow" => (
+                AltScreenText::allow(["sh"]),
+                r#"
+                    stty -echo
+                    printf '\033[?1049h\033[3;1Hready'
+                    read -r step1
+                    (sleep 2 </dev/null >/dev/null 2>&1) &
+                    bg=$!
+                    printf '\033[?2026h\033[3;1Htyped\033[?2026l'
+                    read -r step2
+                    printf '\033[?25l\033[3;1Hink-mode'
+                    read -r step3
+                    printf '\033[?25h\033[3;1Hback-full'
+                    read -r step4
+                    printf '\033[4:3m\033[3;1Hcurly\033[0m'
+                    read -r step5
+                    printf '\033[2J\033[3;1Hclean'
+                    read -r step6
+                    cat
+                    printf '\033[3;1Hafter-cat'
+                    read -r step7
+                    kill "$bg" 2>/dev/null || true
+                    printf '\033[?1049l\r\nprimary-back\r\n'
+                    read -r step8
+                "#,
+            ),
+            "alt-text-deny" => (
+                AltScreenText::allow(["codex"]),
+                r#"
+                    stty -echo
+                    printf '\033[3;1Hon-primary'
+                    read -r step1
+                    printf '\033[?1049h\033[3;1Hnvim-sim'
+                    read -r step2
+                    printf '\033[?1049l\r\nback-primary\r\n'
+                    read -r step3
+                "#,
+            ),
+            _ => (
+                AltScreenText::Always,
+                r#"
+                    stty -echo
+                    printf '\033[?1049h\033[4;8r\033[?6hA'
+                    read -r step1
+                    printf 'B\033[1;3HC'
+                    read -r step2
+                "#,
+            ),
+        };
+        let status = Session::new()
+            .alt_screen_text(policy)
+            .command(["/bin/sh", "-c", child])
+            .run(TextProbe { painted: None })
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "detach-modes" {
+        let child = r#"
+            stty -echo
+            printf '\033[>1u\033[?1049h\033[>5u\033[?25l\033[?1004h\033[?2004h\033[>4;2m\033[2;1Harmed'
+            read -r never
+        "#;
+        let app = App::new(())
+            .update(|_, (), _| {})
+            .view(|_| label("badge"))
+            .build();
+        let status = Session::new()
+            .command(["/bin/sh", "-c", child])
+            .run(WidgetOverlay::new(app, (8, 1)))
+            .unwrap();
+        std::process::exit(status);
+    }
     if mode == "kitty-alt-sync" || mode == "kitty-foreground-sync" {
         use rsille_overlay::{CellPixels, Context, InlineRasterSession, Overlay};
 
@@ -602,4 +701,144 @@ fn check_kitty_sync(mode: &str) {
     term.wait_raw(b"\x1b_Ga=t,q=2;");
     term.send(b"\r");
     assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn alt_screen_text_allowlist_tracks_full_partial_and_hides_for_disallowed_child() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-allow", "/bin/sh", home.path());
+    term.wait_for("initial full support on allowed alt screen", |s| {
+        s.contains("ready") && s.contains("[FULL]")
+    });
+
+    // Piped background child must NOT demote the TTY-owning allowed process,
+    // and the synchronized frame must repaint inside the same ?2026 update.
+    term.raw.clear();
+    term.send(b"\r");
+    term.wait_for("typed frame with full support", |s| {
+        s.contains("typed") && s.contains("[FULL]")
+    });
+    let wire = String::from_utf8_lossy(&term.raw);
+    let typed = wire.find("typed").expect("child output");
+    let draw = wire[typed..].find("[FULL]").expect("overlay repainted");
+    let sync_end = wire[typed..].find("\x1b[?2026l").expect("sync closed");
+    assert!(draw < sync_end, "overlay must precede ?2026l: {wire:?}");
+
+    // Hiding the hardware cursor moves support to Partial.
+    term.send(b"\r");
+    term.wait_for("partial support when cursor hidden", |s| {
+        s.contains("ink-mode") && s.contains("[PARTIAL]")
+    });
+
+    // Showing the cursor returns to Full.
+    term.send(b"\r");
+    term.wait_for("full support restored", |s| {
+        s.contains("back-full") && s.contains("[FULL]")
+    });
+
+    // Lossy SGR (undercurl 4:3m) moves support to Partial; full ED 2 clears it back to Full.
+    term.send(b"\r");
+    term.wait_for("partial support on undercurl", |s| {
+        s.contains("curly") && s.contains("[PARTIAL]")
+    });
+    term.send(b"\r");
+    term.wait_for("full support after ED 2", |s| {
+        s.contains("clean") && s.contains("[FULL]")
+    });
+
+    // Spawning an unlisted TTY child (`cat`) hides the overlay automatically.
+    term.send(b"\r");
+    term.wait_for("overlay hidden while disallowed child owns PTY", |s| {
+        !s.contains("[FULL]") && !s.contains("[PARTIAL]") && !s.contains("[BAD]")
+    });
+
+    // Exiting `cat` returns foreground control to `sh` and resumes drawing.
+    term.send(b"\x04");
+    term.wait_for("overlay resumes after disallowed child exits", |s| {
+        s.contains("after-cat") && s.contains("[FULL]")
+    });
+
+    // Leaving the alternate screen switches back to Primary.
+    term.send(b"\r");
+    term.wait_for("primary screen restored", |s| {
+        s.contains("primary-back") && s.contains("[PRIMARY]")
+    });
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn alt_screen_text_allowlist_blocks_unlisted_program() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-deny", "/bin/sh", home.path());
+    term.wait_for("primary draw", |s| {
+        s.contains("on-primary") && s.contains("[PRIMARY]")
+    });
+    term.send(b"\r");
+    term.wait_for("disallowed alt screen stays clean", |s| {
+        s.contains("nvim-sim") && !s.contains("[PRIMARY]")
+    });
+    std::thread::sleep(Duration::from_millis(160));
+    term.pump();
+    let content = term.contents();
+    assert!(
+        !content.contains("[FULL]") && !content.contains("[PARTIAL]") && !content.contains("[BAD]"),
+        "unexpected overlay on disallowed alt screen:\n{content}"
+    );
+    term.send(b"\r");
+    term.wait_for("resumed on primary", |s| {
+        s.contains("back-primary") && s.contains("[PRIMARY]")
+    });
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn alt_screen_text_protects_origin_mode_and_child_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-origin", "/bin/sh", home.path());
+    term.wait_for("overlay at absolute row 1 while origin mode active", |s| {
+        s.lines().next().is_some_and(|r| r.contains("[FULL]"))
+            && s.lines().nth(3).is_some_and(|r| r.starts_with('A'))
+    });
+    assert!(term.row(0).contains("[FULL]"));
+    assert!(term.row(3).starts_with('A'));
+    term.send(b"\r");
+    term.wait_for("child relative coordinates intact", |s| {
+        s.lines().next().is_some_and(|r| r.contains("[FULL]"))
+            && s.lines().nth(3).is_some_and(|r| r.starts_with("ABC"))
+    });
+    assert!(term.row(0).contains("[FULL]"));
+    assert!(term.row(3).starts_with("ABC"));
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn detach_restores_cursor_keyboard_protocol_focus_paste_and_alt_screen() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("detach-modes", "/bin/sh", home.path());
+    term.wait_for("child armed modes", |s| s.contains("armed"));
+    term.raw.clear();
+    term.send(b"\x1d");
+    assert_eq!(term.exit_status(), 0);
+    assert!(!term.grid.screen().alternate_screen());
+    assert!(!term.grid.screen().hide_cursor());
+    let wire = String::from_utf8_lossy(&term.raw);
+    for seq in [
+        "\x1b[?1049l",
+        "\x1b[?25h",
+        "\x1b[?1004l",
+        "\x1b[?2004l",
+        "\x1b[>4;0m",
+        "\x1b[<1u",
+    ] {
+        assert!(wire.contains(seq), "missing teardown {seq:?} in {wire:?}");
+    }
+    let leave_alt = wire.find("\x1b[?1049l").unwrap();
+    let show_cursor = wire.rfind("\x1b[?25h").unwrap();
+    assert!(
+        show_cursor > leave_alt,
+        "cursor show must follow ?1049l: {wire:?}"
+    );
 }

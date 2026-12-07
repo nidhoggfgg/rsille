@@ -380,6 +380,7 @@ mod tests {
             },
             graphics: crate::Graphics::Text,
             alternate: false,
+            support: crate::ScreenSupport::Primary,
             screen,
         };
         overlay.draw(&mut cx, &mut out).unwrap();
@@ -482,6 +483,7 @@ mod tests {
                 },
                 graphics: crate::Graphics::Text,
                 alternate: false,
+                support: crate::ScreenSupport::Primary,
                 screen: &mut screen,
             },
             &mut out,

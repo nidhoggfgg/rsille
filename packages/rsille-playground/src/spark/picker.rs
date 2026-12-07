@@ -654,6 +654,7 @@ fn preview_context(now: Instant, cols: u16, rows: u16, screen: &mut Option<Scree
         },
         graphics: Graphics::Text,
         alternate: false,
+        support: rsille_overlay::ScreenSupport::Primary,
         screen,
     }
 }

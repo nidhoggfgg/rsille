@@ -1109,6 +1109,7 @@ mod tests {
             },
             graphics: Graphics::Text,
             alternate: false,
+            support: rsille_overlay::ScreenSupport::Primary,
             screen: &mut screen,
         };
         let mut out = Vec::new();
@@ -1215,6 +1216,7 @@ mod tests {
                     },
                     graphics: Graphics::Text,
                     alternate: false,
+                    support: rsille_overlay::ScreenSupport::Primary,
                     screen: &mut screen,
                 };
                 let mut out = Vec::new();
@@ -1297,6 +1299,7 @@ mod tests {
             },
             graphics: Graphics::Text,
             alternate: false,
+            support: rsille_overlay::ScreenSupport::Primary,
             screen: &mut screen,
         };
         let mut bytes = Vec::new();
@@ -1356,6 +1359,7 @@ mod tests {
             },
             graphics: Graphics::Text,
             alternate: false,
+            support: rsille_overlay::ScreenSupport::Primary,
             screen: &mut screen,
         };
         for time in [Duration::ZERO, life] {
@@ -1413,6 +1417,7 @@ mod tests {
             },
             graphics: Graphics::Text,
             alternate: false,
+            support: rsille_overlay::ScreenSupport::Primary,
             screen: &mut screen,
         };
         let mut crossed = [false; 2];
@@ -1486,6 +1491,7 @@ mod tests {
                 },
                 graphics: Graphics::Text,
                 alternate: false,
+                support: rsille_overlay::ScreenSupport::Primary,
                 screen: &mut screen,
             };
             let mut replaced_output_glyph = false;
@@ -1682,6 +1688,7 @@ mod tests {
                 },
                 graphics: Graphics::Text,
                 alternate: false,
+                support: rsille_overlay::ScreenSupport::Primary,
                 screen: &mut screen,
             };
             let mut spark = Spark {

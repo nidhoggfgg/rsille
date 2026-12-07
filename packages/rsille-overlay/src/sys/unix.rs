@@ -152,6 +152,10 @@ pub struct Pty {
     // Dropped before the child: the hangup comes first.
     master: File,
     child: Child,
+    #[cfg(target_os = "macos")]
+    slave_rdev: Option<u32>,
+    #[cfg(target_os = "linux")]
+    slave_path: Option<String>,
 }
 
 impl Pty {
@@ -198,8 +202,14 @@ impl Pty {
         let mut s = to_winsize(spawn.size);
         let mut original = mode.original;
         let mut fd = -1;
+        let mut slave_name = [0 as libc::c_char; 256];
         let pid = check(unsafe {
-            libc::forkpty(&mut fd, std::ptr::null_mut(), &raw mut original, &raw mut s)
+            libc::forkpty(
+                &mut fd,
+                slave_name.as_mut_ptr(),
+                &raw mut original,
+                &raw mut s,
+            )
         })?;
         if pid == 0 {
             unsafe {
@@ -227,7 +237,18 @@ impl Pty {
         let master = unsafe { File::from_raw_fd(fd) };
         let flags = check(unsafe { libc::fcntl(fd, libc::F_GETFL) })?;
         check(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
-        Ok(Self { master, child })
+        #[cfg(target_os = "macos")]
+        let slave_rdev = slave_device_rdev(&slave_name);
+        #[cfg(target_os = "linux")]
+        let slave_path = slave_device_path(&slave_name);
+        Ok(Self {
+            master,
+            child,
+            #[cfg(target_os = "macos")]
+            slave_rdev,
+            #[cfg(target_os = "linux")]
+            slave_path,
+        })
     }
 
     pub fn resize(&mut self, size: Size) -> io::Result<()> {
@@ -288,5 +309,444 @@ impl Pty {
 
     pub fn wait(&mut self) -> io::Result<i32> {
         self.child.wait()
+    }
+
+    /// Foreground process group ID currently controlling the PTY, if any.
+    pub fn foreground_pgid(&self) -> Option<i32> {
+        let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        (pgid > 0).then_some(pgid)
+    }
+
+    /// Sorted PIDs currently belonging to foreground process group `pgid`.
+    pub fn foreground_pgrp_pids(&self, pgid: i32) -> Vec<i32> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_pgrp_pids(pgid)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux_pgrp_pids(pgid)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = pgid;
+            Vec::new()
+        }
+    }
+
+    /// Command-line `argv` of the deepest TTY-attached process in `pids`.
+    pub fn foreground_command(&self, _pgid: i32, pids: &[i32]) -> Option<Vec<String>> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_foreground_command(pids, self.slave_rdev)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            linux_foreground_command(pids, self.slave_path.as_deref())
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = pids;
+            None
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn pick_deepest(entries: &[(i32, i32)]) -> Option<i32> {
+    if entries.is_empty() {
+        return None;
+    }
+    let depth_of = |start: i32| -> usize {
+        let mut depth = 0;
+        let mut cur = start;
+        for _ in 0..entries.len() {
+            let Some(&(_, ppid)) = entries.iter().find(|&&(p, _)| p == cur) else {
+                break;
+            };
+            if ppid == cur || !entries.iter().any(|&(p, _)| p == ppid) {
+                break;
+            }
+            cur = ppid;
+            depth += 1;
+        }
+        depth
+    };
+    entries
+        .iter()
+        .map(|&(pid, _)| {
+            let is_leaf = !entries.iter().any(|&(other, ppid)| other != pid && ppid == pid);
+            (is_leaf, depth_of(pid), pid)
+        })
+        .max()
+        .map(|(_, _, pid)| pid)
+}
+
+#[cfg(target_os = "macos")]
+fn slave_device_rdev(name: &[libc::c_char]) -> Option<u32> {
+    if name.first().copied().unwrap_or(0) == 0 {
+        return None;
+    }
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    (unsafe { libc::stat(name.as_ptr(), &mut st) } == 0).then_some(st.st_rdev as u32)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pgrp_pids(pgid: i32) -> Vec<i32> {
+    if pgid <= 0 {
+        return Vec::new();
+    }
+    let mut buf = vec![0 as libc::pid_t; 64];
+    loop {
+        // Unlike `proc_listpids` (which returns byte length), `proc_listpgrppids`
+        // returns the number of PIDs written into `buf`.
+        let count = unsafe {
+            libc::proc_listpgrppids(
+                pgid,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int,
+            )
+        };
+        if count <= 0 {
+            return Vec::new();
+        }
+        let count = count as usize;
+        if count < buf.len() || buf.len() >= 1024 {
+            buf.truncate(count.min(buf.len()));
+            buf.sort_unstable();
+            return buf;
+        }
+        buf.resize(buf.len() * 2, 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ProcFileInfo {
+    fi_openflags: u32,
+    fi_status: u32,
+    fi_offset: libc::off_t,
+    fi_type: i32,
+    fi_guardflags: u32,
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct VnodeFdInfo {
+    pfi: ProcFileInfo,
+    pvi: libc::vnode_info,
+}
+
+#[cfg(target_os = "macos")]
+const PROC_PIDFDVNODEINFO: libc::c_int = 1;
+
+#[cfg(target_os = "macos")]
+fn macos_uses_pty(pid: i32, slave_rdev: u32) -> bool {
+    for fd in [1, 0] {
+        let mut info: VnodeFdInfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<VnodeFdInfo>() as libc::c_int;
+        let ret = unsafe {
+            libc::proc_pidfdinfo(pid, fd, PROC_PIDFDVNODEINFO, (&raw mut info).cast(), size)
+        };
+        if ret == size
+            && (info.pvi.vi_stat.vst_mode & libc::S_IFMT) == libc::S_IFCHR
+            && info.pvi.vi_stat.vst_rdev == slave_rdev
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn macos_bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let ret = unsafe {
+        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
+    };
+    (ret == size).then_some(info)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_foreground_command(pids: &[i32], slave_rdev: Option<u32>) -> Option<Vec<String>> {
+    if pids.is_empty() {
+        return None;
+    }
+    let mut all = Vec::with_capacity(pids.len());
+    let mut tty = Vec::with_capacity(pids.len());
+    for &pid in pids {
+        if pid <= 0 {
+            continue;
+        }
+        let ppid = macos_bsd_info(pid).map_or(0, |info| info.pbi_ppid as i32);
+        all.push((pid, ppid));
+        if slave_rdev.is_some_and(|rdev| macos_uses_pty(pid, rdev)) {
+            tty.push((pid, ppid));
+        }
+    }
+    let chosen = pick_deepest(if tty.is_empty() { &all } else { &tty })?;
+    if let Some(argv) = macos_process_argv(chosen) {
+        if !argv.is_empty() {
+            return Some(argv);
+        }
+    }
+    let mut path = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = unsafe { libc::proc_pidpath(chosen, path.as_mut_ptr().cast(), path.len() as u32) };
+    if len > 0 {
+        path.truncate(len as usize);
+        if let Ok(s) = String::from_utf8(path) {
+            if !s.is_empty() {
+                return Some(vec![s]);
+            }
+        }
+    }
+    let info = macos_bsd_info(chosen)?;
+    let name = c_char_array_to_string(&info.pbi_name)
+        .filter(|s| !s.is_empty())
+        .or_else(|| c_char_array_to_string(&info.pbi_comm))?;
+    (!name.is_empty()).then(|| vec![name])
+}
+
+#[cfg(target_os = "macos")]
+fn c_char_array_to_string(buf: &[libc::c_char]) -> Option<String> {
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let bytes: Vec<u8> = buf[..len].iter().map(|&b| b as u8).collect();
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_argv(pid: i32) -> Option<Vec<String>> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut buf = vec![0u8; 4096];
+    let mut len = buf.len();
+    let ok = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok != 0 {
+        if io::Error::last_os_error().raw_os_error() != Some(libc::ENOMEM) {
+            return None;
+        }
+        let mut needed = 0usize;
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                std::ptr::null_mut(),
+                &mut needed,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+            || needed == 0
+        {
+            return None;
+        }
+        len = needed.min(64 * 1024);
+        buf.resize(len, 0);
+        if unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                mib.len() as libc::c_uint,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        } != 0
+        {
+            return None;
+        }
+    }
+    buf.truncate(len);
+    parse_macos_procargs2(&buf)
+}
+
+#[cfg(target_os = "macos")]
+fn parse_macos_procargs2(buf: &[u8]) -> Option<Vec<String>> {
+    if buf.len() < 4 {
+        return None;
+    }
+    let argc = i32::from_ne_bytes(buf[..4].try_into().ok()?);
+    if argc <= 0 {
+        return None;
+    }
+    let argc = (argc as usize).min(256);
+    let mut i = 4;
+    // Skip exec_path and any trailing NUL padding before argv[0].
+    while i < buf.len() && buf[i] != 0 {
+        i += 1;
+    }
+    while i < buf.len() && buf[i] == 0 {
+        i += 1;
+    }
+    let mut args = Vec::with_capacity(argc.min(16));
+    for _ in 0..argc {
+        if i >= buf.len() {
+            break;
+        }
+        let start = i;
+        while i < buf.len() && buf[i] != 0 {
+            i += 1;
+        }
+        args.push(String::from_utf8_lossy(&buf[start..i]).into_owned());
+        if i < buf.len() {
+            i += 1;
+        }
+    }
+    (!args.is_empty()).then_some(args)
+}
+
+#[cfg(target_os = "linux")]
+fn slave_device_path(name: &[libc::c_char]) -> Option<String> {
+    if name.first().copied().unwrap_or(0) == 0 {
+        return None;
+    }
+    let cstr = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+    cstr.to_str().ok().map(str::to_owned)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_stat_ppid_pgrp(pid: i32) -> Option<(i32, i32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = stat.rsplit_once(") ")?.1;
+    let mut fields = after.split_whitespace();
+    let _state = fields.next()?;
+    let ppid = fields.next()?.parse().ok()?;
+    let pgrp = fields.next()?.parse().ok()?;
+    Some((ppid, pgrp))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_pgrp_pids(pgid: i32) -> Vec<i32> {
+    if pgid <= 0 {
+        return Vec::new();
+    }
+    // Fast path: walk the descendant tree rooted at `pgid` via task/*/children.
+    if linux_stat_ppid_pgrp(pgid).is_some_and(|(_, g)| g == pgid) {
+        let mut found = vec![pgid];
+        let mut queue = vec![pgid];
+        while let Some(pid) = queue.pop() {
+            let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+                continue;
+            };
+            for task in tasks.flatten() {
+                let Ok(children) = std::fs::read_to_string(task.path().join("children")) else {
+                    continue;
+                };
+                for token in children.split_whitespace() {
+                    let Ok(child) = token.parse::<i32>() else {
+                        continue;
+                    };
+                    if found.contains(&child) {
+                        continue;
+                    }
+                    if linux_stat_ppid_pgrp(child).is_some_and(|(_, g)| g == pgid) {
+                        found.push(child);
+                        queue.push(child);
+                    }
+                }
+            }
+        }
+        found.sort_unstable();
+        return found;
+    }
+    // Fallback if the process group leader exited while children remain in `pgid`.
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if linux_stat_ppid_pgrp(pid).is_some_and(|(_, g)| g == pgid) {
+            found.push(pid);
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+#[cfg(target_os = "linux")]
+fn linux_uses_pty(pid: i32, slave_path: &str) -> bool {
+    [1, 0].into_iter().any(|fd| {
+        std::fs::read_link(format!("/proc/{pid}/fd/{fd}"))
+            .ok()
+            .and_then(|p| p.into_os_string().into_string().ok())
+            .is_some_and(|target| target == slave_path)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_foreground_command(pids: &[i32], slave_path: Option<&str>) -> Option<Vec<String>> {
+    if pids.is_empty() {
+        return None;
+    }
+    let mut all = Vec::with_capacity(pids.len());
+    let mut tty = Vec::with_capacity(pids.len());
+    for &pid in pids {
+        if pid <= 0 {
+            continue;
+        }
+        let ppid = linux_stat_ppid_pgrp(pid).map_or(0, |(p, _)| p);
+        all.push((pid, ppid));
+        if slave_path.is_some_and(|path| linux_uses_pty(pid, path)) {
+            tty.push((pid, ppid));
+        }
+    }
+    let chosen = pick_deepest(if tty.is_empty() { &all } else { &tty })?;
+    if let Ok(raw) = std::fs::read(format!("/proc/{chosen}/cmdline")) {
+        let args: Vec<String> = raw
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        if !args.is_empty() {
+            return Some(args);
+        }
+    }
+    let comm = std::fs::read_to_string(format!("/proc/{chosen}/comm")).ok()?;
+    let comm = comm.trim();
+    (!comm.is_empty()).then(|| vec![comm.to_owned()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pick_deepest_prefers_leaf_child_over_parent() {
+        assert_eq!(pick_deepest(&[(10, 1), (11, 10), (12, 11)]), Some(12));
+        assert_eq!(pick_deepest(&[(10, 1)]), Some(10));
+        assert_eq!(pick_deepest(&[]), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn parses_macos_procargs2_layout() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&3i32.to_ne_bytes());
+        raw.extend_from_slice(b"/usr/local/bin/node\0\0\0\0");
+        raw.extend_from_slice(b"node\0/opt/bin/claude\0--resume\0HOME=/tmp\0");
+        assert_eq!(
+            parse_macos_procargs2(&raw),
+            Some(vec![
+                "node".to_owned(),
+                "/opt/bin/claude".to_owned(),
+                "--resume".to_owned(),
+            ])
+        );
     }
 }

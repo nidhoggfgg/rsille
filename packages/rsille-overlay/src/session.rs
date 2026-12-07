@@ -1,10 +1,11 @@
 //! Local interactive PTY session for an ANSI-compatible terminal.
 mod history;
 use crate::{
-    boundary::Boundary,
+    boundary::{Boundary, ChildModes},
     mouse::{Buttons, Mouse},
     sys::{self, Pty, TerminalMode},
-    Attach, CellPixels, Context, Graphics, InlineRasterSession, Overlay, Pointer, Screen, Session,
+    AltScreenText, Attach, CellPixels, Context, Graphics, InlineRasterSession, Overlay, Pointer,
+    Screen, ScreenSupport, Session,
 };
 use history::History;
 use std::{
@@ -22,25 +23,191 @@ struct Terminal {
     alt_screen: bool,
     child_alternate: bool,
     viewing_history: bool,
+    modes: ChildModes,
 }
+
+fn reset_kitty_keyboard(out: &mut impl Write, depth: u16, set: bool) {
+    if depth > 0 {
+        let _ = write!(out, "\x1b[<{depth}u");
+    }
+    if set {
+        let _ = out.write_all(b"\x1b[=0u");
+    }
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
-        // The detach key can also interrupt a child application that enabled
-        // mouse tracking or synchronized updates.
+        // The detach key can interrupt a child application before it restores
+        // mouse tracking, keyboard protocols, cursor visibility or alt screen.
         let mut out = io::stdout().lock();
         let _ = out
             .write_all(b"\x18\x1b[?2026l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1016l");
         #[cfg(windows)]
         let _ = out.write_all(b"\x1b[?9001l\x1b[?1004l");
+        #[cfg(not(windows))]
+        if self.modes.focus_events {
+            let _ = out.write_all(b"\x1b[?1004l");
+        }
+        if self.modes.bracketed_paste {
+            let _ = out.write_all(b"\x1b[?2004l");
+        }
+        if self.modes.modify_other_keys {
+            let _ = out.write_all(b"\x1b[>4;0m");
+        }
+        if self.child_alternate {
+            reset_kitty_keyboard(
+                &mut out,
+                self.modes.kitty_keyboard_depth[1],
+                self.modes.kitty_keyboard_set[1],
+            );
+        }
         let _ = out.write_all(&self.cleanup);
         let _ = out.write_all(b"\x1b[0m");
-        if self.viewing_history {
-            let _ = out.write_all(b"\x1b[?25h");
-        }
         if self.alt_screen || self.child_alternate || self.viewing_history {
             let _ = out.write_all(b"\x1b[?1049l");
         }
+        reset_kitty_keyboard(
+            &mut out,
+            self.modes.kitty_keyboard_depth[0],
+            self.modes.kitty_keyboard_set[0],
+        );
+        if self.modes.origin_mode[0] {
+            let _ = out.write_all(b"\x1b[?6l");
+        }
+        if self.modes.scroll_region[0] {
+            let _ = out.write_all(b"\x1b[r");
+        }
+        if self.viewing_history || self.modes.cursor_hidden {
+            let _ = out.write_all(b"\x1b[?25h");
+        }
         let _ = out.flush();
+    }
+}
+
+enum AltGate {
+    Disabled,
+    Always,
+    AllowList {
+        names: Vec<String>,
+        direct_allowed: bool,
+        last_pgid: Option<i32>,
+        last_pids: Vec<i32>,
+        allowed: bool,
+    },
+}
+
+impl AltGate {
+    fn new(policy: &AltScreenText, command: &[std::ffi::OsString], shared: bool) -> Self {
+        if shared {
+            return Self::Always;
+        }
+        match policy {
+            AltScreenText::Disabled => Self::Disabled,
+            AltScreenText::Always => Self::Always,
+            AltScreenText::AllowList(raw) => {
+                let names = crate::foreground::normalize_allowlist(raw);
+                if names.is_empty() {
+                    return Self::Disabled;
+                }
+                let cmd: Vec<String> = command
+                    .iter()
+                    .map(|arg| arg.to_string_lossy().into_owned())
+                    .collect();
+                let direct_allowed =
+                    !cmd.is_empty() && crate::foreground::matches_allowlist(&cmd, &names);
+                Self::AllowList {
+                    names,
+                    direct_allowed,
+                    last_pgid: None,
+                    last_pids: Vec::new(),
+                    allowed: false,
+                }
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Self::AllowList {
+            last_pgid,
+            last_pids,
+            allowed,
+            ..
+        } = self
+        {
+            *last_pgid = None;
+            last_pids.clear();
+            *allowed = false;
+        }
+    }
+
+    fn is_allowed(&self) -> bool {
+        match self {
+            Self::Disabled => false,
+            Self::Always => true,
+            Self::AllowList { allowed, .. } => *allowed,
+        }
+    }
+
+    fn refresh(&mut self, pty: &Pty, force: bool) -> bool {
+        let Self::AllowList {
+            names,
+            direct_allowed,
+            last_pgid,
+            last_pids,
+            allowed,
+        } = self
+        else {
+            return self.is_allowed();
+        };
+        let Some(pgid) = pty.foreground_pgid() else {
+            *last_pgid = None;
+            last_pids.clear();
+            *allowed = *direct_allowed;
+            return *allowed;
+        };
+        if !force && *last_pgid == Some(pgid) {
+            if !*allowed && last_pids.len() <= 1 {
+                return false;
+            }
+            let pids = pty.foreground_pgrp_pids(pgid);
+            if pids == *last_pids {
+                return *allowed;
+            }
+            *last_pids = pids;
+        } else {
+            *last_pgid = Some(pgid);
+            *last_pids = pty.foreground_pgrp_pids(pgid);
+        }
+        if let Some(argv) = pty.foreground_command(pgid, last_pids) {
+            *allowed = crate::foreground::matches_allowlist(&argv, names);
+        } else {
+            *allowed = *direct_allowed;
+        }
+        *allowed
+    }
+}
+
+fn screen_support(
+    alternate: bool,
+    shared: bool,
+    alt_allowed: bool,
+    alt_degraded: bool,
+    screen: Option<&Screen>,
+) -> ScreenSupport {
+    if !alternate {
+        return ScreenSupport::Primary;
+    }
+    if shared {
+        return ScreenSupport::Full;
+    }
+    if !alt_allowed {
+        return ScreenSupport::Unsupported;
+    }
+    let hidden_cursor = screen.is_some_and(|s| s.grid().hide_cursor());
+    if hidden_cursor || alt_degraded {
+        ScreenSupport::Partial
+    } else {
+        ScreenSupport::Full
     }
 }
 
@@ -108,6 +275,7 @@ pub fn run<O: Overlay + ?Sized>(
     // the overlay can stay on the child's alternate screen.
     let shared = graphics == Graphics::Kitty;
     let prioritize_child = shared && options.prioritize_child_io;
+    let mut alt_gate = AltGate::new(&options.alt_screen_text, &options.command, shared);
     let batch_delay = if prioritize_child {
         Duration::ZERO
     } else {
@@ -150,6 +318,7 @@ pub fn run<O: Overlay + ?Sized>(
         alt_screen: options.alt_screen,
         child_alternate: false,
         viewing_history: false,
+        modes: ChildModes::default(),
     };
     let capture_mouse = options.mouse;
     let new_history = |size: sys::Size| {
@@ -169,7 +338,7 @@ pub fn run<O: Overlay + ?Sized>(
         None
     };
     macro_rules! cx {
-        ($now:expr, $alternate:expr) => {
+        ($now:expr, $alternate:expr, $support:expr) => {
             Context {
                 now: $now,
                 epoch,
@@ -178,6 +347,7 @@ pub fn run<O: Overlay + ?Sized>(
                 cell: pixels,
                 graphics,
                 alternate: $alternate,
+                support: $support,
                 screen: &mut screen,
             }
         };
@@ -205,6 +375,7 @@ pub fn run<O: Overlay + ?Sized>(
     let mut batch = Vec::with_capacity(CAP);
     let mut due = None;
     let mut boundary = Boundary::default();
+    let mut current_support = ScreenSupport::Primary;
     let mut alt_repaint_pending = false;
     let mut child_eof = false;
     loop {
@@ -281,8 +452,8 @@ pub fn run<O: Overlay + ?Sized>(
             if browsing && !history.painted() {
                 update.clear();
                 overlay.interrupt_upload(&mut update);
-                overlay.hide(&mut cx!(now, boundary.alternate), &mut update);
-                cursor_update(&mut out, &update)?;
+                overlay.hide(&mut cx!(now, boundary.alternate, current_support), &mut update);
+                cursor_update(&mut out, &update, boundary.origin_mode())?;
                 overlay.pointer_reset();
                 buttons = Buttons::default();
                 overlay.invalidate();
@@ -296,7 +467,7 @@ pub fn run<O: Overlay + ?Sized>(
             && batch.is_empty()
             && (!prioritize_child || pending.is_empty())
             && boundary.can_draw()
-            && (!boundary.alternate || shared)
+            && current_support.is_supported()
         {
             wake = overlay.wake_at(now);
         }
@@ -305,6 +476,8 @@ pub fn run<O: Overlay + ?Sized>(
             let start = boundary.can_draw();
             let was_sync = boundary.synchronized();
             let was_alternate = boundary.alternate;
+            let was_origin = boundary.origin_mode();
+            let was_support = current_support;
             let was_child_mouse = boundary.child_mouse();
             forwarded.clear();
             let relay = relay_modes(
@@ -315,6 +488,7 @@ pub fn run<O: Overlay + ?Sized>(
                 &mut forwarded,
                 &mut sync_resets,
             );
+            terminal.modes = boundary.child_modes();
             if relay.bell {
                 overlay.bell();
             }
@@ -327,6 +501,16 @@ pub fn run<O: Overlay + ?Sized>(
                 input_deadline = None;
                 overlay.pointer_reset();
             }
+            let alt_allowed = if !boundary.alternate {
+                alt_gate.reset();
+                false
+            } else if boundary.screen_selected {
+                alt_gate.refresh(&pty, true)
+            } else if tick {
+                alt_gate.refresh(&pty, false)
+            } else {
+                alt_gate.is_allowed()
+            };
             let end = boundary.can_draw();
             // Keep background output on the physical live screen (including its
             // native scrollback), then put the anchored history view back in
@@ -346,11 +530,18 @@ pub fn run<O: Overlay + ?Sized>(
                     terminal.viewing_history = false;
                 }
             }
+            let pre_alt_text = !shared && was_alternate && was_support.is_supported();
+            let lost_support =
+                was_support.is_supported() && boundary.alternate && !shared && !alt_allowed;
             update.clear();
-            if !browsing && !batch.is_empty() && start {
-                if boundary.screen_selected || (!prioritize_child && !was_alternate) {
-                    overlay.hide(&mut cx!(now, was_alternate), &mut update);
+            if !browsing && start && (!batch.is_empty() || lost_support) {
+                if (boundary.screen_selected && was_support.is_supported())
+                    || lost_support
+                    || (!prioritize_child && (!was_alternate || pre_alt_text))
+                {
+                    overlay.hide(&mut cx!(now, was_alternate, was_support), &mut update);
                 } else if prioritize_child
+                    && !batch.is_empty()
                     && (!end
                         || boundary.graphics_command
                         || boundary.graphics_deleted
@@ -361,7 +552,7 @@ pub fn run<O: Overlay + ?Sized>(
                     overlay.interrupt_upload(&mut update);
                 }
             }
-            if was_alternate || prioritize_child {
+            if (was_alternate && shared) || prioritize_child {
                 // Only scrolling, clearing or graphics deletes disturb Kitty placements.
                 if boundary.graphics_deleted
                     || (prioritize_child && (boundary.screen_selected || boundary.display_erased))
@@ -385,7 +576,17 @@ pub fn run<O: Overlay + ?Sized>(
                 if let Some(screen) = &mut screen {
                     screen.feed(&batch);
                 }
-                overlay.output(&batch, &mut cx!(now, boundary.alternate));
+            }
+            let end_support = screen_support(
+                boundary.alternate,
+                shared,
+                alt_allowed,
+                boundary.alt_degraded(),
+                screen.as_ref(),
+            );
+            current_support = end_support;
+            if !batch.is_empty() {
+                overlay.output(&batch, &mut cx!(now, boundary.alternate, end_support));
                 if options.prompt_bottom_margin > 0 && end && !boundary.alternate {
                     if let Some(screen) = &mut screen {
                         let start = forwarded.len();
@@ -404,17 +605,19 @@ pub fn run<O: Overlay + ?Sized>(
             // Forward the screen switch first. Resume drawing on a later batch.
             // A full batch can be followed immediately by more child output.
             // During a flood, cap repaints at the tick rate.
+            let alt_text_active = !shared && boundary.alternate && end_support.is_supported();
             let browsing = history.as_ref().is_some_and(History::browsing);
             if !browsing
                 && end
                 && (!prioritize_child || (batch.is_empty() && pending.is_empty()))
-                && (!boundary.alternate || shared)
+                && end_support.is_supported()
                 && !boundary.screen_selected
                 && (tick
                     || (woken && batch.is_empty())
-                    || ((!boundary.alternate || alt_repaint_pending) && batch.len() < CAP))
+                    || ((!boundary.alternate || alt_text_active || alt_repaint_pending)
+                        && batch.len() < CAP))
             {
-                overlay.draw(&mut cx!(now, boundary.alternate), &mut sprite)?;
+                overlay.draw(&mut cx!(now, boundary.alternate, end_support), &mut sprite)?;
                 if let Some(keys) = overlay.take_edit_keys() {
                     if pending.is_empty() && !decoder.has_partial_report() {
                         pending.extend(keys);
@@ -445,15 +648,18 @@ pub fn run<O: Overlay + ?Sized>(
             } else {
                 SyncMode::Separate
             };
+            let end_origin = boundary.origin_mode();
             if refresh_history {
                 write_deferring_sync_resets(&mut out, &forwarded, &sync_resets)?;
-                cursor_update(&mut out, &sprite)?;
+                cursor_update(&mut out, &sprite, end_origin)?;
             } else {
                 render_batch(
                     &mut out,
                     &update,
+                    was_origin,
                     &forwarded,
                     &sprite,
+                    end_origin,
                     sync_mode,
                     &sync_resets,
                 )?;
@@ -471,7 +677,7 @@ pub fn run<O: Overlay + ?Sized>(
             if !browsing
                 && (!prioritize_child || pending.is_empty())
                 && boundary.can_draw()
-                && (!boundary.alternate || shared)
+                && current_support.is_supported()
             {
                 wake = overlay.wake_at(Instant::now());
             }
@@ -502,7 +708,11 @@ pub fn run<O: Overlay + ?Sized>(
                 }
                 Ok(n) => {
                     batch.extend_from_slice(&output[..n]);
-                    due.get_or_insert_with(|| Instant::now() + batch_delay);
+                    if batch_delay.is_zero() || crate::boundary::ends_with_sync_end(&batch) {
+                        due = Some(Instant::now());
+                    } else {
+                        due.get_or_insert_with(|| Instant::now() + batch_delay);
+                    }
                 }
                 Err(e) if retry(&e) => {}
                 Err(e) => return Err(e),
@@ -610,8 +820,12 @@ pub fn run<O: Overlay + ?Sized>(
     }
     update.clear();
     let start = boundary.can_draw();
-    if start {
-        overlay.hide(&mut cx!(Instant::now(), boundary.alternate), &mut update);
+    let was_origin = boundary.origin_mode();
+    if start && current_support.is_supported() {
+        overlay.hide(
+            &mut cx!(Instant::now(), boundary.alternate, current_support),
+            &mut update,
+        );
     }
     forwarded.clear();
     let relay = relay_modes(
@@ -623,13 +837,23 @@ pub fn run<O: Overlay + ?Sized>(
         &mut sync_resets,
     );
     terminal.child_alternate = boundary.alternate;
+    terminal.modes = boundary.child_modes();
     let sync_mode =
         if start && boundary.can_draw() && !boundary.screen_selected && !relay.split_sync_reset {
             SyncMode::WrapAll
         } else {
             SyncMode::Separate
         };
-    render_batch(&mut out, &update, &forwarded, &[], sync_mode, &sync_resets)?;
+    render_batch(
+        &mut out,
+        &update,
+        was_origin,
+        &forwarded,
+        &[],
+        false,
+        sync_mode,
+        &sync_resets,
+    )?;
     if !boundary.ready() {
         out.write_all(b"\x18")?; // Cancel unfinished child output before terminal teardown.
     }
@@ -740,33 +964,36 @@ fn relay_modes(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_batch(
     out: &mut impl Write,
     erase: &[u8],
+    erase_origin: bool,
     bytes: &[u8],
     sprite: &[u8],
+    sprite_origin: bool,
     sync_mode: SyncMode,
     sync_resets: &[SyncReset],
 ) -> io::Result<()> {
     match sync_mode {
         SyncMode::Separate => {
-            write_update(out, erase)?;
+            write_update(out, erase, erase_origin)?;
             out.write_all(bytes)?;
-            write_update(out, sprite)
+            write_update(out, sprite, sprite_origin)
         }
         SyncMode::WrapAll => {
             if erase.is_empty() && sprite.is_empty() {
                 return out.write_all(bytes);
             }
             out.write_all(b"\x1b[?2026h")?;
-            cursor_update(out, erase)?;
+            cursor_update(out, erase, erase_origin)?;
             write_deferring_sync_resets(out, bytes, sync_resets)?;
-            cursor_update(out, sprite)?;
+            cursor_update(out, sprite, sprite_origin)?;
             out.write_all(b"\x1b[?2026l")
         }
         SyncMode::ContinueOpen => {
             write_deferring_sync_resets(out, bytes, sync_resets)?;
-            cursor_update(out, sprite)?;
+            cursor_update(out, sprite, sprite_origin)?;
             out.write_all(b"\x1b[?2026l")
         }
     }
@@ -795,18 +1022,21 @@ fn retry(e: &io::Error) -> bool {
     )
 }
 
-fn write_update(out: &mut impl Write, update: &[u8]) -> io::Result<()> {
+fn write_update(out: &mut impl Write, update: &[u8], origin_mode: bool) -> io::Result<()> {
     if !update.is_empty() {
         out.write_all(b"\x1b[?2026h")?;
-        cursor_update(out, update)?;
+        cursor_update(out, update, origin_mode)?;
         out.write_all(b"\x1b[?2026l")?;
     }
     Ok(())
 }
 
-fn cursor_update(out: &mut impl Write, update: &[u8]) -> io::Result<()> {
+fn cursor_update(out: &mut impl Write, update: &[u8], origin_mode: bool) -> io::Result<()> {
     if !update.is_empty() {
         out.write_all(b"\x1b7")?;
+        if origin_mode {
+            out.write_all(b"\x1b[?6l")?;
+        }
         out.write_all(update)?;
         out.write_all(b"\x1b8")?;
     }
@@ -920,8 +1150,10 @@ mod tests {
         render_batch(
             &mut out,
             b"erase",
+            false,
             b"\x1b[K\r\n",
             b"draw",
+            false,
             SyncMode::WrapAll,
             &[],
         )
@@ -939,8 +1171,28 @@ mod tests {
             (&[0xe9][..], &[0xb2, 0xb8][..]),
         ] {
             let mut out = Vec::new();
-            render_batch(&mut out, b"erase", a, b"", SyncMode::Separate, &[]).unwrap();
-            render_batch(&mut out, b"", b, b"draw", SyncMode::Separate, &[]).unwrap();
+            render_batch(
+                &mut out,
+                b"erase",
+                false,
+                a,
+                b"",
+                false,
+                SyncMode::Separate,
+                &[],
+            )
+            .unwrap();
+            render_batch(
+                &mut out,
+                b"",
+                false,
+                b,
+                b"draw",
+                false,
+                SyncMode::Separate,
+                &[],
+            )
+            .unwrap();
             let raw = [b"\x1b[?2026l".as_slice(), a, b, b"\x1b[?2026h"].concat();
             assert!(out.windows(raw.len()).any(|w| w == raw));
         }
@@ -949,10 +1201,70 @@ mod tests {
     #[test]
     fn wraps_raw_update_but_skips_empty_frame() {
         let mut out = Vec::new();
-        write_update(&mut out, b"").unwrap();
+        write_update(&mut out, b"", false).unwrap();
         assert!(out.is_empty());
-        write_update(&mut out, b"\x1bP\xff\x1b\\").unwrap();
+        write_update(&mut out, b"\x1bP\xff\x1b\\", false).unwrap();
         assert_eq!(out, b"\x1b[?2026h\x1b7\x1bP\xff\x1b\\\x1b8\x1b[?2026l");
+    }
+
+    #[test]
+    fn origin_mode_uses_absolute_coordinates_for_overlay_and_restores_child_state() {
+        let mut term = Screen::new(6, 20, (1, 1)).unwrap();
+        // Child sets scroll region rows 3..5 and enables Origin Mode (?6h), then writes at relative (1,1) = row 3.
+        term.feed(b"\x1b[3;5r\x1b[?6hA");
+        assert_eq!(term.grid().cursor_position(), (2, 1));
+        assert_eq!(term.grid().cell(2, 0).unwrap().contents(), "A");
+
+        // Overlay draws at absolute row 1, col 1 inside origin_mode=true cursor_update.
+        let mut out = Vec::new();
+        render_batch(
+            &mut out,
+            b"",
+            true,
+            b"",
+            b"\x1b[1;1HOVL",
+            true,
+            SyncMode::WrapAll,
+            &[],
+        )
+        .unwrap();
+        term.feed(&out);
+        assert_eq!(term.grid().contents_between(0, 0, 0, 3), "OVL");
+        assert_eq!(term.grid().cursor_position(), (2, 1));
+
+        // Child still writes relative to Origin Mode; CUP 1;3 lands on row 3 (index 2), col 3 (index 2).
+        term.feed(b"B\x1b[1;3HC");
+        assert_eq!(term.grid().contents_between(2, 0, 2, 3), "ABC");
+    }
+
+    #[test]
+    fn classifies_screen_support_levels() {
+        let mut screen = Screen::new(4, 20, (1, 1)).unwrap();
+        assert_eq!(
+            screen_support(false, false, false, false, Some(&screen)),
+            ScreenSupport::Primary
+        );
+        assert_eq!(
+            screen_support(true, true, false, true, Some(&screen)),
+            ScreenSupport::Full
+        );
+        assert_eq!(
+            screen_support(true, false, false, false, Some(&screen)),
+            ScreenSupport::Unsupported
+        );
+        assert_eq!(
+            screen_support(true, false, true, false, Some(&screen)),
+            ScreenSupport::Full
+        );
+        assert_eq!(
+            screen_support(true, false, true, true, Some(&screen)),
+            ScreenSupport::Partial
+        );
+        screen.feed(b"\x1b[?25l");
+        assert_eq!(
+            screen_support(true, false, true, false, Some(&screen)),
+            ScreenSupport::Partial
+        );
     }
 
     #[test]
@@ -968,7 +1280,17 @@ mod tests {
         assert!(b.placement_disturbed);
         assert!(!b.graphics_deleted);
         let mut out = Vec::new();
-        render_batch(&mut out, b"", &forwarded, b"PET", SyncMode::WrapAll, &sync).unwrap();
+        render_batch(
+            &mut out,
+            b"",
+            false,
+            &forwarded,
+            b"PET",
+            false,
+            SyncMode::WrapAll,
+            &sync,
+        )
+        .unwrap();
         assert_eq!(
             out,
             b"\x1b[?2026h\x1b[?2026h\x1b[2Jvim\x1b[?25l\x1b7PET\x1b8\x1b[?2026l"
@@ -981,7 +1303,17 @@ mod tests {
         assert!(b.synchronized());
         assert!(b.placement_disturbed);
         let mut wire = Vec::new();
-        render_batch(&mut wire, b"", &forwarded, b"", SyncMode::Separate, &sync).unwrap();
+        render_batch(
+            &mut wire,
+            b"",
+            false,
+            &forwarded,
+            b"",
+            false,
+            SyncMode::Separate,
+            &sync,
+        )
+        .unwrap();
 
         forwarded.clear();
         let mut part2 = b"half2\x1b[?2026l".to_vec();
@@ -991,8 +1323,10 @@ mod tests {
         render_batch(
             &mut wire,
             b"",
+            false,
             &forwarded,
             b"PET",
+            false,
             SyncMode::ContinueOpen,
             &sync,
         )
@@ -1016,8 +1350,10 @@ mod tests {
         render_batch(
             &mut out,
             b"",
+            false,
             &forwarded,
             b"PET",
+            false,
             SyncMode::ContinueOpen,
             &sync,
         )

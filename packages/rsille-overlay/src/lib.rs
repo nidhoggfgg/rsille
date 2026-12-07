@@ -39,6 +39,7 @@
 //! [`std::io::ErrorKind::Unsupported`].
 
 pub mod boundary;
+mod foreground;
 pub(crate) mod mouse;
 pub mod screen;
 #[cfg(any(unix, windows))]
@@ -67,14 +68,69 @@ use std::{
 /// How the overlay can draw on this terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Graphics {
-    /// Only character cells. Overlays hide while the child uses the alternate screen.
+    /// Only character cells. Overlays hide on the alternate screen unless
+    /// enabled with [`Session::alt_screen_text`].
     Text,
     /// Kitty image placements float above the text grid, so they never cover
     /// the child's characters and can stay visible on the alternate screen.
     Kitty,
     /// Sixel images are written into the grid like text and hide on the
-    /// alternate screen.
+    /// alternate screen unless enabled with [`Session::alt_screen_text`].
     Sixel,
+}
+
+/// How well the current screen supports overlay drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenSupport {
+    /// The child's normal primary screen.
+    Primary,
+    /// An alternate screen with full overlay support: Kitty graphics, or an
+    /// allowed text/Sixel alternate screen with a visible hardware cursor and
+    /// lossless shadow-screen restoration.
+    Full,
+    /// An allowed text/Sixel alternate screen with partial support, such as a
+    /// hidden hardware cursor or extended SGR/OSC attributes beyond what the
+    /// shadow screen can losslessly restore.
+    Partial,
+    /// An alternate screen where this session does not draw. The session hides
+    /// the overlay automatically and skips [`Overlay::draw`] and
+    /// [`Overlay::wake_at`].
+    Unsupported,
+}
+
+impl ScreenSupport {
+    /// Whether the session may draw on this screen.
+    pub fn is_supported(self) -> bool {
+        !matches!(self, Self::Unsupported)
+    }
+}
+
+/// Policy for drawing text or Sixel overlays on the child's alternate screen.
+///
+/// Kitty graphics float above the text grid and always remain available on
+/// alternate screens regardless of this setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AltScreenText {
+    /// Never draw text or Sixel overlays on the child's alternate screen (default).
+    #[default]
+    Disabled,
+    /// Allow text or Sixel overlays on any alternate screen.
+    Always,
+    /// Allow text or Sixel overlays only while the PTY's foreground program
+    /// matches one of these command names (case-insensitive basename, including
+    /// script names under common interpreters such as `node` or `python3`).
+    AllowList(Vec<String>),
+}
+
+impl AltScreenText {
+    /// Allow text or Sixel overlays only on alternate screens owned by one of `names`.
+    pub fn allow<I, S>(names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self::AllowList(names.into_iter().map(Into::into).collect())
+    }
 }
 
 /// The interactive shell that reports [`ShellEvent`]s.
@@ -130,6 +186,8 @@ pub struct Context<'a> {
     pub graphics: Graphics,
     /// The child is showing its alternate screen (a fullscreen program).
     pub alternate: bool,
+    /// How well the current screen supports overlay drawing.
+    pub support: ScreenSupport,
     /// A copy of the child's visible text, or `None` when restoration is
     /// disabled or the grid is too large. An overlay that keeps its own
     /// handle may move it out temporarily but must put it back.
@@ -342,6 +400,7 @@ pub struct Session {
     pub(crate) backend: Option<RasterBackend>,
     pub(crate) raster: Option<InlineRasterSession>,
     pub(crate) alt_screen: bool,
+    pub(crate) alt_screen_text: AltScreenText,
     pub(crate) restore_text: bool,
     pub(crate) prioritize_child_io: bool,
     pub(crate) mouse: bool,
@@ -366,6 +425,7 @@ impl Session {
             backend: None,
             raster: None,
             alt_screen: false,
+            alt_screen_text: AltScreenText::Disabled,
             restore_text: true,
             prioritize_child_io: false,
             mouse: false,
@@ -404,6 +464,17 @@ impl Session {
     /// Run on the terminal's alternate screen and leave the scrollback untouched.
     pub fn alt_screen(mut self, enabled: bool) -> Self {
         self.alt_screen = enabled;
+        self
+    }
+
+    /// Control whether text or Sixel overlays may draw on the child's alternate
+    /// screen (default [`AltScreenText::Disabled`]).
+    ///
+    /// With [`AltScreenText::AllowList`], the session inspects the PTY's
+    /// foreground program and automatically hides the overlay whenever an
+    /// unlisted program (such as `nvim` or `less`) owns the alternate screen.
+    pub fn alt_screen_text(mut self, policy: AltScreenText) -> Self {
+        self.alt_screen_text = policy;
         self
     }
 

@@ -262,6 +262,18 @@ impl Pty {
             Ok(code as i32)
         }
     }
+
+    pub fn foreground_pgid(&self) -> Option<i32> {
+        None
+    }
+
+    pub fn foreground_pgrp_pids(&self, _pgid: i32) -> Vec<i32> {
+        Vec::new()
+    }
+
+    pub fn foreground_command(&self, _pgid: i32, _pids: &[i32]) -> Option<Vec<String>> {
+        None
+    }
 }
 
 #[cfg(test)]
