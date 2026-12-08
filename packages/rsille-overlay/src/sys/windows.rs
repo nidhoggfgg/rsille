@@ -104,6 +104,18 @@ impl Wake {
     }
 }
 
+pub struct WakeHandle(Arc<Wake>);
+impl WakeHandle {
+    pub fn signal(&self) {
+        self.0.signal();
+    }
+}
+
+struct BoundWaker {
+    _binding: crate::waker::WakeBinding,
+    waker: crate::SessionWaker,
+}
+
 pub struct Pty {
     // Drop the channels before closing the pseudoconsole. The reader switches
     // to draining the pipe so even a synchronous ClosePseudoConsole can finish.
@@ -114,6 +126,7 @@ pub struct Pty {
     ack: Option<io::Result<usize>>,
     chunk: io::Cursor<Vec<u8>>,
     wake: Arc<Wake>,
+    external_waker: Option<BoundWaker>,
     process: OwnedHandle,
     console: Option<Console>,
     input: input::Input,
@@ -169,10 +182,20 @@ impl Pty {
             ack: None,
             chunk: Default::default(),
             wake,
+            external_waker: None,
             process,
             console: Some(console),
             input: Default::default(),
         })
+    }
+
+    pub fn attach_waker(&mut self, waker: &crate::SessionWaker) -> io::Result<()> {
+        let binding = waker.bind(WakeHandle(Arc::clone(&self.wake)));
+        self.external_waker = Some(BoundWaker {
+            _binding: binding,
+            waker: waker.clone(),
+        });
+        Ok(())
     }
 
     pub fn resize(&mut self, size: Size) -> io::Result<()> {
@@ -201,6 +224,13 @@ impl Pty {
             };
         }
         ready.writable = writing && (!self.in_flight || self.ack.is_some());
+        if self
+            .external_waker
+            .as_ref()
+            .is_some_and(|bound| bound.waker.take_pending())
+        {
+            ready.woken = true;
+        }
         let mut handles = vec![self.wake.0.as_raw_handle()];
         if reading {
             handles.push(io::stdin().as_raw_handle());
@@ -208,7 +238,7 @@ impl Pty {
         if self.console.is_some() {
             handles.push(self.process.as_raw_handle());
         }
-        let timeout = if ready.output || ready.writable {
+        let timeout = if ready.output || ready.writable || ready.woken {
             0
         } else {
             timeout
@@ -228,6 +258,13 @@ impl Pty {
             // Close can flush a final frame. Continue consuming output while it runs.
             let console = self.console.take();
             thread::spawn(move || drop(console));
+        }
+        if self
+            .external_waker
+            .as_ref()
+            .is_some_and(|bound| bound.waker.take_pending())
+        {
+            ready.woken = true;
         }
         Ok(ready)
     }

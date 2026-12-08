@@ -35,4 +35,5 @@ pub struct Ready {
     pub input: bool,
     pub output: bool,
     pub writable: bool,
+    pub woken: bool,
 }

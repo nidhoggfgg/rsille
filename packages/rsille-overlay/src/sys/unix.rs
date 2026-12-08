@@ -6,7 +6,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::{ffi::OsStrExt, net::UnixDatagram},
     },
     path::Path,
@@ -147,11 +147,96 @@ impl Drop for Child {
     }
 }
 
+pub struct WakeHandle {
+    write: OwnedFd,
+}
+
+impl WakeHandle {
+    pub fn signal(&self) {
+        let byte = [1u8];
+        loop {
+            let n = unsafe { libc::write(self.write.as_raw_fd(), byte.as_ptr().cast(), 1) };
+            if n >= 0 {
+                break;
+            }
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => continue,
+                // EAGAIN/EWOULDBLOCK means the pipe already has unread bytes,
+                // so poll() is guaranteed to wake up.
+                _ => break,
+            }
+        }
+    }
+}
+
+struct WakePipe {
+    // Dropped before `read` so the bound `WakeHandle` is removed under the
+    // waker's mutex before the read end closes, preventing EPIPE/SIGPIPE.
+    _binding: crate::waker::WakeBinding,
+    waker: crate::SessionWaker,
+    read: OwnedFd,
+}
+
+impl WakePipe {
+    fn new(waker: &crate::SessionWaker) -> io::Result<Self> {
+        let (read, write) = nonblocking_cloexec_pipe()?;
+        let binding = waker.bind(WakeHandle { write });
+        Ok(Self {
+            _binding: binding,
+            waker: waker.clone(),
+            read,
+        })
+    }
+
+    fn fd(&self) -> i32 {
+        self.read.as_raw_fd()
+    }
+
+    fn drain(&self) {
+        let mut buf = [0u8; 64];
+        loop {
+            let n =
+                unsafe { libc::read(self.read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n > 0 {
+                continue;
+            }
+            if n == 0 {
+                break;
+            }
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => continue,
+                _ => break,
+            }
+        }
+        self.waker.clear_pending();
+    }
+}
+
+fn nonblocking_cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [-1 as libc::c_int; 2];
+    check(unsafe { libc::pipe(fds.as_mut_ptr()) })?;
+    let read = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let write = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+        let fd_flags = check(unsafe { libc::fcntl(fd, libc::F_GETFD) })?;
+        check(unsafe { libc::fcntl(fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC) })?;
+        let fl_flags = check(unsafe { libc::fcntl(fd, libc::F_GETFL) })?;
+        check(unsafe { libc::fcntl(fd, libc::F_SETFL, fl_flags | libc::O_NONBLOCK) })?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Defense in depth alongside WakePipe's drop order.
+        let _ = unsafe { libc::fcntl(write.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) };
+    }
+    Ok((read, write))
+}
+
 /// A child running on a pseudo terminal.
 pub struct Pty {
     // Dropped before the child: the hangup comes first.
     master: File,
     child: Child,
+    wake: Option<WakePipe>,
     #[cfg(target_os = "macos")]
     slave_rdev: Option<u32>,
     #[cfg(target_os = "linux")]
@@ -253,6 +338,7 @@ impl Pty {
         Ok(Self {
             master,
             child,
+            wake: None,
             #[cfg(target_os = "macos")]
             slave_rdev,
             #[cfg(target_os = "linux")]
@@ -260,13 +346,19 @@ impl Pty {
         })
     }
 
+    pub fn attach_waker(&mut self, waker: &crate::SessionWaker) -> io::Result<()> {
+        self.wake = Some(WakePipe::new(waker)?);
+        Ok(())
+    }
+
     pub fn resize(&mut self, size: Size) -> io::Result<()> {
         let s = to_winsize(size);
         check(unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &s) }).map(drop)
     }
 
-    /// Wait until child output, room for input to the child (when `writing`)
-    /// or terminal input (when `reading`) is available, or the timeout passes.
+    /// Wait until child output, room for input to the child (when `writing`),
+    /// terminal input (when `reading`), or an external wake is available, or
+    /// the timeout passes.
     pub fn poll(&mut self, reading: bool, writing: bool, timeout: Duration) -> io::Result<Ready> {
         let mut fds = [
             libc::pollfd {
@@ -279,18 +371,31 @@ impl Pty {
                 events: libc::POLLIN | if writing { libc::POLLOUT } else { 0 },
                 revents: 0,
             },
+            libc::pollfd {
+                fd: self.wake.as_ref().map_or(-1, WakePipe::fd),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
+        let nfds: libc::nfds_t = if self.wake.is_some() { 3 } else { 2 };
         let ms = timeout.as_nanos().div_ceil(1_000_000).min(i32::MAX as u128) as i32;
-        if let Err(e) = check(unsafe { libc::poll(fds.as_mut_ptr(), 2, ms) }) {
+        if let Err(e) = check(unsafe { libc::poll(fds.as_mut_ptr(), nfds, ms) }) {
             if e.kind() == io::ErrorKind::Interrupted {
                 return Ok(Ready::default());
             }
             return Err(e);
         }
+        let woken = self.wake.is_some() && fds[2].revents & libc::POLLIN != 0;
+        if woken {
+            if let Some(wake) = &self.wake {
+                wake.drain();
+            }
+        }
         Ok(Ready {
             output: fds[1].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0,
             writable: fds[1].revents & libc::POLLOUT != 0,
             input: fds[0].revents != 0,
+            woken,
         })
     }
 
@@ -762,5 +867,113 @@ mod tests {
                 "--resume".to_owned(),
             ])
         );
+    }
+
+    fn poll_readable(fd: i32, timeout_ms: i32) -> bool {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let n = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        assert!(n >= 0, "poll failed: {}", io::Error::last_os_error());
+        n > 0 && (pfd.revents & libc::POLLIN != 0)
+    }
+
+    #[test]
+    fn nonblocking_cloexec_pipe_sets_expected_flags() {
+        let (read, write) = nonblocking_cloexec_pipe().unwrap();
+        for fd in [read.as_raw_fd(), write.as_raw_fd()] {
+            let fd_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert!(fd_flags >= 0);
+            assert_ne!(fd_flags & libc::FD_CLOEXEC, 0);
+            let fl_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+            assert!(fl_flags >= 0);
+            assert_ne!(fl_flags & libc::O_NONBLOCK, 0);
+        }
+    }
+
+    #[test]
+    fn wake_pipe_delivers_pre_bind_post_bind_and_coalesced_flood_wakes() {
+        use std::{
+            sync::{
+                atomic::{AtomicBool, Ordering},
+                Arc,
+            },
+            thread,
+            time::Instant,
+        };
+
+        // Pre-bind wake is remembered and immediately readable once attached.
+        let waker = crate::SessionWaker::new();
+        waker.wake();
+        assert!(waker.is_pending());
+        let pipe = WakePipe::new(&waker).unwrap();
+        assert!(poll_readable(pipe.fd(), 0));
+        pipe.drain();
+        assert!(!poll_readable(pipe.fd(), 0));
+        assert!(!waker.is_pending());
+
+        // Cross-thread wake interrupts a long poll quickly.
+        let bg = waker.clone();
+        let started = Instant::now();
+        let handle = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(10));
+            bg.wake();
+        });
+        assert!(poll_readable(pipe.fd(), 500));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(150),
+            "poll took too long to wake: {elapsed:?}"
+        );
+        pipe.drain();
+        assert!(!poll_readable(pipe.fd(), 0));
+        handle.join().unwrap();
+
+        // Flooding wake() beyond OS pipe buffer must never block (handles EAGAIN)
+        // and a single drain() empties the pipe completely.
+        for _ in 0..100_000 {
+            waker.wake();
+        }
+        assert!(poll_readable(pipe.fd(), 0));
+        pipe.drain();
+        assert!(!poll_readable(pipe.fd(), 0));
+        assert!(!waker.is_pending());
+
+        // Dropping an older WakePipe after re-binding must not clobber the newer one.
+        let newer = WakePipe::new(&waker).unwrap();
+        drop(pipe);
+        waker.wake();
+        assert!(poll_readable(newer.fd(), 0));
+        newer.drain();
+        assert!(!waker.is_pending());
+
+        // Concurrent wake() calls during drop must never block or trigger SIGPIPE.
+        let stop = Arc::new(AtomicBool::new(false));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let w = waker.clone();
+                let s = Arc::clone(&stop);
+                thread::spawn(move || {
+                    while !s.load(Ordering::Relaxed) {
+                        w.wake();
+                    }
+                })
+            })
+            .collect();
+        thread::sleep(Duration::from_millis(5));
+        drop(newer);
+        thread::sleep(Duration::from_millis(5));
+        stop.store(true, Ordering::Relaxed);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        // Any wake after unbind stays pending for a future session.
+        assert!(waker.is_pending());
+        let rebound = WakePipe::new(&waker).unwrap();
+        assert!(poll_readable(rebound.fd(), 0));
+        rebound.drain();
+        assert!(!waker.is_pending());
     }
 }

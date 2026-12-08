@@ -4,7 +4,9 @@
 //! and reads its output into a terminal emulator.
 #![cfg(unix)]
 
-use rsille_overlay::{AltScreenText, Anchor, ScreenSupport, Session, ShellEvent, WidgetOverlay};
+use rsille_overlay::{
+    AltScreenText, Anchor, ScreenSupport, Session, SessionWaker, ShellEvent, WidgetOverlay,
+};
 use rsille_tui::prelude::{button, label, row, App, Widget};
 use std::{
     ffi::CString,
@@ -433,6 +435,264 @@ fn session_child() {
             .mouse(true)
             .run_with_input(WidgetOverlay::new(app, (7, 1)), rx)
             .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "waker-latency" {
+        use rsille_overlay::{Context, Overlay};
+        use rsille_render::area::Area;
+        use std::sync::{mpsc, Arc, Mutex};
+
+        struct WakerLatencyOverlay {
+            label: Arc<Mutex<String>>,
+            drawn: mpsc::Sender<String>,
+            output: mpsc::Sender<String>,
+            last_drawn: String,
+            painted: Option<Area>,
+        }
+        impl Overlay for WakerLatencyOverlay {
+            fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
+                let current = self.label.lock().unwrap().clone();
+                if current != self.last_drawn || self.painted.is_none() {
+                    self.hide(cx, out);
+                    let tag = format!("[{current}]");
+                    write!(out, "\x1b[1;1H{tag}")?;
+                    self.painted = Some(Area::new((0, 0).into(), (tag.len() as u16, 1).into()));
+                    if current != self.last_drawn {
+                        self.last_drawn = current.clone();
+                        let _ = self.drawn.send(current);
+                    }
+                }
+                Ok(())
+            }
+            fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+                if let Some(area) = self.painted.take() {
+                    cx.erase(area, out);
+                }
+            }
+            fn output(&mut self, bytes: &[u8], _cx: &mut Context<'_>) {
+                let _ = self
+                    .output
+                    .send(String::from_utf8_lossy(bytes).into_owned());
+            }
+        }
+
+        let waker = SessionWaker::new();
+        let label = Arc::new(Mutex::new("INIT".to_owned()));
+        let (drawn_tx, drawn_rx) = mpsc::channel();
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+
+        let bg_waker = waker.clone();
+        let bg_label = Arc::clone(&label);
+        let bg = std::thread::spawn(move || {
+            while drawn_rx.recv_timeout(Duration::from_secs(5)).unwrap() != "INIT" {}
+            let mut seen = String::new();
+            while !seen.contains("READY") {
+                seen.push_str(&out_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            }
+            // Start mid-tick (TICK = 100ms) and run 5 sequential wake rounds.
+            std::thread::sleep(Duration::from_millis(15));
+            let mut total = Duration::ZERO;
+            let mut max = Duration::ZERO;
+            for round in 1..=5 {
+                let tag = format!("WAKE-{round}");
+                let start = Instant::now();
+                *bg_label.lock().unwrap() = tag.clone();
+                bg_waker.wake();
+                while drawn_rx.recv_timeout(Duration::from_secs(5)).unwrap() != tag {}
+                let elapsed = start.elapsed();
+                total += elapsed;
+                max = max.max(elapsed);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let summary = format!("OK:{}:{}", total.as_millis(), max.as_millis());
+            *bg_label.lock().unwrap() = summary;
+            bg_waker.wake();
+        });
+
+        let status = Session::new()
+            .waker(waker)
+            .command([
+                "/bin/sh",
+                "-c",
+                "stty -echo; printf '\\033[3;1HREADY'; read -r done",
+            ])
+            .run(WakerLatencyOverlay {
+                label,
+                drawn: drawn_tx,
+                output: out_tx,
+                last_drawn: String::new(),
+                painted: None,
+            })
+            .unwrap();
+        bg.join().unwrap();
+        std::process::exit(status);
+    }
+    if mode == "waker-deferred" {
+        use rsille_overlay::{Context, Overlay};
+        use rsille_render::area::Area;
+        use std::sync::{mpsc, Arc, Mutex};
+
+        struct DeferredWakerOverlay {
+            label: Arc<Mutex<String>>,
+            output: mpsc::Sender<String>,
+            painted: Option<Area>,
+        }
+        impl Overlay for DeferredWakerOverlay {
+            fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
+                self.hide(cx, out);
+                let current = self.label.lock().unwrap().clone();
+                let tag = format!("[W:{current}]");
+                write!(out, "\x1b[1;1H{tag}")?;
+                self.painted = Some(Area::new((0, 0).into(), (tag.len() as u16, 1).into()));
+                Ok(())
+            }
+            fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+                if let Some(area) = self.painted.take() {
+                    cx.erase(area, out);
+                }
+            }
+            fn output(&mut self, bytes: &[u8], _cx: &mut Context<'_>) {
+                let _ = self
+                    .output
+                    .send(String::from_utf8_lossy(bytes).into_owned());
+            }
+        }
+
+        let waker = SessionWaker::new();
+        let label = Arc::new(Mutex::new("PRE".to_owned()));
+        // Calling wake() before Session::run() must not be lost.
+        waker.wake();
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        let bg_waker = waker.clone();
+        let bg_label = Arc::clone(&label);
+        let bg = std::thread::spawn(move || {
+            let mut seen = String::new();
+            while !seen.contains("sync-open") {
+                seen.push_str(&out_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            *bg_label.lock().unwrap() = "SYNC".to_owned();
+            bg_waker.wake();
+
+            while !seen.contains("alt-open") {
+                seen.push_str(&out_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            *bg_label.lock().unwrap() = "ALT".to_owned();
+            bg_waker.wake();
+        });
+
+        let child = r#"
+            stty -echo
+            printf '\033[3;1Hready'
+            read -r step1
+            printf '\033[?2026h\033[3;1Hsync-open'
+            read -r step2
+            printf '\033[3;1Hsync-closed\033[?2026l'
+            read -r step3
+            printf '\033[?1049h\033[3;1Halt-open'
+            read -r step4
+            printf '\033[?1049l\033[3;1Hprimary-again'
+            read -r step5
+        "#;
+        let status = Session::new()
+            .waker(waker)
+            .command(["/bin/sh", "-c", child])
+            .run(DeferredWakerOverlay {
+                label,
+                output: out_tx,
+                painted: None,
+            })
+            .unwrap();
+        bg.join().unwrap();
+        std::process::exit(status);
+    }
+    if mode == "waker-input" {
+        use rsille_overlay::{Context, Overlay};
+        use rsille_render::area::Area;
+        use std::sync::{mpsc, Arc, Mutex};
+
+        struct WakerInputOverlay {
+            label: Arc<Mutex<String>>,
+            output: mpsc::Sender<String>,
+            painted: Option<Area>,
+        }
+        impl Overlay for WakerInputOverlay {
+            fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
+                self.hide(cx, out);
+                let current = self.label.lock().unwrap().clone();
+                let tag = format!("[{current}]");
+                write!(out, "\x1b[1;1H{tag}")?;
+                self.painted = Some(Area::new((0, 0).into(), (tag.len() as u16, 1).into()));
+                Ok(())
+            }
+            fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+                if let Some(area) = self.painted.take() {
+                    cx.erase(area, out);
+                }
+            }
+            fn output(&mut self, bytes: &[u8], _cx: &mut Context<'_>) {
+                let _ = self
+                    .output
+                    .send(String::from_utf8_lossy(bytes).into_owned());
+            }
+        }
+
+        let waker = SessionWaker::new();
+        let label = Arc::new(Mutex::new("WAIT".to_owned()));
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        let (input_tx, input_rx) = mpsc::channel();
+
+        let bg_waker = waker.clone();
+        let bg_label = Arc::clone(&label);
+        let bg = std::thread::spawn(move || {
+            let mut seen = String::new();
+            while !seen.contains("READY") {
+                seen.push_str(&out_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+            }
+            std::thread::sleep(Duration::from_millis(15));
+            let mut total = Duration::ZERO;
+            for round in 1..=4 {
+                let start = Instant::now();
+                input_tx
+                    .send(format!("ping-{round}\n").into_bytes())
+                    .unwrap();
+                bg_waker.wake();
+                let expected = format!("<ping-{round}>");
+                while !seen.contains(&expected) {
+                    seen.push_str(&out_rx.recv_timeout(Duration::from_secs(5)).unwrap());
+                }
+                total += start.elapsed();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            *bg_label.lock().unwrap() = format!("INPUT_OK:{}", total.as_millis());
+            bg_waker.wake();
+        });
+
+        let child = r#"
+            stty -echo
+            printf '\033[3;1HREADY\n'
+            i=0
+            while [ "$i" -lt 4 ]; do
+                IFS= read -r line || exit 1
+                printf '<%s>\n' "$line"
+                i=$((i + 1))
+            done
+            read -r done
+        "#;
+        let status = Session::new()
+            .waker(waker)
+            .command(["/bin/sh", "-c", child])
+            .run_with_input(
+                WakerInputOverlay {
+                    label,
+                    output: out_tx,
+                    painted: None,
+                },
+                input_rx,
+            )
+            .unwrap();
+        bg.join().unwrap();
         std::process::exit(status);
     }
     // Shows "<status> <command line>" for the last command.
@@ -1174,5 +1434,97 @@ fn zsh_hooks_coexist_with_session_env_and_custom_zdotdir() {
     term.wait_for("custom ZDOTDIR restored", |s| s.contains("ZDOT_OK"));
 
     term.send(b"exit\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn session_waker_wakes_idle_overlay_without_waiting_for_tick() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("waker-latency", "/bin/sh", home.path());
+    term.wait_for("waker latency summary", |s| {
+        s.contains("[OK:") && s.contains(']')
+    });
+    let contents = term.contents();
+    let start = contents.find("[OK:").unwrap() + "[OK:".len();
+    let end = contents[start..].find(']').unwrap() + start;
+    let mut parts = contents[start..end].split(':');
+    let total_ms: u64 = parts.next().unwrap().parse().unwrap();
+    let max_ms: u64 = parts.next().unwrap().parse().unwrap();
+    // Without SessionWaker, 5 sequential rounds spaced by 10ms across 100ms
+    // ticks would accumulate ~445ms total wait time.
+    assert!(
+        total_ms < 100 && max_ms < 50,
+        "external wakes were too slow (total={total_ms}ms, max={max_ms}ms):\n{contents}"
+    );
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn session_waker_preserves_pre_run_and_deferred_wakes_across_sync_and_unsupported_alt_screen() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("waker-deferred", "/bin/sh", home.path());
+    term.wait_for("pre-run wake initial frame", |s| {
+        s.contains("ready") && s.contains("[W:PRE]")
+    });
+
+    // Open synchronized update (?2026h): wake fires while !boundary.can_draw().
+    term.send(b"\r");
+    term.wait_for("sync-open marker", |s| s.contains("sync-open"));
+    std::thread::sleep(Duration::from_millis(40));
+    term.pump();
+    assert!(
+        !term.contents().contains("[W:SYNC]"),
+        "overlay must not draw while ?2026h is open:\n{}",
+        term.contents()
+    );
+
+    // Closing ?2026l must deliver the deferred wake without losing it.
+    term.send(b"\r");
+    term.wait_for("deferred wake drawn after ?2026l", |s| {
+        s.contains("sync-closed") && s.contains("[W:SYNC]")
+    });
+
+    // Enter disallowed alternate screen: wake fires while Unsupported.
+    term.send(b"\r");
+    term.wait_for("unsupported alt screen hides overlay", |s| {
+        s.contains("alt-open") && !s.contains("[W:")
+    });
+    std::thread::sleep(Duration::from_millis(40));
+    term.pump();
+    assert!(
+        !term.contents().contains("[W:"),
+        "overlay must stay hidden on unsupported alt screen:\n{}",
+        term.contents()
+    );
+
+    // Leaving alternate screen must deliver the deferred wake immediately on return.
+    term.send(b"\r");
+    term.wait_for("deferred wake drawn after leaving alt screen", |s| {
+        s.contains("primary-again") && s.contains("[W:ALT]")
+    });
+
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn session_waker_forwards_run_with_input_without_tick_delay() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("waker-input", "/bin/sh", home.path());
+    term.wait_for("forwarded input latency summary", |s| {
+        s.contains("[INPUT_OK:") && s.contains("<ping-4>")
+    });
+    let contents = term.contents();
+    let start = contents.find("[INPUT_OK:").unwrap() + "[INPUT_OK:".len();
+    let end = contents[start..].find(']').unwrap() + start;
+    let total_ms: u64 = contents[start..end].parse().unwrap();
+    // Without SessionWaker, 4 sequential run_with_input messages spaced by 10ms
+    // across 100ms ticks would take ~350-400ms.
+    assert!(
+        total_ms < 150,
+        "4 run_with_input + wake round-trips took {total_ms}ms:\n{contents}"
+    );
+    term.send(b"\r");
     assert_eq!(term.exit_status(), 0);
 }

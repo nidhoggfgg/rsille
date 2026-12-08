@@ -167,6 +167,45 @@ fn screen_support(
     }
 }
 
+fn can_wake_draw(
+    browsing: bool,
+    batch_empty: bool,
+    prioritize_child: bool,
+    pending_empty: bool,
+    can_draw: bool,
+    supported: bool,
+) -> bool {
+    !browsing && batch_empty && (!prioritize_child || pending_empty) && can_draw && supported
+}
+
+#[allow(clippy::too_many_arguments)]
+fn should_draw(
+    browsing: bool,
+    end_can_draw: bool,
+    prioritize_child: bool,
+    batch_len: usize,
+    batch_cap: usize,
+    pending_empty: bool,
+    end_supported: bool,
+    screen_selected: bool,
+    tick: bool,
+    woken: bool,
+    external_woken: bool,
+    alternate: bool,
+    alt_text_active: bool,
+    alt_repaint_pending: bool,
+) -> bool {
+    !browsing
+        && end_can_draw
+        && (!prioritize_child || (batch_len == 0 && pending_empty))
+        && end_supported
+        && !screen_selected
+        && (tick
+            || (woken && batch_len == 0)
+            || ((!alternate || alt_text_active || alt_repaint_pending || external_woken)
+                && batch_len < batch_cap))
+}
+
 fn measured_pixels() -> Option<CellPixels> {
     CellPixels::from_terminal().and_then(|p| CellPixels::resolve(Some(p)).ok())
 }
@@ -269,6 +308,9 @@ pub fn run<O: Overlay + ?Sized>(
     let mut pty = Pty::spawn(&spawn, hooks.as_mut(), &mode)?;
     #[cfg(windows)]
     let mut pty = Pty::spawn(&spawn)?;
+    if let Some(waker) = &options.waker {
+        pty.attach_waker(waker)?;
+    }
     #[cfg(unix)]
     let has_hooks = hooks.is_some();
     #[cfg(windows)]
@@ -349,6 +391,7 @@ pub fn run<O: Overlay + ?Sized>(
     let mut boundary = Boundary::default();
     let mut current_support = ScreenSupport::Primary;
     let mut alt_repaint_pending = false;
+    let mut external_woken = false;
     let mut child_eof = false;
     loop {
         let now = Instant::now();
@@ -441,16 +484,16 @@ pub fn run<O: Overlay + ?Sized>(
             history.present(&mut out, screen.as_ref())?;
             out.write_all(b"\x1b[?2026l")?;
         }
-        let mut wake = None;
-        if !browsing
-            && batch.is_empty()
-            && (!prioritize_child || pending.is_empty())
-            && boundary.can_draw()
-            && current_support.is_supported()
-        {
-            wake = overlay.wake_at(now);
-        }
-        let woken = wake.is_some_and(|w| now >= w);
+        let can_wake = can_wake_draw(
+            browsing,
+            batch.is_empty(),
+            prioritize_child,
+            pending.is_empty(),
+            boundary.can_draw(),
+            current_support.is_supported(),
+        );
+        let mut wake = if can_wake { overlay.wake_at(now) } else { None };
+        let woken = wake.is_some_and(|w| now >= w) || (external_woken && can_wake);
         if tick || woken || due.is_some_and(|d| now >= d) || batch.len() == CAP {
             let start = boundary.can_draw();
             let was_sync = boundary.synchronized();
@@ -606,16 +649,22 @@ pub fn run<O: Overlay + ?Sized>(
             // During a flood, cap repaints at the tick rate.
             let alt_text_active = !shared && boundary.alternate && end_support.is_supported();
             let browsing = history.as_ref().is_some_and(History::browsing);
-            if !browsing
-                && end
-                && (!prioritize_child || (batch.is_empty() && pending.is_empty()))
-                && end_support.is_supported()
-                && !boundary.screen_selected
-                && (tick
-                    || (woken && batch.is_empty())
-                    || ((!boundary.alternate || alt_text_active || alt_repaint_pending)
-                        && batch.len() < CAP))
-            {
+            if should_draw(
+                browsing,
+                end,
+                prioritize_child,
+                batch.len(),
+                CAP,
+                pending.is_empty(),
+                end_support.is_supported(),
+                boundary.screen_selected,
+                tick,
+                woken,
+                external_woken,
+                boundary.alternate,
+                alt_text_active,
+                alt_repaint_pending,
+            ) {
                 overlay.draw(
                     &mut cx!(
                         now,
@@ -632,6 +681,7 @@ pub fn run<O: Overlay + ?Sized>(
                     }
                 }
                 alt_repaint_pending = false;
+                external_woken = false;
             }
             // Keep a scroll or synchronized editor clear and its placement repair
             // in the same presentation. A new video frame still waits for idle I/O.
@@ -682,18 +732,30 @@ pub fn run<O: Overlay + ?Sized>(
             batch.clear();
             due = None;
             wake = None;
-            if !browsing
-                && (!prioritize_child || pending.is_empty())
-                && boundary.can_draw()
-                && current_support.is_supported()
-            {
-                wake = overlay.wake_at(Instant::now());
+            if can_wake_draw(
+                browsing,
+                true,
+                prioritize_child,
+                pending.is_empty(),
+                boundary.can_draw(),
+                current_support.is_supported(),
+            ) {
+                wake = if external_woken {
+                    Some(Instant::now())
+                } else {
+                    overlay.wake_at(Instant::now())
+                };
             }
         }
         out.flush()?;
         if pending.is_empty() {
-            if let Some(bytes) = widget_input.as_ref().and_then(|rx| rx.try_recv().ok()) {
-                pending.extend(bytes);
+            if let Some(rx) = widget_input.as_ref() {
+                while pending.is_empty() {
+                    let Ok(bytes) = rx.try_recv() else {
+                        break;
+                    };
+                    pending.extend(bytes);
+                }
                 if browsing && !pending.is_empty() {
                     continue;
                 }
@@ -707,6 +769,9 @@ pub fn run<O: Overlay + ?Sized>(
             .fold(next_tick, Instant::min)
             .saturating_duration_since(Instant::now());
         let ready = pty.poll(reading, !reading, timeout)?;
+        if ready.woken {
+            external_woken = true;
+        }
         if ready.output {
             let room = output.len().min(CAP - batch.len());
             match pty.read_output(&mut output[..room]) {
@@ -1454,5 +1519,39 @@ mod tests {
             let err = invalid.run(Noop).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[test]
+    fn external_woken_respects_draw_guards_and_triggers_when_safe() {
+        // Idle supported primary screen allows immediate external wake draw.
+        assert!(can_wake_draw(false, true, false, true, true, true));
+        assert!(should_draw(
+            false, true, false, 0, 64, true, true, false, false, true, true, false, false, false
+        ));
+
+        // Non-empty batch, open escape/sync (!can_draw), history browsing,
+        // Unsupported screen, or prioritize_child with pending input defer wake draws.
+        assert!(!can_wake_draw(false, false, false, true, true, true));
+        assert!(!can_wake_draw(false, true, false, true, false, true));
+        assert!(!can_wake_draw(true, true, false, true, true, true));
+        assert!(!can_wake_draw(false, true, false, true, true, false));
+        assert!(!can_wake_draw(false, true, true, false, true, true));
+
+        // Screen switch defers draw so external_woken stays set for the next iteration.
+        assert!(!should_draw(
+            false, true, false, 10, 64, true, true, true, false, false, true, false, false, false
+        ));
+        // prioritize_child defers draw while a child output batch is being forwarded.
+        assert!(!should_draw(
+            false, true, true, 10, 64, true, true, false, false, false, true, false, false, false
+        ));
+        // Kitty alternate screen draws on non-full batch when external_woken is set.
+        assert!(should_draw(
+            false, true, false, 10, 64, true, true, false, false, false, true, true, false, false
+        ));
+        // Without external_woken/tick/alt_repaint_pending, Kitty alt screen skips non-empty batch draw.
+        assert!(!should_draw(
+            false, true, false, 10, 64, true, true, false, false, false, false, true, false, false
+        ));
     }
 }

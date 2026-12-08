@@ -50,6 +50,7 @@ mod shell;
 mod stack;
 #[cfg(any(unix, windows))]
 mod sys;
+mod waker;
 mod widgets;
 
 pub use mouse::MouseKind;
@@ -57,6 +58,7 @@ pub use rsille_render::raster_output::{CellPixels, InlineRasterSession, RasterBa
 pub use screen::Screen;
 pub use stack::Stack;
 pub use vt100;
+pub use waker::SessionWaker;
 pub use widgets::{Anchor, WidgetOverlay};
 
 use rsille_render::area::Area;
@@ -459,6 +461,7 @@ pub struct Session {
     pub(crate) prompt_bottom_margin: u16,
     pub(crate) detach_key: Option<u8>,
     pub(crate) name: String,
+    pub(crate) waker: Option<SessionWaker>,
 }
 
 impl Default for Session {
@@ -485,6 +488,7 @@ impl Session {
             prompt_bottom_margin: 0,
             detach_key: Some(0x1d),
             name: "rsille-overlay".into(),
+            waker: None,
         }
     }
 
@@ -626,6 +630,14 @@ impl Session {
     /// The prefix of error messages printed by the child process.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+
+    /// Bind a cross-thread [`SessionWaker`] to wake this session's event loop
+    /// immediately from background threads instead of waiting for the 100 ms
+    /// tick.
+    pub fn waker(mut self, waker: SessionWaker) -> Self {
+        self.waker = Some(waker);
         self
     }
 
