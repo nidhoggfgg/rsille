@@ -161,6 +161,161 @@ fn session_child() {
             .unwrap();
         std::process::exit(status);
     }
+    if mode == "input-intercept" || mode == "input-intercept-history" {
+        use rsille_overlay::{
+            crossterm::event::{KeyCode, KeyEventKind, KeyModifiers},
+            Context, InputChunk, InputContext, Overlay,
+        };
+        use rsille_render::area::Area;
+
+        struct InterceptProbe {
+            painted: Option<Area>,
+            focused: bool,
+            focus_resets: u32,
+            paste_chunks: u32,
+            keys: String,
+            last_fg: String,
+            swallow_alt_e_release: bool,
+        }
+        impl InterceptProbe {
+            fn new() -> Self {
+                Self {
+                    painted: None,
+                    focused: false,
+                    focus_resets: 0,
+                    paste_chunks: 0,
+                    keys: String::new(),
+                    last_fg: String::new(),
+                    swallow_alt_e_release: false,
+                }
+            }
+        }
+        impl Overlay for InterceptProbe {
+            fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
+                self.hide(cx, out);
+                let tag = format!(
+                    "[F:{} R:{} FG:{} P:{} K:{}]",
+                    u8::from(self.focused),
+                    self.focus_resets,
+                    if self.last_fg.is_empty() {
+                        cx.foreground.unwrap_or("none")
+                    } else {
+                        self.last_fg.as_str()
+                    },
+                    self.paste_chunks,
+                    self.keys
+                );
+                write!(out, "\x1b[1;1H{tag}")?;
+                self.painted = Some(Area::new((0, 0).into(), (tag.len() as u16, 1).into()));
+                Ok(())
+            }
+            fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+                if let Some(area) = self.painted.take() {
+                    cx.erase(area, out);
+                }
+            }
+            fn intercept_input(
+                &mut self,
+                input: InputChunk<'_>,
+                cx: &InputContext<'_>,
+                forward: &mut Vec<u8>,
+            ) {
+                if cx.in_paste {
+                    self.paste_chunks += 1;
+                    forward.extend_from_slice(input.raw);
+                    return;
+                }
+                if let Some(key) = input.key {
+                    let is_alt_e = matches!(key.code, KeyCode::Char('e' | 'E'))
+                        && key.modifiers.contains(KeyModifiers::ALT);
+                    if is_alt_e {
+                        match key.kind {
+                            KeyEventKind::Press => {
+                                self.focused = !self.focused;
+                                self.last_fg = cx.foreground.unwrap_or("none").to_owned();
+                                self.swallow_alt_e_release = true;
+                                return;
+                            }
+                            KeyEventKind::Repeat | KeyEventKind::Release
+                                if self.swallow_alt_e_release || self.focused =>
+                            {
+                                if key.kind == KeyEventKind::Release {
+                                    self.swallow_alt_e_release = false;
+                                }
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if self.focused {
+                        if key.kind == KeyEventKind::Press {
+                            match key.code {
+                                KeyCode::Esc => {
+                                    self.focused = false;
+                                }
+                                KeyCode::Char(c) => {
+                                    self.keys.push(c);
+                                }
+                                KeyCode::Enter if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                    self.keys.push('E');
+                                }
+                                _ => {}
+                            }
+                        }
+                        return;
+                    }
+                } else if self.focused {
+                    return;
+                }
+                forward.extend_from_slice(input.raw);
+            }
+            fn focus_reset(&mut self) {
+                self.focused = false;
+                self.swallow_alt_e_release = false;
+                self.focus_resets += 1;
+            }
+        }
+
+        if mode == "input-intercept" {
+            let child = r#"
+                stty -echo
+                printf '\033[?1049h\033[4;1HREADY\n'
+                IFS= read -r step1
+                printf '%s' "$step1" > "$HOME/step1"
+                printf '\033[5;1HSTEP1_DONE\n'
+                IFS= read -r step2
+                printf '%s' "$step2" > "$HOME/step2"
+                printf '\033[6;1HSTEP2_DONE\n'
+                while [ ! -e "$HOME/spawn_cat" ]; do sleep 0.02; done
+                cat > "$HOME/cat_in"
+                printf '\033[7;1HAFTER_CAT\n'
+                IFS= read -r never
+            "#;
+            let status = Session::new()
+                .mouse(false)
+                .alt_screen_text(AltScreenText::allow(["sh"]))
+                .command(["/bin/sh", "-c", child])
+                .run(InterceptProbe::new())
+                .unwrap();
+            std::process::exit(status);
+        } else {
+            let child = r#"
+                stty -echo
+                i=1
+                while [ "$i" -le 30 ]; do printf 'row-%02d\n' "$i"; i=$((i+1)); done
+                printf 'live>'
+                IFS= read -r line
+                printf '<%s>\n' "$line"
+                IFS= read -r done
+            "#;
+            let status = Session::new()
+                .mouse(true)
+                .command(["/bin/sh", "-c", child])
+                .run(InterceptProbe::new())
+                .unwrap();
+            std::process::exit(status);
+        }
+    }
     if mode == "alt-text-mouse" || mode == "alt-text-deny-mouse" || mode == "kitty-only-mouse" {
         use rsille_overlay::{Context, MouseKind, Overlay, Pointer};
         use rsille_render::area::Area;
@@ -1850,4 +2005,117 @@ fn unsupported_alt_screen_restores_native_mouse_and_kitty_only_yields_to_child_m
     });
     term2.send(b"\r");
     assert_eq!(term2.exit_status(), 0);
+}
+
+#[test]
+fn input_intercept_handles_hotkeys_kitty_csiu_esc_timeout_paste_passthrough_and_focus_reset() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("input-intercept", "/bin/sh", home.path());
+    term.wait_for("ready on allowed alt screen", |s| {
+        s.contains("READY") && s.contains("[F:0 R:0 FG:sh P:0 K:]")
+    });
+
+    // 1. Single-read bracketed paste containing `\x1be`: must split into three
+    //    segments so `\x1be` inside paste does NOT trigger the Alt+E hotkey,
+    //    and exact bytes reach the child.
+    term.send(b"a\x1b[200~\x1be\x1b[201~b\r");
+    term.wait_for("step1 complete without toggling focus", |s| {
+        s.contains("STEP1_DONE") && s.contains("[F:0 R:0 FG:sh P:1 K:]")
+    });
+    assert_eq!(
+        std::fs::read(home.path().join("step1")).unwrap(),
+        b"a\x1b[200~\x1be\x1b[201~b"
+    );
+
+    // 2. Legacy Alt+E focuses immediately (redraws via input_consumed without wake_at).
+    term.send(b"\x1be");
+    term.wait_for("focused via legacy Alt+E", |s| {
+        s.contains("[F:1 R:0 FG:sh P:1 K:]")
+    });
+
+    // 3. While focused and swallowing all keys:
+    //    - plain `x`, split Kitty CSI u (`y` press + release), modifyOtherKeys Ctrl+Enter
+    //      are captured by overlay and never reach the child;
+    //    - DA1, DECRPM, OSC 11, FocusOut, and CPR pass straight through to the child.
+    term.send(b"x");
+    term.send(b"\x1b[121;1");
+    std::thread::sleep(Duration::from_millis(5));
+    term.send(b":1u\x1b[121;1:3u");
+    term.send(b"\x1b[27;5;13~");
+    let replies = b"\x1b[?62;4c\x1b[?2026;2$y\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b[O\x1b[12;34R";
+    term.send(replies);
+    term.wait_for("overlay captured keys while focused", |s| {
+        s.contains("[F:1 R:0 FG:sh P:1 K:xyE]")
+    });
+
+    // 4. Standalone ESC (lone 0x1b) waits for input_deadline (~25ms), then enters
+    //    intercept_input instead of leaking to pending -> closes focus cleanly!
+    term.send(b"\x1b");
+    term.wait_for("standalone ESC closed focus via intercept_input", |s| {
+        s.contains("[F:0 R:0 FG:sh P:1 K:xyE]")
+    });
+    term.send(b"\r");
+    term.wait_for("step2 finished", |s| s.contains("STEP2_DONE"));
+    assert_eq!(
+        std::fs::read(home.path().join("step2")).unwrap(),
+        replies,
+        "focused overlay must only let terminal query replies & focus reports reach child"
+    );
+
+    // 5. Re-focus via Kitty CSI u Press + Release (both consumed), then child spawns
+    //    unlisted `cat` (Full -> Unsupported): overlay hides and receives focus_reset(),
+    //    and `\x1behello` passes straight through to `cat`.
+    term.send(b"\x1b[101;3:1u\x1b[101;3:3u");
+    term.wait_for("focused via Kitty CSI u Alt+E", |s| {
+        s.contains("[F:1 R:0 FG:sh P:1 K:xyE]")
+    });
+    std::fs::write(home.path().join("spawn_cat"), "").unwrap();
+    term.wait_for("overlay hidden while unlisted cat runs", |s| {
+        !s.contains("[F:")
+    });
+    term.send(b"\x1behello\r\x04");
+    term.wait_for("overlay resumed with focus_reset after cat exit", |s| {
+        s.contains("AFTER_CAT") && s.contains("[F:0 R:1 FG:sh P:1 K:xyE]")
+    });
+    assert_eq!(
+        std::fs::read(home.path().join("cat_in")).unwrap(),
+        b"\x1behello\n"
+    );
+
+    // 6. Focus again via modifyOtherKeys Alt+E; detach_key (\x1d) still exits immediately
+    //    even while the overlay consumes every key.
+    term.send(b"\x1b[27;3;101~");
+    term.wait_for("focused via modifyOtherKeys Alt+E", |s| {
+        s.contains("[F:1 R:1 FG:sh P:1 K:xyE]")
+    });
+    term.send(b"\x1d");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn input_intercept_bypasses_history_browsing_and_resets_focus() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("input-intercept-history", "/bin/sh", home.path());
+    term.wait_for("live prompt and overlay", |s| {
+        s.contains("live>") && s.contains("[F:0 R:0")
+    });
+
+    // Focus overlay on primary screen.
+    term.send(b"\x1be");
+    term.wait_for("focused on primary screen", |s| s.contains("[F:1 R:0"));
+
+    // Scroll up into history browsing: hides overlay and triggers focus_reset().
+    term.send(b"\x1b[<64;2;3M");
+    term.wait_for("history view", |s| {
+        s.starts_with("row-17\n") && !s.contains("live>")
+    });
+
+    // Typing while browsing history bypasses intercept_input and returns live.
+    term.send(b"hello\r");
+    term.wait_for(
+        "returned live with focus reset and child received hello",
+        |s| s.contains("<hello>") && s.contains("[F:0 R:1"),
+    );
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
 }

@@ -41,6 +41,7 @@
 pub mod boundary;
 mod env;
 mod foreground;
+mod input;
 pub(crate) mod mouse;
 pub mod screen;
 #[cfg(any(unix, windows))]
@@ -53,6 +54,8 @@ mod sys;
 mod waker;
 mod widgets;
 
+pub use crossterm;
+pub use input::{InputChunk, InputContext};
 pub use mouse::MouseKind;
 pub use rsille_render::raster_output::{CellPixels, InlineRasterSession, RasterBackend};
 pub use screen::Screen;
@@ -406,6 +409,28 @@ pub trait Overlay {
     /// The child took over the mouse or switched screens. Drop drags and grabs.
     fn pointer_reset(&mut self) {}
 
+    /// Intercept and filter a single tokenized input unit before it is written
+    /// to the child. Append bytes that should continue to the child to
+    /// `forward`; appending nothing consumes the unit.
+    ///
+    /// Bypassed while the screen is [`ScreenSupport::Unsupported`] or while
+    /// browsing scrollback history, and never called for terminal query
+    /// responses, focus reports, or claimed mouse events. The default forwards
+    /// `input.raw` unchanged.
+    fn intercept_input(
+        &mut self,
+        input: InputChunk<'_>,
+        _cx: &InputContext<'_>,
+        forward: &mut Vec<u8>,
+    ) {
+        forward.extend_from_slice(input.raw);
+    }
+
+    /// Called when the current screen becomes [`ScreenSupport::Unsupported`] or
+    /// the session resets keyboard focus (for example entering scrollback
+    /// history), so overlays can release temporary keyboard focus.
+    fn focus_reset(&mut self) {}
+
     /// Input bytes just delivered to the child (keys, paste, unclaimed mouse).
     fn input(&mut self, _bytes: &[u8]) {}
 
@@ -470,6 +495,17 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     }
     fn pointer_reset(&mut self) {
         (**self).pointer_reset()
+    }
+    fn intercept_input(
+        &mut self,
+        input: InputChunk<'_>,
+        cx: &InputContext<'_>,
+        forward: &mut Vec<u8>,
+    ) {
+        (**self).intercept_input(input, cx, forward)
+    }
+    fn focus_reset(&mut self) {
+        (**self).focus_reset()
     }
     fn input(&mut self, bytes: &[u8]) {
         (**self).input(bytes)

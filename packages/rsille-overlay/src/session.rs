@@ -2,13 +2,15 @@
 mod history;
 use crate::{
     boundary::{Boundary, ChildModes},
-    mouse::{Buttons, Mouse, MouseModes},
+    input::{DecodedInput, InputDecoder},
+    mouse::{Buttons, MouseModes, Report},
     sys::{self, Pty, TerminalMode},
-    AltScreenText, Attach, CellPixels, Context, Graphics, InlineRasterSession, MouseSharing,
-    Overlay, Pointer, Screen, ScreenSupport, Session,
+    AltScreenText, Attach, CellPixels, Context, Graphics, InlineRasterSession, InputContext,
+    MouseSharing, Overlay, Pointer, Screen, ScreenSupport, Session,
 };
 use history::History;
 use std::{
+    collections::VecDeque,
     io::{self, Write},
     time::{Duration, Instant},
 };
@@ -450,7 +452,8 @@ pub fn run<O: Overlay + ?Sized>(
         }
     };
     let mut history = new_history(s);
-    let mut decoder = Mouse::default();
+    let mut decoder = InputDecoder::default();
+    let mut paste_forwarder = PasteForwarder::default();
     let mut buttons = Buttons::default();
     let mut input_deadline = None;
     let mut screen = if options.restore_text {
@@ -484,8 +487,9 @@ pub fn run<O: Overlay + ?Sized>(
     if capture_mouse {
         out.write_all(b"\x1b[?1006h\x1b[?1003h")?;
     }
-    let mut pending = std::collections::VecDeque::<u8>::new();
+    let mut pending = VecDeque::<u8>::new();
     let mut delivered = Vec::new();
+    let mut intercept_buf = Vec::new();
     let mut input = [0u8; 4096];
     let mut output = [0u8; 8192];
     #[cfg(unix)]
@@ -503,12 +507,56 @@ pub fn run<O: Overlay + ?Sized>(
     let mut current_support = ScreenSupport::Primary;
     let mut alt_repaint_pending = false;
     let mut external_woken = false;
+    let mut input_consumed = false;
     let mut child_eof = false;
     loop {
         let now = Instant::now();
         if input_deadline.is_some_and(|d| now >= d) {
-            decoder.flush(&mut pending);
             input_deadline = None;
+            if current_support.is_supported() {
+                foreground.refresh(&pty, now, false);
+                let alt_ok = !boundary.alternate || shared || alt_gate.allows(foreground.command());
+                if !alt_ok {
+                    due.get_or_insert(now);
+                }
+                let info = InputDispatch {
+                    alternate: boundary.alternate,
+                    support: current_support,
+                    foreground: foreground.command(),
+                    bypass_intercept: !alt_ok,
+                    cols: s.cols,
+                    rows: s.rows,
+                    pixels,
+                    mouse_encoding: outer_mouse.encoding(),
+                    share_mouse,
+                    child_mouse: boundary.mouse,
+                    can_history_scroll: !boundary.alternate
+                        && !boundary.child_mouse_tracking()
+                        && boundary.can_draw(),
+                };
+                decoder.flush(|ev| {
+                    dispatch_decoded_input(
+                        ev,
+                        &info,
+                        overlay,
+                        &mut buttons,
+                        &mut history,
+                        &mut paste_forwarder,
+                        &mut intercept_buf,
+                        &mut pending,
+                        &mut input_consumed,
+                    );
+                });
+            } else {
+                decoder.drain_raw_reset(|raw, in_paste| {
+                    if in_paste {
+                        paste_forwarder.on_payload(raw, &mut pending);
+                    } else {
+                        pending.extend(raw);
+                    }
+                });
+                paste_forwarder.flush_to_bypass(&mut pending);
+            }
         }
         #[cfg(unix)]
         if let Some(hooks) = &hooks {
@@ -588,6 +636,7 @@ pub fn run<O: Overlay + ?Sized>(
                 );
                 cursor_update(&mut out, &update, boundary.origin_mode())?;
                 overlay.pointer_reset();
+                overlay.focus_reset();
                 buttons = Buttons::default();
                 overlay.invalidate();
             }
@@ -604,7 +653,8 @@ pub fn run<O: Overlay + ?Sized>(
             current_support.is_supported(),
         );
         let mut wake = if can_wake { overlay.wake_at(now) } else { None };
-        let woken = wake.is_some_and(|w| now >= w) || (external_woken && can_wake);
+        let redraw_requested = external_woken || input_consumed;
+        let woken = wake.is_some_and(|w| now >= w) || (redraw_requested && can_wake);
         if tick || woken || due.is_some_and(|d| now >= d) || batch.len() == CAP {
             let start = boundary.can_draw();
             let was_sync = boundary.synchronized();
@@ -715,6 +765,18 @@ pub fn run<O: Overlay + ?Sized>(
                 end_lossless_restore,
             );
             current_support = end_support;
+            if was_support.is_supported() && !end_support.is_supported() {
+                overlay.focus_reset();
+                decoder.drain_raw_reset(|raw, in_paste| {
+                    if in_paste {
+                        paste_forwarder.on_payload(raw, &mut pending);
+                    } else {
+                        pending.extend(raw);
+                    }
+                });
+                paste_forwarder.flush_to_bypass(&mut pending);
+                input_deadline = None;
+            }
             let desired_mouse = desired_outer_mouse(
                 capture_mouse,
                 share_mouse,
@@ -733,12 +795,7 @@ pub fn run<O: Overlay + ?Sized>(
                 boundary.ready(),
                 &mut mouse_sync,
             );
-            if lost_mouse {
-                buttons = Buttons::default();
-                decoder.flush(&mut pending);
-                input_deadline = None;
-                overlay.pointer_reset();
-            } else if was_mouse_active && !shared && boundary.screen_selected {
+            if lost_mouse || (was_mouse_active && !shared && boundary.screen_selected) {
                 buttons = Buttons::default();
                 overlay.pointer_reset();
             }
@@ -784,7 +841,7 @@ pub fn run<O: Overlay + ?Sized>(
                 boundary.screen_selected,
                 tick,
                 woken,
-                external_woken,
+                redraw_requested,
                 boundary.alternate,
                 alt_text_active,
                 alt_repaint_pending,
@@ -800,12 +857,13 @@ pub fn run<O: Overlay + ?Sized>(
                     &mut sprite,
                 )?;
                 if let Some(keys) = overlay.take_edit_keys() {
-                    if pending.is_empty() && !decoder.has_partial_report() {
+                    if pending.is_empty() && !decoder.has_pending() && !decoder.in_paste() {
                         pending.extend(keys);
                     }
                 }
                 alt_repaint_pending = false;
                 external_woken = false;
+                input_consumed = false;
             }
             // Keep a scroll or synchronized editor clear and its placement repair
             // in the same presentation. A new video frame still waits for idle I/O.
@@ -867,7 +925,7 @@ pub fn run<O: Overlay + ?Sized>(
                 boundary.can_draw(),
                 current_support.is_supported(),
             ) {
-                wake = if external_woken {
+                wake = if external_woken || input_consumed {
                     Some(Instant::now())
                 } else {
                     overlay.wake_at(Instant::now())
@@ -947,81 +1005,42 @@ pub fn run<O: Overlay + ?Sized>(
             if options.detach_key.is_some_and(|key| bytes.contains(&key)) {
                 break;
             }
-            if outer_mouse.is_active() {
-                let (cols, rows) = (s.cols, s.rows);
-                let encoding = outer_mouse.encoding();
-                decoder.feed(bytes, &mut pending, |report, out| {
-                    let pointer = |col, row, pixel| Pointer {
-                        kind: report.kind(),
-                        col,
-                        row,
-                        pixel,
-                        button: report.button,
-                    };
-                    // ConPTY translates SGR cell reports into the child's input mode.
-                    let modes = if cfg!(windows) {
-                        MouseModes {
-                            tracking: 1003,
-                            encoding: 1006,
-                        }
-                    } else {
-                        boundary.mouse
-                    };
-                    let (col, row) = report.cell(encoding, (pixels.width, pixels.height));
-                    let pixel = (encoding == 1016).then_some((report.x, report.y));
-                    let p = pointer(col, row, pixel);
-                    if !boundary.alternate
+            if current_support.is_supported() {
+                let input_now = Instant::now();
+                foreground.refresh(&pty, input_now, false);
+                let alt_ok = !boundary.alternate || shared || alt_gate.allows(foreground.command());
+                if !alt_ok {
+                    due.get_or_insert(input_now);
+                }
+                let info = InputDispatch {
+                    alternate: boundary.alternate,
+                    support: current_support,
+                    foreground: foreground.command(),
+                    bypass_intercept: !alt_ok,
+                    cols: s.cols,
+                    rows: s.rows,
+                    pixels,
+                    mouse_encoding: outer_mouse.encoding(),
+                    share_mouse,
+                    child_mouse: boundary.mouse,
+                    can_history_scroll: !boundary.alternate
                         && !boundary.child_mouse_tracking()
-                        && boundary.can_draw()
-                    {
-                        if let Some(history) = &mut history {
-                            if report.is_wheel() {
-                                if !history.browsing() && overlay.captures_scroll(&p) {
-                                    overlay.pointer(p);
-                                } else if let Some(direction) = p.scroll() {
-                                    history.scroll(direction);
-                                }
-                                return;
-                            }
-                            if history.browsing() {
-                                return;
-                            }
-                        }
-                    }
-                    if share_mouse || cfg!(windows) {
-                        if report.is_wheel() {
-                            if overlay.captures_scroll(&p) {
-                                overlay.pointer(p);
-                            } else {
-                                overlay.pointer_passed(p);
-                                report.forward(modes, out);
-                            }
-                        } else {
-                            let hit = overlay.hit(&p);
-                            if buttons.overlay_owns(report, hit) {
-                                overlay.pointer(p);
-                            } else {
-                                if report.is_hover() {
-                                    overlay.pointer(p);
-                                } else {
-                                    overlay.pointer_passed(p);
-                                }
-                                report.forward(modes, out);
-                            }
-                        }
-                    } else if report.is_wheel() {
-                        if overlay.captures_scroll(&p) {
-                            overlay.pointer(p);
-                        }
-                    } else if report.is_hover() && (report.x > cols || report.y > rows) {
-                        overlay.pointer(pointer(report.x, report.y, None));
-                    } else if cols > 1 && rows > 0 {
-                        overlay.pointer(pointer(report.x.min(cols - 1), report.y.min(rows), None));
-                    }
+                        && boundary.can_draw(),
+                };
+                decoder.feed(bytes, outer_mouse.is_active(), |ev| {
+                    dispatch_decoded_input(
+                        ev,
+                        &info,
+                        overlay,
+                        &mut buttons,
+                        &mut history,
+                        &mut paste_forwarder,
+                        &mut intercept_buf,
+                        &mut pending,
+                        &mut input_consumed,
+                    );
                 });
-                input_deadline = decoder
-                    .has_partial_report()
-                    .then(|| Instant::now() + Duration::from_millis(100));
+                input_deadline = decoder.pending_timeout().map(|d| Instant::now() + d);
             } else {
                 pending.extend(bytes);
             }
@@ -1078,6 +1097,210 @@ pub fn run<O: Overlay + ?Sized>(
         pty.wait()
     } else {
         Ok(0)
+    }
+}
+
+#[derive(Default)]
+struct PasteForwarder {
+    start_deferred: bool,
+    child_open: bool,
+    saw_payload: bool,
+}
+
+impl PasteForwarder {
+    fn on_start(&mut self, raw: &[u8], bypass: bool, pending: &mut VecDeque<u8>) {
+        if bypass {
+            pending.extend(raw);
+            self.start_deferred = false;
+            self.child_open = true;
+            self.saw_payload = false;
+        } else {
+            self.start_deferred = true;
+            self.child_open = false;
+            self.saw_payload = false;
+        }
+    }
+
+    fn on_payload(&mut self, forwarded: &[u8], pending: &mut VecDeque<u8>) {
+        self.saw_payload = true;
+        if !forwarded.is_empty() {
+            if self.start_deferred {
+                pending.extend(b"\x1b[200~");
+                self.start_deferred = false;
+                self.child_open = true;
+            }
+            pending.extend(forwarded);
+        }
+    }
+
+    fn on_end(&mut self, raw: &[u8], bypass: bool, pending: &mut VecDeque<u8>) {
+        if self.child_open {
+            pending.extend(raw);
+        } else if self.start_deferred && (bypass || !self.saw_payload) {
+            pending.extend(b"\x1b[200~");
+            pending.extend(raw);
+        }
+        self.start_deferred = false;
+        self.child_open = false;
+        self.saw_payload = false;
+    }
+
+    fn flush_to_bypass(&mut self, pending: &mut VecDeque<u8>) {
+        if self.start_deferred {
+            pending.extend(b"\x1b[200~");
+        }
+        self.start_deferred = false;
+        self.child_open = false;
+        self.saw_payload = false;
+    }
+}
+
+struct InputDispatch<'a> {
+    alternate: bool,
+    support: ScreenSupport,
+    foreground: Option<&'a str>,
+    bypass_intercept: bool,
+    cols: u16,
+    rows: u16,
+    pixels: CellPixels,
+    mouse_encoding: u16,
+    share_mouse: bool,
+    child_mouse: MouseModes,
+    can_history_scroll: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_decoded_input<O: Overlay + ?Sized>(
+    event: DecodedInput<'_>,
+    info: &InputDispatch<'_>,
+    overlay: &mut O,
+    buttons: &mut Buttons,
+    history: &mut Option<History>,
+    paste: &mut PasteForwarder,
+    intercept_buf: &mut Vec<u8>,
+    pending: &mut VecDeque<u8>,
+    input_consumed: &mut bool,
+) {
+    let bypass = info.bypass_intercept
+        || !info.support.is_supported()
+        || history.as_ref().is_some_and(History::browsing);
+    match event {
+        DecodedInput::Mouse(report) => {
+            dispatch_mouse_report(report, info, overlay, buttons, history, pending);
+        }
+        DecodedInput::Passthrough(raw) => {
+            pending.extend(raw);
+        }
+        DecodedInput::PasteStart(raw) => {
+            paste.on_start(raw, bypass, pending);
+        }
+        DecodedInput::PasteEnd(raw) => {
+            paste.on_end(raw, bypass, pending);
+        }
+        DecodedInput::Chunk { chunk, in_paste } => {
+            if bypass {
+                if in_paste {
+                    paste.on_payload(chunk.raw, pending);
+                } else {
+                    pending.extend(chunk.raw);
+                }
+                return;
+            }
+            intercept_buf.clear();
+            let cx = InputContext {
+                alternate: info.alternate,
+                support: info.support,
+                foreground: info.foreground,
+                in_paste,
+            };
+            overlay.intercept_input(chunk, &cx, intercept_buf);
+            if intercept_buf.as_slice() != chunk.raw {
+                *input_consumed = true;
+            }
+            if in_paste {
+                paste.on_payload(intercept_buf, pending);
+            } else {
+                pending.extend(intercept_buf.iter().copied());
+            }
+        }
+    }
+}
+
+fn dispatch_mouse_report<O: Overlay + ?Sized>(
+    report: Report<'_>,
+    info: &InputDispatch<'_>,
+    overlay: &mut O,
+    buttons: &mut Buttons,
+    history: &mut Option<History>,
+    out: &mut VecDeque<u8>,
+) {
+    let pointer = |col, row, pixel| Pointer {
+        kind: report.kind(),
+        col,
+        row,
+        pixel,
+        button: report.button,
+    };
+    // ConPTY translates SGR cell reports into the child's input mode.
+    let modes = if cfg!(windows) {
+        MouseModes {
+            tracking: 1003,
+            encoding: 1006,
+        }
+    } else {
+        info.child_mouse
+    };
+    let (col, row) = report.cell(info.mouse_encoding, (info.pixels.width, info.pixels.height));
+    let pixel = (info.mouse_encoding == 1016).then_some((report.x, report.y));
+    let p = pointer(col, row, pixel);
+    if info.can_history_scroll {
+        if let Some(history) = history {
+            if report.is_wheel() {
+                if !history.browsing() && overlay.captures_scroll(&p) {
+                    overlay.pointer(p);
+                } else if let Some(direction) = p.scroll() {
+                    history.scroll(direction);
+                }
+                return;
+            }
+            if history.browsing() {
+                return;
+            }
+        }
+    }
+    if info.share_mouse || cfg!(windows) {
+        if report.is_wheel() {
+            if overlay.captures_scroll(&p) {
+                overlay.pointer(p);
+            } else {
+                overlay.pointer_passed(p);
+                report.forward(modes, out);
+            }
+        } else {
+            let hit = overlay.hit(&p);
+            if buttons.overlay_owns(report, hit) {
+                overlay.pointer(p);
+            } else {
+                if report.is_hover() {
+                    overlay.pointer(p);
+                } else {
+                    overlay.pointer_passed(p);
+                }
+                report.forward(modes, out);
+            }
+        }
+    } else if report.is_wheel() {
+        if overlay.captures_scroll(&p) {
+            overlay.pointer(p);
+        }
+    } else if report.is_hover() && (report.x > info.cols || report.y > info.rows) {
+        overlay.pointer(pointer(report.x, report.y, None));
+    } else if info.cols > 1 && info.rows > 0 {
+        overlay.pointer(pointer(
+            report.x.min(info.cols - 1),
+            report.y.min(info.rows),
+            None,
+        ));
     }
 }
 
@@ -1932,5 +2155,232 @@ mod tests {
         assert!(!should_draw(
             false, true, false, 10, 64, true, true, false, false, false, false, true, false, false
         ));
+    }
+
+    #[test]
+    fn input_dispatch_routes_flushed_esc_paste_replies_and_bypasses_unsupported_and_history() {
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+
+        struct GreedyOverlay {
+            consume_all: bool,
+            consume_paste: bool,
+            seen: Vec<(Vec<u8>, Option<crossterm::event::KeyEvent>, bool)>,
+        }
+
+        impl Overlay for GreedyOverlay {
+            fn draw(&mut self, _: &mut Context<'_>, _: &mut Vec<u8>) -> io::Result<()> {
+                Ok(())
+            }
+            fn hide(&mut self, _: &mut Context<'_>, _: &mut Vec<u8>) {}
+            fn intercept_input(
+                &mut self,
+                input: crate::InputChunk<'_>,
+                cx: &InputContext<'_>,
+                forward: &mut Vec<u8>,
+            ) {
+                self.seen.push((input.raw.to_vec(), input.key, cx.in_paste));
+                if cx.in_paste {
+                    if !self.consume_paste {
+                        forward.extend_from_slice(input.raw);
+                    }
+                    return;
+                }
+                if !self.consume_all {
+                    forward.extend_from_slice(input.raw);
+                }
+            }
+        }
+
+        let base_info = |support: ScreenSupport| InputDispatch {
+            alternate: false,
+            support,
+            foreground: Some("codex"),
+            bypass_intercept: false,
+            cols: 80,
+            rows: 24,
+            pixels: CellPixels {
+                width: 0,
+                height: 0,
+            },
+            mouse_encoding: 1006,
+            share_mouse: true,
+            child_mouse: MouseModes::default(),
+            can_history_scroll: true,
+        };
+
+        let mut decoder = InputDecoder::default();
+        let mut paste = PasteForwarder::default();
+        let mut buttons = Buttons::default();
+        let mut history = None;
+        let mut intercept_buf = Vec::new();
+        let mut pending = VecDeque::new();
+        let mut input_consumed = false;
+        let mut overlay = GreedyOverlay {
+            consume_all: true,
+            consume_paste: false,
+            seen: Vec::new(),
+        };
+
+        // 1. Lone ESC flushes through `intercept_input` (NOT straight to `pending`).
+        let info = base_info(ScreenSupport::Primary);
+        decoder.feed(b"\x1b", false, |ev| {
+            dispatch_decoded_input(
+                ev,
+                &info,
+                &mut overlay,
+                &mut buttons,
+                &mut history,
+                &mut paste,
+                &mut intercept_buf,
+                &mut pending,
+                &mut input_consumed,
+            );
+        });
+        assert!(decoder.has_pending());
+        assert!(pending.is_empty());
+        assert!(overlay.seen.is_empty());
+
+        decoder.flush(|ev| {
+            dispatch_decoded_input(
+                ev,
+                &info,
+                &mut overlay,
+                &mut buttons,
+                &mut history,
+                &mut paste,
+                &mut intercept_buf,
+                &mut pending,
+                &mut input_consumed,
+            );
+        });
+        assert!(pending.is_empty(), "ESC must not leak to pending");
+        assert!(input_consumed);
+        assert_eq!(overlay.seen.len(), 1);
+        assert_eq!(overlay.seen[0].0, b"\x1b");
+        assert_eq!(
+            overlay.seen[0].1,
+            Some(crossterm::event::KeyEvent::new_with_kind(
+                KeyCode::Esc,
+                KeyModifiers::NONE,
+                KeyEventKind::Press
+            ))
+        );
+
+        // 2. While greedy overlay swallows all keys, terminal replies & focus reports still reach pending.
+        overlay.seen.clear();
+        let replies = b"\x1b[?62;4c\x1b[?2026;2$y\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b[O\x1b[10;20R";
+        decoder.feed(replies, false, |ev| {
+            dispatch_decoded_input(
+                ev,
+                &info,
+                &mut overlay,
+                &mut buttons,
+                &mut history,
+                &mut paste,
+                &mut intercept_buf,
+                &mut pending,
+                &mut input_consumed,
+            );
+        });
+        assert!(overlay.seen.is_empty());
+        assert_eq!(pending.make_contiguous(), replies);
+        pending.clear();
+
+        // 3. Single-read paste: forwarding paste keeps \x1b[200~..\x1b[201~ intact;
+        //    consuming paste suppresses even empty \x1b[200~\x1b[201~ from leaking.
+        overlay.consume_all = false;
+        overlay.consume_paste = false;
+        decoder.feed(b"a\x1b[200~\x1be\x1b[201~b", false, |ev| {
+            dispatch_decoded_input(
+                ev,
+                &info,
+                &mut overlay,
+                &mut buttons,
+                &mut history,
+                &mut paste,
+                &mut intercept_buf,
+                &mut pending,
+                &mut input_consumed,
+            );
+        });
+        assert_eq!(pending.make_contiguous(), b"a\x1b[200~\x1be\x1b[201~b");
+        assert_eq!(
+            overlay
+                .seen
+                .iter()
+                .map(|(raw, _, in_paste)| (raw.as_slice(), *in_paste))
+                .collect::<Vec<_>>(),
+            vec![
+                (b"a".as_slice(), false),
+                (b"\x1be".as_slice(), true),
+                (b"b".as_slice(), false),
+            ]
+        );
+        pending.clear();
+        overlay.seen.clear();
+
+        overlay.consume_all = true;
+        overlay.consume_paste = true;
+        decoder.feed(b"\x1b[200~secret\x1b[201~", false, |ev| {
+            dispatch_decoded_input(
+                ev,
+                &info,
+                &mut overlay,
+                &mut buttons,
+                &mut history,
+                &mut paste,
+                &mut intercept_buf,
+                &mut pending,
+                &mut input_consumed,
+            );
+        });
+        assert!(
+            pending.is_empty(),
+            "consumed paste must not leak delimiters"
+        );
+
+        // 4. Unsupported screen and History browsing bypass `intercept_input`.
+        overlay.seen.clear();
+        let unsupported = base_info(ScreenSupport::Unsupported);
+        decoder.feed(b"z", false, |ev| {
+            dispatch_decoded_input(
+                ev,
+                &unsupported,
+                &mut overlay,
+                &mut buttons,
+                &mut history,
+                &mut paste,
+                &mut intercept_buf,
+                &mut pending,
+                &mut input_consumed,
+            );
+        });
+        assert!(overlay.seen.is_empty());
+        assert_eq!(pending.make_contiguous(), b"z");
+        pending.clear();
+
+        let mut hist = History::new(4, 20, false);
+        for i in 0..10 {
+            hist.as_mut()
+                .unwrap()
+                .feed(format!("line-{i}\r\n").as_bytes());
+        }
+        hist.as_mut().unwrap().scroll(-1);
+        assert!(hist.as_ref().unwrap().browsing());
+        decoder.feed(b"q", false, |ev| {
+            dispatch_decoded_input(
+                ev,
+                &info,
+                &mut overlay,
+                &mut buttons,
+                &mut hist,
+                &mut paste,
+                &mut intercept_buf,
+                &mut pending,
+                &mut input_consumed,
+            );
+        });
+        assert!(overlay.seen.is_empty());
+        assert_eq!(pending.make_contiguous(), b"q");
     }
 }

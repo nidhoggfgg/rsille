@@ -1,11 +1,5 @@
-//! Decode only decimal SGR mouse reports. All other bytes retain their order.
+//! Decode decimal SGR mouse reports and track button ownership.
 use std::collections::VecDeque;
-
-#[derive(Default)]
-pub struct Mouse {
-    partial: Vec<u8>,
-    paste: bool,
-}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MouseModes {
@@ -13,7 +7,7 @@ pub struct MouseModes {
     pub encoding: u16,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Report<'a> {
     pub button: u16,
     pub release: bool,
@@ -22,7 +16,48 @@ pub struct Report<'a> {
     raw: &'a [u8],
 }
 
-impl Report<'_> {
+/// Parse a complete decimal SGR mouse report (`\x1b[<button;x;yM` or `m`).
+pub fn parse_sgr_report(raw: &[u8]) -> Option<Report<'_>> {
+    let fields = raw.strip_prefix(b"\x1b[<")?;
+    let (&last, body) = fields.split_last()?;
+    if !matches!(last, b'M' | b'm') {
+        return None;
+    }
+    let mut values = [0u16; 3];
+    let mut field = 0;
+    let mut digits = 0;
+    for &c in body {
+        if c == b';' && digits > 0 && field < 2 {
+            field += 1;
+            digits = 0;
+        } else if c.is_ascii_digit() && digits < 5 {
+            digits += 1;
+            values[field] = values[field]
+                .checked_mul(10)?
+                .checked_add(u16::from(c - b'0'))?;
+        } else {
+            return None;
+        }
+    }
+    if field == 2 && digits > 0 && values[1] > 0 && values[2] > 0 {
+        Some(Report {
+            button: values[0],
+            release: last == b'm',
+            x: values[1],
+            y: values[2],
+            raw,
+        })
+    } else {
+        None
+    }
+}
+
+impl<'a> Report<'a> {
+    #[cfg(test)]
+    pub fn raw_bytes(self) -> &'a [u8] {
+        self.raw
+    }
+
     pub fn is_hover(self) -> bool {
         !self.release && self.button & !(4 | 8 | 16) == 35
     }
@@ -149,109 +184,39 @@ pub enum MouseKind {
     Other,
 }
 
-impl Mouse {
-    pub fn has_partial_report(&self) -> bool {
-        !self.partial.is_empty()
-    }
-    pub fn flush(&mut self, out: &mut VecDeque<u8>) {
-        out.extend(self.partial.drain(..));
-    }
-
-    pub fn feed(
-        &mut self,
-        bytes: &[u8],
-        out: &mut VecDeque<u8>,
-        mut report: impl FnMut(Report, &mut VecDeque<u8>),
-    ) {
-        for &b in bytes {
-            if b == 27 {
-                self.flush(out);
-                self.partial.push(b);
-                continue;
-            }
-            if self.partial.is_empty() {
-                out.push_back(b);
-                continue;
-            }
-            self.partial.push(b);
-            let marker = if self.paste {
-                b"\x1b[201~"
-            } else {
-                b"\x1b[200~"
-            };
-            if marker.starts_with(&self.partial) {
-                if self.partial == marker {
-                    self.paste = !self.paste;
-                    self.flush(out);
-                }
-                continue;
-            }
-            if self.paste {
-                self.flush(out);
-                continue;
-            }
-            if b"\x1b[<".starts_with(&self.partial) {
-                continue;
-            }
-            if let Some(fields) = self.partial.strip_prefix(b"\x1b[<") {
-                let done = matches!(b, b'M' | b'm');
-                let body = if done {
-                    &fields[..fields.len() - 1]
-                } else {
-                    fields
-                };
-                let mut values = [0u16; 3];
-                let mut field = 0;
-                let mut digits = 0;
-                let valid = body.iter().all(|&c| {
-                    if c == b';' && digits > 0 && field < 2 {
-                        field += 1;
-                        digits = 0;
-                        true
-                    } else if c.is_ascii_digit() && digits < 5 {
-                        digits += 1;
-                        if let Some(v) = values[field]
-                            .checked_mul(10)
-                            .and_then(|v| v.checked_add((c - b'0') as u16))
-                        {
-                            values[field] = v;
-                            true
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
-                });
-                if valid && !done {
-                    continue;
-                }
-                if valid && field == 2 && digits > 0 && values[1] > 0 && values[2] > 0 {
-                    report(
-                        Report {
-                            button: values[0],
-                            release: b == b'm',
-                            x: values[1],
-                            y: values[2],
-                            raw: &self.partial,
-                        },
-                        out,
-                    );
-                    self.partial.clear();
-                    continue;
-                }
-            }
-            self.flush(out);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::{DecodedInput, InputDecoder};
+
+    fn feed_mouse(
+        decoder: &mut InputDecoder,
+        bytes: &[u8],
+        out: &mut VecDeque<u8>,
+        mut on_report: impl FnMut(Report<'_>, &mut VecDeque<u8>),
+    ) {
+        decoder.feed(bytes, true, |ev| match ev {
+            DecodedInput::Mouse(r) => on_report(r, out),
+            DecodedInput::Passthrough(raw)
+            | DecodedInput::PasteStart(raw)
+            | DecodedInput::PasteEnd(raw) => out.extend(raw),
+            DecodedInput::Chunk { chunk, .. } => out.extend(chunk.raw),
+        });
+    }
+
+    fn flush_mouse(decoder: &mut InputDecoder, out: &mut VecDeque<u8>) {
+        decoder.flush(|ev| match ev {
+            DecodedInput::Passthrough(raw)
+            | DecodedInput::PasteStart(raw)
+            | DecodedInput::PasteEnd(raw) => out.extend(raw),
+            DecodedInput::Chunk { chunk, .. } => out.extend(chunk.raw),
+            DecodedInput::Mouse(_) => {}
+        });
+    }
+
     #[test]
     fn a_split_gesture_belongs_to_its_press_and_paste_is_literal() {
-        let mut mouse = Mouse::default();
+        let mut decoder = InputDecoder::default();
         let mut buttons = Buttons::default();
         let mut out = VecDeque::new();
         let overlay_drag = b"\x1b[<0;10;1M\x1b[<32;2;1M\x1b[<0;2;1m";
@@ -264,7 +229,7 @@ mod tests {
             .chain(wheel)
             .chain(paste)
         {
-            mouse.feed(&[byte], &mut out, |r, out| {
+            feed_mouse(&mut decoder, &[byte], &mut out, |r, out| {
                 if !buttons.overlay_owns(r, r.x == 10) {
                     r.forward(
                         MouseModes {
@@ -292,33 +257,38 @@ mod tests {
             (1002, 1006, bytes),
         ] {
             let mut out = VecDeque::new();
-            Mouse::default().feed(bytes, &mut out, |r, out| {
+            feed_mouse(&mut InputDecoder::default(), bytes, &mut out, |r, out| {
                 r.forward(MouseModes { tracking, encoding }, out);
             });
             assert_eq!(out.make_contiguous(), expected);
         }
         let mut out = VecDeque::new();
-        Mouse::default().feed(b"\x1b[<0;101;40M", &mut out, |r, out| {
-            assert_eq!(r.cell(1016, (10, 20)), (11, 2));
-            r.forward(
-                MouseModes {
-                    tracking: 1002,
-                    encoding: 1016,
-                },
-                out,
-            );
-        });
+        feed_mouse(
+            &mut InputDecoder::default(),
+            b"\x1b[<0;101;40M",
+            &mut out,
+            |r, out| {
+                assert_eq!(r.cell(1016, (10, 20)), (11, 2));
+                r.forward(
+                    MouseModes {
+                        tracking: 1002,
+                        encoding: 1016,
+                    },
+                    out,
+                );
+            },
+        );
         assert_eq!(out.make_contiguous(), b"\x1b[<0;101;40M");
     }
 
     #[test]
     fn distinguishes_presses_from_release_drag_and_scroll() {
-        let mut mouse = Mouse::default();
+        let mut decoder = InputDecoder::default();
         let mut out = VecDeque::new();
         let mut kinds = vec![];
         let bytes = b"\x1b[<4;8;9M\x1b[<0;8;9m\x1b[<32;8;9M\x1b[<35;8;9M\x1b[<64;8;9M\x1b[<2;8;9M";
         for byte in bytes.chunks(1) {
-            mouse.feed(byte, &mut out, |r, _| kinds.push(r.kind()));
+            feed_mouse(&mut decoder, byte, &mut out, |r, _| kinds.push(r.kind()));
         }
         use MouseKind::*;
         assert_eq!(
@@ -332,13 +302,13 @@ mod tests {
     fn mixed_split_input() {
         let raw = b"a\x1b[A\x1b[<1;0;3M\x1b[<0;65536;2M\x1b\x1b[<32;12;5mz\x1b";
         for split in 0..=raw.len() {
-            let mut m = Mouse::default();
+            let mut decoder = InputDecoder::default();
             let mut out = VecDeque::new();
             let mut hits = vec![];
             for part in [&raw[..split], &raw[split..]] {
-                m.feed(part, &mut out, |r, _| hits.push((r.x, r.y)));
+                feed_mouse(&mut decoder, part, &mut out, |r, _| hits.push((r.x, r.y)));
             }
-            m.flush(&mut out);
+            flush_mouse(&mut decoder, &mut out);
             assert_eq!(hits, [(12, 5)]);
             assert_eq!(
                 out.make_contiguous(),
@@ -349,13 +319,13 @@ mod tests {
 
     #[test]
     fn wheel_reports_cover_vertical_and_horizontal_scroll_with_modifiers() {
-        let mut mouse = Mouse::default();
+        let mut decoder = InputDecoder::default();
         let mut buttons = Buttons::default();
         let mut out = VecDeque::new();
         let mut results = Vec::new();
         // Up (64), Down+Shift (69), Left (66), Right+Ctrl (83)
         let bytes = b"\x1b[<64;3;4M\x1b[<69;3;4M\x1b[<66;3;4M\x1b[<83;3;4M";
-        mouse.feed(bytes, &mut out, |r, _| {
+        feed_mouse(&mut decoder, bytes, &mut out, |r, _| {
             assert!(r.is_wheel());
             assert!(!buttons.overlay_owns(r, true));
             let p = crate::Pointer {
