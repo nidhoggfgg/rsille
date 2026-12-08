@@ -7,7 +7,7 @@ pub struct Mouse {
     paste: bool,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MouseModes {
     pub tracking: u16,
     pub encoding: u16,
@@ -25,6 +25,10 @@ pub struct Report<'a> {
 impl Report<'_> {
     pub fn is_hover(self) -> bool {
         !self.release && self.button & !(4 | 8 | 16) == 35
+    }
+
+    pub fn is_wheel(self) -> bool {
+        self.button & 64 != 0
     }
 
     pub fn kind(self) -> MouseKind {
@@ -107,11 +111,9 @@ pub struct Buttons(u16);
 
 impl Buttons {
     pub fn overlay_owns(&mut self, r: Report<'_>, hit: bool) -> bool {
-        let wheel = r.button & 64 != 0;
-        let hover = r.button & 32 != 0 && r.button & 3 == 3;
-        // The overlay handles clicks and drags. The child keeps its subscribed
-        // hover and wheel events, including over the image.
-        if wheel || hover {
+        // The overlay handles clicks and drags. Hover reaches both sides, and
+        // scroll ownership is decided separately via `Overlay::captures_scroll`.
+        if r.is_wheel() || r.is_hover() {
             return false;
         }
         let index = (r.button & 3) + if r.button & 128 != 0 { 4 } else { 0 };
@@ -343,5 +345,37 @@ mod tests {
                 b"a\x1b[A\x1b[<1;0;3M\x1b[<0;65536;2M\x1bz\x1b"
             );
         }
+    }
+
+    #[test]
+    fn wheel_reports_cover_vertical_and_horizontal_scroll_with_modifiers() {
+        let mut mouse = Mouse::default();
+        let mut buttons = Buttons::default();
+        let mut out = VecDeque::new();
+        let mut results = Vec::new();
+        // Up (64), Down+Shift (69), Left (66), Right+Ctrl (83)
+        let bytes = b"\x1b[<64;3;4M\x1b[<69;3;4M\x1b[<66;3;4M\x1b[<83;3;4M";
+        mouse.feed(bytes, &mut out, |r, _| {
+            assert!(r.is_wheel());
+            assert!(!buttons.overlay_owns(r, true));
+            let p = crate::Pointer {
+                kind: r.kind(),
+                col: r.x,
+                row: r.y,
+                pixel: None,
+                button: r.button,
+            };
+            assert!(p.is_scroll());
+            results.push((p.scroll(), p.horizontal_scroll()));
+        });
+        assert_eq!(
+            results,
+            [
+                (Some(-1), None),
+                (Some(1), None),
+                (None, Some(-1)),
+                (None, Some(1)),
+            ]
+        );
     }
 }

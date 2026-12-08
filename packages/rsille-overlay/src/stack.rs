@@ -5,8 +5,9 @@ use std::{io, time::Instant};
 /// Overlays drawn in order, later ones on top.
 ///
 /// A press goes to the topmost layer that [`Overlay::hit`]s it, and its drag
-/// and release follow. Hover motion and all other notifications reach every
-/// layer. Presses no layer claims are reported to all of them as
+/// and release follow. A scroll wheel event goes to the topmost layer that
+/// [`Overlay::captures_scroll`]s it. Hover motion and all other notifications
+/// reach every layer. Presses no layer claims are reported to all of them as
 /// [`Overlay::pointer_passed`].
 ///
 /// Text layers should not overlap: erasing one restores the child's text and
@@ -30,6 +31,12 @@ impl<'a> Stack<'a> {
 
     fn top_hit(&self, pointer: &Pointer) -> Option<usize> {
         self.layers.iter().rposition(|layer| layer.hit(pointer))
+    }
+
+    fn top_scroll(&self, pointer: &Pointer) -> Option<usize> {
+        self.layers
+            .iter()
+            .rposition(|layer| layer.captures_scroll(pointer))
     }
 }
 
@@ -79,9 +86,13 @@ impl Overlay for Stack<'_> {
         self.top_hit(pointer).is_some()
     }
 
+    fn captures_scroll(&self, pointer: &Pointer) -> bool {
+        self.top_scroll(pointer).is_some()
+    }
+
     fn pointer(&mut self, pointer: Pointer) {
-        if pointer.scroll().is_some() {
-            if let Some(index) = self.top_hit(&pointer) {
+        if pointer.is_scroll() {
+            if let Some(index) = self.top_scroll(&pointer) {
                 self.layers[index].pointer(pointer);
             }
             return;
@@ -147,5 +158,109 @@ impl Overlay for Stack<'_> {
 
     fn resized(&mut self, cols: u16, rows: u16) {
         self.layers.iter_mut().for_each(|l| l.resized(cols, rows));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, rc::Rc};
+
+    struct RectLayer {
+        x: std::ops::RangeInclusive<u16>,
+        y: std::ops::RangeInclusive<u16>,
+        scrollable: bool,
+        press_only_hit: bool,
+        events: Rc<RefCell<Vec<Pointer>>>,
+    }
+
+    impl RectLayer {
+        fn contains(&self, p: &Pointer) -> bool {
+            self.x.contains(&p.col) && self.y.contains(&p.row)
+        }
+    }
+
+    impl Overlay for RectLayer {
+        fn draw(&mut self, _cx: &mut Context<'_>, _out: &mut Vec<u8>) -> io::Result<()> {
+            Ok(())
+        }
+        fn hide(&mut self, _cx: &mut Context<'_>, _out: &mut Vec<u8>) {}
+        fn hit(&self, p: &Pointer) -> bool {
+            if self.press_only_hit
+                && !matches!(p.kind, MouseKind::LeftPress | MouseKind::RightPress)
+            {
+                return false;
+            }
+            self.contains(p)
+        }
+        fn captures_scroll(&self, p: &Pointer) -> bool {
+            self.scrollable && self.contains(p)
+        }
+        fn pointer(&mut self, p: Pointer) {
+            self.events.borrow_mut().push(p);
+        }
+    }
+
+    #[test]
+    fn stack_routes_scroll_past_non_scrollable_top_layer_to_scrollable_lower_layer() {
+        let bottom_events = Rc::new(RefCell::new(Vec::new()));
+        let top_events = Rc::new(RefCell::new(Vec::new()));
+        let mut stack = Stack::new()
+            .push(RectLayer {
+                x: 1..=20,
+                y: 1..=10,
+                scrollable: true,
+                press_only_hit: true,
+                events: Rc::clone(&bottom_events),
+            })
+            .push(RectLayer {
+                x: 1..=6,
+                y: 1..=4,
+                scrollable: false,
+                press_only_hit: false,
+                events: Rc::clone(&top_events),
+            });
+
+        // Click in the overlap goes to the top layer.
+        let click = Pointer {
+            kind: MouseKind::LeftPress,
+            col: 3,
+            row: 2,
+            pixel: None,
+            button: 0,
+        };
+        assert!(stack.hit(&click));
+        stack.pointer(click);
+        assert_eq!(top_events.borrow().len(), 1);
+        assert!(bottom_events.borrow().is_empty());
+
+        // Vertical and horizontal scroll in the overlap skip the non-scrollable
+        // top layer and reach the scrollable lower layer (even when its `hit`
+        // only matches presses).
+        for button in [64u16, 65, 66, 67] {
+            let wheel = Pointer {
+                kind: MouseKind::Other,
+                col: 3,
+                row: 2,
+                pixel: None,
+                button,
+            };
+            assert!(stack.captures_scroll(&wheel));
+            stack.pointer(wheel);
+        }
+        assert_eq!(top_events.borrow().len(), 1);
+        assert_eq!(bottom_events.borrow().len(), 4);
+
+        // Outside both layers, captures_scroll is false and neither layer receives scroll.
+        let outside = Pointer {
+            kind: MouseKind::Other,
+            col: 25,
+            row: 12,
+            pixel: None,
+            button: 64,
+        };
+        assert!(!stack.captures_scroll(&outside));
+        stack.pointer(outside);
+        assert_eq!(bottom_events.borrow().len(), 4);
     }
 }

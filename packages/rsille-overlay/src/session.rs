@@ -2,10 +2,10 @@
 mod history;
 use crate::{
     boundary::{Boundary, ChildModes},
-    mouse::{Buttons, Mouse},
+    mouse::{Buttons, Mouse, MouseModes},
     sys::{self, Pty, TerminalMode},
-    AltScreenText, Attach, CellPixels, Context, Graphics, InlineRasterSession, Overlay, Pointer,
-    Screen, ScreenSupport, Session,
+    AltScreenText, Attach, CellPixels, Context, Graphics, InlineRasterSession, MouseSharing,
+    Overlay, Pointer, Screen, ScreenSupport, Session,
 };
 use history::History;
 use std::{
@@ -210,6 +210,113 @@ fn measured_pixels() -> Option<CellPixels> {
     CellPixels::from_terminal().and_then(|p| CellPixels::resolve(Some(p)).ok())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OuterMouse {
+    active: bool,
+    encoding: u16,
+    sync_pending: bool,
+}
+
+impl OuterMouse {
+    fn new(capture: bool) -> Self {
+        Self {
+            active: capture,
+            encoding: 1006,
+            sync_pending: false,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.active
+    }
+
+    fn encoding(&self) -> u16 {
+        self.encoding
+    }
+
+    /// Synchronize the outer terminal's mouse mode with `desired` (`Some(1006 | 1016)`
+    /// while the session controls mouse input, `None` while native control belongs to
+    /// the child). Returns `true` when the session just lost mouse control.
+    fn sync(
+        &mut self,
+        desired: Option<u16>,
+        child_mouse: MouseModes,
+        child_touched_mouse: bool,
+        ready: bool,
+        out: &mut Vec<u8>,
+    ) -> bool {
+        let was_active = self.active;
+        let lost = was_active && desired.is_none();
+        let needs_emit = match desired {
+            Some(enc) => {
+                let changed = !was_active || self.encoding != enc;
+                self.active = true;
+                self.encoding = enc;
+                changed || child_touched_mouse || self.sync_pending
+            }
+            None => {
+                self.active = false;
+                was_active || self.sync_pending
+            }
+        };
+        if !needs_emit {
+            return lost;
+        }
+        if !ready {
+            self.sync_pending = true;
+            return lost;
+        }
+        self.sync_pending = false;
+        out.extend_from_slice(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l");
+        match desired {
+            Some(enc) => {
+                write!(out, "\x1b[?{enc}h\x1b[?1003h").expect("Vec write");
+            }
+            None => {
+                for mode in [child_mouse.encoding, child_mouse.tracking] {
+                    if mode != 0 {
+                        write!(out, "\x1b[?{mode}h").expect("Vec write");
+                    }
+                }
+            }
+        }
+        lost
+    }
+}
+
+fn desired_outer_mouse(
+    capture: bool,
+    share_mouse: bool,
+    support: ScreenSupport,
+    alternate: bool,
+    child_mouse: MouseModes,
+    pixels: CellPixels,
+    allow_pixel_encoding: bool,
+) -> Option<u16> {
+    if !capture {
+        return None;
+    }
+    if share_mouse {
+        if !support.is_supported() {
+            return None;
+        }
+        let encoding = if allow_pixel_encoding
+            && child_mouse.encoding == 1016
+            && pixels.width > 0
+            && pixels.height > 0
+        {
+            1016
+        } else {
+            1006
+        };
+        Some(encoding)
+    } else if alternate || child_mouse.tracking != 0 {
+        None
+    } else {
+        Some(1006)
+    }
+}
+
 /// Requires exclusive use of stdin, stdout and the spawned child's wait status.
 pub fn run<O: Overlay + ?Sized>(
     options: Session,
@@ -267,9 +374,11 @@ pub fn run<O: Overlay + ?Sized>(
             ))
         }
     };
-    // Kitty placements float above the text, so the pointer can be shared and
-    // the overlay can stay on the child's alternate screen.
+    // Kitty placements float above the text, so the overlay can always stay on
+    // the child's alternate screen. Mouse sharing defaults to all supported
+    // screens unless narrowed to `MouseSharing::KittyOnly`.
     let shared = graphics == Graphics::Kitty;
+    let share_mouse = shared || options.mouse_sharing == MouseSharing::SupportedScreens;
     let prioritize_child = shared && options.prioritize_child_io;
     let alt_gate = AltGate::new(&options.alt_screen_text, shared);
     let batch_delay = if prioritize_child {
@@ -332,6 +441,7 @@ pub fn run<O: Overlay + ?Sized>(
         modes: ChildModes::default(),
     };
     let capture_mouse = options.mouse;
+    let mut outer_mouse = OuterMouse::new(capture_mouse);
     let new_history = |size: sys::Size| {
         if capture_mouse {
             History::new(size.rows, size.cols, options.alt_screen)
@@ -382,6 +492,7 @@ pub fn run<O: Overlay + ?Sized>(
     let mut event = vec![0u8; crate::shell::MAX_EVENT];
     let mut forwarded = Vec::new();
     let mut sync_resets = Vec::new();
+    let mut mouse_sync = Vec::new();
     let mut update = Vec::new();
     let mut sprite = Vec::new();
     let mut last_tick = None;
@@ -503,28 +614,11 @@ pub fn run<O: Overlay + ?Sized>(
             let was_cursor_visible = cursor_visible(screen.as_ref(), &boundary);
             let was_lossless_restore =
                 lossless_restore(was_alternate, boundary.alt_degraded(), screen.as_ref());
-            let was_child_mouse = boundary.child_mouse();
             forwarded.clear();
-            let relay = relay_modes(
-                &mut boundary,
-                &mut batch,
-                capture_mouse,
-                shared,
-                &mut forwarded,
-                &mut sync_resets,
-            );
+            let relay = relay_modes(&mut boundary, &mut batch, &mut forwarded, &mut sync_resets);
             terminal.modes = boundary.child_modes();
             if relay.bell {
                 overlay.bell();
-            }
-            if !shared
-                && (boundary.screen_selected
-                    || (!boundary.alternate && was_child_mouse != boundary.child_mouse()))
-            {
-                buttons = Default::default();
-                decoder.flush(&mut pending);
-                input_deadline = None;
-                overlay.pointer_reset();
             }
             if !batch.is_empty() {
                 foreground.note_child_output();
@@ -600,7 +694,10 @@ pub fn run<O: Overlay + ?Sized>(
             if !batch.is_empty() {
                 if let Some(history) = &mut history {
                     history.feed(&batch);
-                    if boundary.child_mouse() || boundary.screen_selected {
+                    if boundary.alternate
+                        || boundary.child_mouse_tracking()
+                        || boundary.screen_selected
+                    {
                         history.bottom();
                     }
                 }
@@ -618,6 +715,33 @@ pub fn run<O: Overlay + ?Sized>(
                 end_lossless_restore,
             );
             current_support = end_support;
+            let desired_mouse = desired_outer_mouse(
+                capture_mouse,
+                share_mouse,
+                end_support,
+                boundary.alternate,
+                boundary.mouse,
+                pixels,
+                !cfg!(windows),
+            );
+            mouse_sync.clear();
+            let was_mouse_active = outer_mouse.is_active();
+            let lost_mouse = outer_mouse.sync(
+                desired_mouse,
+                boundary.mouse,
+                relay.mouse_changed || boundary.screen_selected,
+                boundary.ready(),
+                &mut mouse_sync,
+            );
+            if lost_mouse {
+                buttons = Buttons::default();
+                decoder.flush(&mut pending);
+                input_deadline = None;
+                overlay.pointer_reset();
+            } else if was_mouse_active && !shared && boundary.screen_selected {
+                buttons = Buttons::default();
+                overlay.pointer_reset();
+            }
             if !batch.is_empty() {
                 overlay.output(
                     &batch,
@@ -729,6 +853,9 @@ pub fn run<O: Overlay + ?Sized>(
             if refresh_history {
                 out.write_all(b"\x1b[?2026l")?;
             }
+            if !mouse_sync.is_empty() {
+                out.write_all(&mouse_sync)?;
+            }
             batch.clear();
             due = None;
             wake = None;
@@ -820,8 +947,9 @@ pub fn run<O: Overlay + ?Sized>(
             if options.detach_key.is_some_and(|key| bytes.contains(&key)) {
                 break;
             }
-            if capture_mouse && (shared || !boundary.child_mouse()) {
+            if outer_mouse.is_active() {
                 let (cols, rows) = (s.cols, s.rows);
+                let encoding = outer_mouse.encoding();
                 decoder.feed(bytes, &mut pending, |report, out| {
                     let pointer = |col, row, pixel| Pointer {
                         kind: report.kind(),
@@ -832,23 +960,25 @@ pub fn run<O: Overlay + ?Sized>(
                     };
                     // ConPTY translates SGR cell reports into the child's input mode.
                     let modes = if cfg!(windows) {
-                        crate::mouse::MouseModes {
+                        MouseModes {
                             tracking: 1003,
                             encoding: 1006,
                         }
                     } else {
                         boundary.mouse
                     };
-                    let encoding = if shared { modes.encoding } else { 1006 };
                     let (col, row) = report.cell(encoding, (pixels.width, pixels.height));
                     let pixel = (encoding == 1016).then_some((report.x, report.y));
                     let p = pointer(col, row, pixel);
-                    if !boundary.child_mouse() && boundary.can_draw() {
+                    if !boundary.alternate
+                        && !boundary.child_mouse_tracking()
+                        && boundary.can_draw()
+                    {
                         if let Some(history) = &mut history {
-                            if let Some(direction) = p.scroll() {
-                                if !history.browsing() && overlay.hit(&p) {
+                            if report.is_wheel() {
+                                if !history.browsing() && overlay.captures_scroll(&p) {
                                     overlay.pointer(p);
-                                } else {
+                                } else if let Some(direction) = p.scroll() {
                                     history.scroll(direction);
                                 }
                                 return;
@@ -858,20 +988,30 @@ pub fn run<O: Overlay + ?Sized>(
                             }
                         }
                     }
-                    if shared || cfg!(windows) {
-                        let hit = overlay.hit(&p);
-                        // Text widgets scroll in cells on both PTY backends.
-                        // Shared Kitty images leave the wheel with the child.
-                        let widget_scroll = cfg!(windows) && !shared && hit && p.scroll().is_some();
-                        if widget_scroll || buttons.overlay_owns(report, hit) {
-                            overlay.pointer(p);
-                        } else {
-                            if report.is_hover() {
+                    if share_mouse || cfg!(windows) {
+                        if report.is_wheel() {
+                            if overlay.captures_scroll(&p) {
                                 overlay.pointer(p);
                             } else {
                                 overlay.pointer_passed(p);
+                                report.forward(modes, out);
                             }
-                            report.forward(modes, out);
+                        } else {
+                            let hit = overlay.hit(&p);
+                            if buttons.overlay_owns(report, hit) {
+                                overlay.pointer(p);
+                            } else {
+                                if report.is_hover() {
+                                    overlay.pointer(p);
+                                } else {
+                                    overlay.pointer_passed(p);
+                                }
+                                report.forward(modes, out);
+                            }
+                        }
+                    } else if report.is_wheel() {
+                        if overlay.captures_scroll(&p) {
+                            overlay.pointer(p);
                         }
                     } else if report.is_hover() && (report.x > cols || report.y > rows) {
                         overlay.pointer(pointer(report.x, report.y, None));
@@ -909,14 +1049,7 @@ pub fn run<O: Overlay + ?Sized>(
         );
     }
     forwarded.clear();
-    let relay = relay_modes(
-        &mut boundary,
-        &mut batch,
-        false,
-        shared,
-        &mut forwarded,
-        &mut sync_resets,
-    );
+    let relay = relay_modes(&mut boundary, &mut batch, &mut forwarded, &mut sync_resets);
     terminal.child_alternate = boundary.alternate;
     terminal.modes = boundary.child_modes();
     let sync_mode =
@@ -964,24 +1097,23 @@ enum SyncMode {
 struct Relay {
     bell: bool,
     split_sync_reset: bool,
+    mouse_changed: bool,
 }
 
-// Relay the child output, inserting mouse handoffs and resize clears at their
-// exact terminal sequence boundaries, even when a sequence spans two reads.
+// Relay child output, inserting resize clears at exact terminal sequence
+// boundaries and tracking synchronized updates and mouse mode changes.
 fn relay_modes(
     boundary: &mut crate::boundary::Boundary,
     bytes: &mut Vec<u8>,
-    capture: bool,
-    kitty: bool,
     out: &mut Vec<u8>,
     sync_resets: &mut Vec<SyncReset>,
 ) -> Relay {
     let mut start = 0;
-    let mut was_child = boundary.child_mouse();
     let mut clears = Vec::new();
     let mut split_sync_reset = false;
+    let mut mouse_changed = false;
     sync_resets.clear();
-    let bell = boundary.feed_with(bytes, |end, state, event| match event {
+    let bell = boundary.feed_with(bytes, |end, _state, event| match event {
         crate::boundary::Event::Clear => {
             out.extend_from_slice(&bytes[start..end]);
             out.extend_from_slice(CLEAR_VIEWPORT);
@@ -1008,30 +1140,7 @@ fn relay_modes(
             }
         }
         crate::boundary::Event::MouseHandoff => {
-            if capture && (kitty || !state.child_mouse() || !was_child) {
-                let (tracking, encoding) = if kitty {
-                    let encoding = if state.mouse.encoding == 1016 {
-                        1016
-                    } else {
-                        1006
-                    };
-                    (1003, encoding)
-                } else if state.child_mouse() {
-                    (state.mouse.tracking, state.mouse.encoding)
-                } else {
-                    (1003, 1006)
-                };
-                out.extend_from_slice(&bytes[start..end]);
-                start = end;
-
-                out.extend_from_slice(b"\x1b[?1003l\x1b[?1006l");
-                for mode in [encoding, tracking] {
-                    if mode != 0 {
-                        write!(out, "\x1b[?{mode}h").expect("Vec write");
-                    }
-                }
-            }
-            was_child = state.child_mouse();
+            mouse_changed = true;
         }
     });
     out.extend_from_slice(&bytes[start..]);
@@ -1042,6 +1151,7 @@ fn relay_modes(
     Relay {
         bell,
         split_sync_reset,
+        mouse_changed,
     }
 }
 
@@ -1131,63 +1241,330 @@ mod tests {
     #[test]
     fn kitty_tracks_hover_across_screen_switches_and_preserves_child_encoding() {
         let mut b = crate::boundary::Boundary::default();
+        let mut outer = OuterMouse::new(true);
         let mut out = Vec::new();
         let mut sync = Vec::new();
-        relay_modes(
-            &mut b,
-            &mut b"\x1b[?1049h".to_vec(),
+        let pixels = CellPixels {
+            width: 8,
+            height: 16,
+        };
+
+        let relay = relay_modes(&mut b, &mut b"\x1b[?1049h".to_vec(), &mut out, &mut sync);
+        let desired = desired_outer_mouse(
             true,
             true,
-            &mut out,
-            &mut sync,
+            ScreenSupport::Full,
+            b.alternate,
+            b.mouse,
+            pixels,
+            true,
         );
-        assert!(out.ends_with(b"\x1b[?1006h\x1b[?1003h"));
+        assert!(!outer.sync(
+            desired,
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        ));
+        assert!(out.ends_with(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1003h"));
+        assert_eq!(outer.encoding(), 1006);
         assert_eq!(b.mouse.tracking, 0);
-        relay_modes(
+
+        let relay = relay_modes(
             &mut b,
             &mut b"\x1b[?1000h\x1b[?1016h".to_vec(),
-            true,
-            true,
             &mut out,
             &mut sync,
         );
-        assert!(out.ends_with(b"\x1b[?1016h\x1b[?1003h"));
-        relay_modes(
+        let desired = desired_outer_mouse(
+            true,
+            true,
+            ScreenSupport::Full,
+            b.alternate,
+            b.mouse,
+            pixels,
+            true,
+        );
+        assert!(!outer.sync(
+            desired,
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        ));
+        assert!(out.ends_with(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1016h\x1b[?1003h"));
+        assert_eq!(outer.encoding(), 1016);
+
+        let relay = relay_modes(
             &mut b,
             &mut b"\x1b[?1016l\x1b[?1049l".to_vec(),
-            true,
-            true,
             &mut out,
             &mut sync,
         );
-        assert!(out.ends_with(b"\x1b[?1006h\x1b[?1003h"));
+        let desired = desired_outer_mouse(
+            true,
+            true,
+            ScreenSupport::Primary,
+            b.alternate,
+            b.mouse,
+            pixels,
+            true,
+        );
+        assert!(!outer.sync(
+            desired,
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        ));
+        assert!(out.ends_with(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1003h"));
+        assert_eq!(outer.encoding(), 1006);
         assert_eq!(b.mouse.tracking, 1000);
     }
 
     #[test]
     fn mouse_handoff_survives_split_switches_and_vims_teardown_order() {
         let mut b = crate::boundary::Boundary::default();
+        let mut outer = OuterMouse::new(true);
         let mut out = Vec::new();
         let mut sync = Vec::new();
+        let zero_pixels = CellPixels {
+            width: 0,
+            height: 0,
+        };
+        let mut lost_count = 0;
         for byte in b"\x1b[?1049h\x1b[?1002h\x1b[?1006h" {
-            relay_modes(&mut b, &mut vec![*byte], true, false, &mut out, &mut sync);
+            let relay = relay_modes(&mut b, &mut vec![*byte], &mut out, &mut sync);
+            let support = if b.alternate {
+                ScreenSupport::Unsupported
+            } else {
+                ScreenSupport::Primary
+            };
+            let desired = desired_outer_mouse(
+                true,
+                false,
+                support,
+                b.alternate,
+                b.mouse,
+                zero_pixels,
+                true,
+            );
+            if outer.sync(
+                desired,
+                b.mouse,
+                relay.mouse_changed || b.screen_selected,
+                b.ready(),
+                &mut out,
+            ) {
+                lost_count += 1;
+            }
         }
-        assert!(b.child_mouse());
+        assert_eq!(lost_count, 1);
+        assert!(!outer.is_active());
+        assert!(b.alternate && b.child_mouse_tracking());
         assert_eq!(
             out,
-            b"\x1b[?1049h\x1b[?1003l\x1b[?1006l\x1b[?1002h\x1b[?1006h"
+            b"\x1b[?1049h\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1002h\x1b[?1006h"
         );
         out.clear();
-        relay_modes(
-            &mut b,
-            &mut b"\x1b[?1049l\x1b[?1002l\x1b[?1006l".to_vec(),
+
+        // Vim tears down ?1049l before ?1002l?1006l: under KittyOnly, control
+        // stays with the child until tracking is also disabled.
+        let relay = relay_modes(&mut b, &mut b"\x1b[?1049l".to_vec(), &mut out, &mut sync);
+        let desired = desired_outer_mouse(
             true,
             false,
+            ScreenSupport::Primary,
+            b.alternate,
+            b.mouse,
+            zero_pixels,
+            true,
+        );
+        assert!(!outer.sync(
+            desired,
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        ));
+        assert!(!outer.is_active());
+        assert_eq!(out, b"\x1b[?1049l");
+
+        out.clear();
+        let relay = relay_modes(
+            &mut b,
+            &mut b"\x1b[?1002l\x1b[?1006l".to_vec(),
             &mut out,
             &mut sync,
         );
-        assert!(!b.child_mouse());
-        assert!(out.ends_with(b"\x1b[?1006h\x1b[?1003h"));
+        let desired = desired_outer_mouse(
+            true,
+            false,
+            ScreenSupport::Primary,
+            b.alternate,
+            b.mouse,
+            zero_pixels,
+            true,
+        );
+        assert!(!outer.sync(
+            desired,
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        ));
+        assert!(outer.is_active());
+        assert!(!b.child_mouse_tracking());
+        assert!(out.ends_with(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1003h"));
+    }
+
+    #[test]
+    fn outer_mouse_guards_pixel_mode_and_syncs_supported_to_unsupported_transitions() {
+        let zero_pixels = CellPixels {
+            width: 0,
+            height: 0,
+        };
+        let real_pixels = CellPixels {
+            width: 10,
+            height: 20,
+        };
+        let child_pixel_mouse = MouseModes {
+            tracking: 1002,
+            encoding: 1016,
+        };
+
+        // Never negotiate 1016 when cell pixel size is unknown (0x0) or on Windows.
+        assert_eq!(
+            desired_outer_mouse(
+                true,
+                true,
+                ScreenSupport::Full,
+                true,
+                child_pixel_mouse,
+                zero_pixels,
+                true,
+            ),
+            Some(1006)
+        );
+        assert_eq!(
+            desired_outer_mouse(
+                true,
+                true,
+                ScreenSupport::Full,
+                true,
+                child_pixel_mouse,
+                real_pixels,
+                false,
+            ),
+            Some(1006)
+        );
+        assert_eq!(
+            desired_outer_mouse(
+                true,
+                true,
+                ScreenSupport::Full,
+                true,
+                child_pixel_mouse,
+                real_pixels,
+                true,
+            ),
+            Some(1016)
+        );
+
+        // Child asks for ?1016h while pixels == (0, 0): outer stays 1006 and cancels 1016.
+        let mut b = Boundary::default();
+        let mut outer = OuterMouse::new(true);
+        let mut out = Vec::new();
+        let mut sync = Vec::new();
+        let relay = relay_modes(
+            &mut b,
+            &mut b"\x1b[?1049h\x1b[?1002h\x1b[?1016h".to_vec(),
+            &mut out,
+            &mut sync,
+        );
+        let desired = desired_outer_mouse(
+            true,
+            true,
+            ScreenSupport::Full,
+            b.alternate,
+            b.mouse,
+            zero_pixels,
+            true,
+        );
+        assert_eq!(desired, Some(1006));
+        assert!(!outer.sync(
+            desired,
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        ));
+        assert!(outer.is_active());
+        assert_eq!(outer.encoding(), 1006);
+        assert!(out.ends_with(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1003h"));
+
+        // Same-screen foreground change (Full -> Unsupported) with no child bytes:
+        // disables 1003/1006/1016 and restores child's 1016 + 1002.
+        out.clear();
+        let desired = desired_outer_mouse(
+            true,
+            true,
+            ScreenSupport::Unsupported,
+            b.alternate,
+            b.mouse,
+            zero_pixels,
+            true,
+        );
+        assert_eq!(desired, None);
+        assert!(outer.sync(desired, b.mouse, false, true, &mut out));
+        assert!(!outer.is_active());
+        assert_eq!(
+            out,
+            b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1016h\x1b[?1002h"
+        );
+
+        // Subsequent child mouse changes while Unsupported are untouched.
+        out.clear();
+        let relay = relay_modes(
+            &mut b,
+            &mut b"\x1b[?1002l\x1b[?1016l".to_vec(),
+            &mut out,
+            &mut sync,
+        );
+        assert!(!outer.sync(None, b.mouse, relay.mouse_changed, b.ready(), &mut out));
+        assert_eq!(out, b"\x1b[?1002l\x1b[?1016l");
+
+        // Returning to Supported regains outer mouse control.
+        out.clear();
+        assert!(!outer.sync(Some(1006), b.mouse, false, true, &mut out));
+        assert!(outer.is_active());
+        assert_eq!(
+            out,
+            b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1003h"
+        );
+
+        // Mid-sequence split defers emitting sync bytes until boundary.ready() is true.
+        out.clear();
+        let relay = relay_modes(
+            &mut b,
+            &mut b"\x1b[?1049h\x1b[3".to_vec(),
+            &mut out,
+            &mut sync,
+        );
+        assert!(!b.ready());
+        assert!(outer.sync(
+            None,
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        ));
+        assert!(!outer.is_active());
+        assert_eq!(out, b"\x1b[?1049h\x1b[3");
+        let relay = relay_modes(&mut b, &mut b"1m".to_vec(), &mut out, &mut sync);
+        assert!(b.ready());
+        assert!(!outer.sync(None, b.mouse, relay.mouse_changed, b.ready(), &mut out));
+        assert_eq!(out, b"\x1b[?1049h\x1b[31m\x1b[?1003l\x1b[?1006l\x1b[?1016l");
     }
 
     #[test]
@@ -1198,7 +1575,7 @@ mod tests {
         let mut batch = b"1mnew alt\x1b[?1049lnew primary".to_vec();
         let mut out = Vec::new();
         let mut sync = Vec::new();
-        relay_modes(&mut boundary, &mut batch, false, false, &mut out, &mut sync);
+        relay_modes(&mut boundary, &mut batch, &mut out, &mut sync);
         assert_eq!(
             out,
             b"1m\x1b[2J\x1b[Hnew alt\x1b[?1049l\x1b[2J\x1b[Hnew primary"
@@ -1213,14 +1590,7 @@ mod tests {
         let mut out = Vec::new();
         let mut sync = Vec::new();
         for _ in 0..2 {
-            relay_modes(
-                &mut boundary,
-                &mut Vec::new(),
-                false,
-                false,
-                &mut out,
-                &mut sync,
-            );
+            relay_modes(&mut boundary, &mut Vec::new(), &mut out, &mut sync);
         }
         assert_eq!(out, CLEAR_VIEWPORT);
     }
@@ -1406,7 +1776,7 @@ mod tests {
         let mut forwarded = Vec::new();
         let mut sync = Vec::new();
         let mut batch = b"\x1b[?2026h\x1b[2Jvim\x1b[?25;2026l".to_vec();
-        let relay = relay_modes(&mut b, &mut batch, true, true, &mut forwarded, &mut sync);
+        let relay = relay_modes(&mut b, &mut batch, &mut forwarded, &mut sync);
         assert!(!relay.split_sync_reset);
         assert!(b.placement_disturbed);
         assert!(!b.graphics_deleted);
@@ -1430,7 +1800,7 @@ mod tests {
         // Multi-batch synchronized Vim redraw: batch 1 opens ?2026h, batch 2 closes it.
         forwarded.clear();
         let mut part1 = b"\x1b[?2026h\x1b[2Jhalf1".to_vec();
-        relay_modes(&mut b, &mut part1, true, true, &mut forwarded, &mut sync);
+        relay_modes(&mut b, &mut part1, &mut forwarded, &mut sync);
         assert!(b.synchronized());
         assert!(b.placement_disturbed);
         let mut wire = Vec::new();
@@ -1448,7 +1818,7 @@ mod tests {
 
         forwarded.clear();
         let mut part2 = b"half2\x1b[?2026l".to_vec();
-        let relay2 = relay_modes(&mut b, &mut part2, true, true, &mut forwarded, &mut sync);
+        let relay2 = relay_modes(&mut b, &mut part2, &mut forwarded, &mut sync);
         assert!(!b.synchronized());
         assert!(!relay2.split_sync_reset);
         render_batch(
@@ -1472,11 +1842,13 @@ mod tests {
     fn compound_mouse_and_sync_reset_preserves_mouse_handoff() {
         let mut b = crate::boundary::Boundary::default();
         b.feed(b"\x1b[?1049h\x1b[?1000h\x1b[?2026h");
+        let mut outer = OuterMouse::new(true);
         let mut forwarded = Vec::new();
         let mut sync = Vec::new();
         let mut batch = b"body\x1b[?1000;2026l".to_vec();
-        let relay = relay_modes(&mut b, &mut batch, true, true, &mut forwarded, &mut sync);
+        let relay = relay_modes(&mut b, &mut batch, &mut forwarded, &mut sync);
         assert!(!relay.split_sync_reset);
+        assert!(relay.mouse_changed);
         let mut out = Vec::new();
         render_batch(
             &mut out,
@@ -1489,9 +1861,16 @@ mod tests {
             &sync,
         )
         .unwrap();
+        outer.sync(
+            Some(1006),
+            b.mouse,
+            relay.mouse_changed || b.screen_selected,
+            b.ready(),
+            &mut out,
+        );
         assert_eq!(
             out,
-            b"body\x1b[?1000l\x1b[?1003l\x1b[?1006l\x1b[?1006h\x1b[?1003h\x1b7PET\x1b8\x1b[?2026l"
+            b"body\x1b[?1000l\x1b7PET\x1b8\x1b[?2026l\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1003h"
         );
     }
 

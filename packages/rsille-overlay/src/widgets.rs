@@ -260,6 +260,10 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
         self.local(pointer).is_some()
     }
 
+    fn captures_scroll(&self, pointer: &Pointer) -> bool {
+        !self.suspended && self.hit(pointer)
+    }
+
     fn pointer(&mut self, pointer: Pointer) {
         let inside = self.local(&pointer);
         if self.drag_title && pointer.kind == MouseKind::LeftPress {
@@ -291,7 +295,11 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
             MouseKind::Other => match pointer.scroll() {
                 Some(-1) => MouseEventKind::ScrollUp,
                 Some(_) => MouseEventKind::ScrollDown,
-                None => return,
+                None => match pointer.horizontal_scroll() {
+                    Some(-1) => MouseEventKind::ScrollLeft,
+                    Some(_) => MouseEventKind::ScrollRight,
+                    None => return,
+                },
             },
         };
         let hover = matches!(kind, MouseEventKind::Moved);
@@ -480,5 +488,46 @@ mod tests {
         overlay.shell(ShellEvent::Exec("ls"));
         draw(&mut overlay, &mut None);
         assert_eq!(overlay.state(), &["ls"]);
+    }
+
+    #[test]
+    fn widget_captures_scroll_when_active_and_forwards_horizontal_scroll() {
+        let mut overlay = counter().primary_screen_only();
+        let mut screen = crate::Screen::new(5, 20, (1, 1));
+        let wheel = |col, row, button| Pointer {
+            kind: MouseKind::Other,
+            col,
+            row,
+            pixel: None,
+            button,
+        };
+        // Not painted yet.
+        assert!(!overlay.captures_scroll(&wheel(13, 5, 64)));
+        draw(&mut overlay, &mut screen);
+        assert!(overlay.captures_scroll(&wheel(13, 5, 64)));
+        assert!(overlay.captures_scroll(&wheel(13, 5, 66)));
+        assert!(!overlay.captures_scroll(&wheel(1, 1, 64)));
+
+        overlay.pointer(wheel(13, 5, 66));
+        overlay.pointer(wheel(13, 5, 67));
+        assert!(matches!(
+            overlay.events.as_slice(),
+            [
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::ScrollLeft,
+                    ..
+                }),
+                Event::Mouse(MouseEvent {
+                    kind: MouseEventKind::ScrollRight,
+                    ..
+                })
+            ]
+        ));
+
+        // Suspended on alternate screen: captures_scroll returns false.
+        let mut alt_cx = Context::new(Instant::now(), 20, 5, &mut screen);
+        alt_cx.alternate = true;
+        overlay.output(b"\x1b[?1049h", &mut alt_cx);
+        assert!(!overlay.captures_scroll(&wheel(13, 5, 64)));
     }
 }

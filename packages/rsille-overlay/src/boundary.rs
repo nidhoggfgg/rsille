@@ -119,8 +119,8 @@ impl Boundary {
         self.modes
     }
 
-    pub(crate) fn child_mouse(&self) -> bool {
-        self.alternate || self.mouse.tracking != 0
+    pub(crate) fn child_mouse_tracking(&self) -> bool {
+        self.mouse.tracking != 0
     }
 
     fn private_mode(&mut self, param: &[u8], set: bool) -> bool {
@@ -345,13 +345,19 @@ impl Boundary {
                 } else if matches!(b, b'D' | b'E' | b'M') {
                     self.placement_disturbed = true;
                 } else if b == b'c' {
+                    let was_alternate = self.alternate;
                     self.graphics_deleted = true;
                     self.synchronized = false;
                     self.alternate = false;
+                    if was_alternate {
+                        self.screen_selected = true;
+                    }
                     self.saved_cursor = [false; 2];
                     self.saved_origin_mode = [false; 2];
                     self.modes = ChildModes::default();
                     self.alt_degraded = false;
+                    self.mouse = MouseModes::default();
+                    notify(idx + 1, self, Event::MouseHandoff);
                 }
             }
             if self.ready() && matches!(b, b'\n' | 0x0b | 0x0c | 0x84 | 0x85 | 0x8d) {
@@ -790,5 +796,32 @@ mod tests {
         assert!(!ends_with_sync_end(b"frame\x1b[?2026h"));
         assert!(!ends_with_sync_end(b"frame\x1b[?2026lmore"));
         assert!(!ends_with_sync_end(b"frame\x1b[?25l"));
+    }
+
+    #[test]
+    fn child_mouse_tracking_is_distinct_from_alternate_screen_and_resets_on_ris() {
+        let mut b = Boundary::default();
+        assert!(!b.child_mouse_tracking());
+        b.feed(b"\x1b[?1049h");
+        assert!(b.alternate());
+        assert!(!b.child_mouse_tracking());
+
+        b.feed(b"\x1b[?1002h\x1b[?1006h");
+        assert!(b.child_mouse_tracking());
+        assert_eq!(b.mouse.tracking, 1002);
+        assert_eq!(b.mouse.encoding, 1006);
+
+        let mut handoffs = 0;
+        b.feed_with(b"\x1bc", |_, _, event| {
+            if matches!(event, super::Event::MouseHandoff) {
+                handoffs += 1;
+            }
+        });
+        assert_eq!(handoffs, 1);
+        assert!(!b.alternate());
+        assert!(b.screen_selected);
+        assert!(!b.child_mouse_tracking());
+        assert_eq!(b.mouse.tracking, 0);
+        assert_eq!(b.mouse.encoding, 0);
     }
 }

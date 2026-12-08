@@ -5,7 +5,8 @@
 #![cfg(unix)]
 
 use rsille_overlay::{
-    AltScreenText, Anchor, ScreenSupport, Session, SessionWaker, ShellEvent, WidgetOverlay,
+    AltScreenText, Anchor, MouseSharing, ScreenSupport, Session, SessionWaker, ShellEvent,
+    WidgetOverlay,
 };
 use rsille_tui::prelude::{button, label, row, App, Widget};
 use std::{
@@ -157,6 +158,161 @@ fn session_child() {
             .alt_screen_text(policy)
             .command(["/bin/sh", "-c", child])
             .run(TextProbe { painted: None })
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "alt-text-mouse" || mode == "alt-text-deny-mouse" || mode == "kitty-only-mouse" {
+        use rsille_overlay::{Context, MouseKind, Overlay, Pointer};
+        use rsille_render::area::Area;
+
+        struct MouseProbeOverlay {
+            painted: Option<Area>,
+            dirty: bool,
+            presses: u32,
+            drags: u32,
+            releases: u32,
+            vscroll: u32,
+            hscroll: u32,
+            passed: u32,
+            resets: u32,
+        }
+        impl MouseProbeOverlay {
+            fn new() -> Self {
+                Self {
+                    painted: None,
+                    dirty: true,
+                    presses: 0,
+                    drags: 0,
+                    releases: 0,
+                    vscroll: 0,
+                    hscroll: 0,
+                    passed: 0,
+                    resets: 0,
+                }
+            }
+            fn in_box(p: &Pointer) -> bool {
+                (1..=20).contains(&p.col) && (1..=2).contains(&p.row)
+            }
+        }
+        impl Overlay for MouseProbeOverlay {
+            fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
+                self.hide(cx, out);
+                let tag = format!(
+                    "[p{}d{}r{}v{}h{}x{}z{}]",
+                    self.presses,
+                    self.drags,
+                    self.releases,
+                    self.vscroll,
+                    self.hscroll,
+                    self.passed,
+                    self.resets
+                );
+                write!(out, "\x1b[1;1H{tag}")?;
+                self.painted = Some(Area::new((0, 0).into(), (tag.len() as u16, 1).into()));
+                self.dirty = false;
+                Ok(())
+            }
+            fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+                if let Some(area) = self.painted.take() {
+                    cx.erase(area, out);
+                }
+            }
+            fn wake_at(&mut self, now: Instant) -> Option<Instant> {
+                self.dirty.then_some(now)
+            }
+            fn hit(&self, p: &Pointer) -> bool {
+                self.painted.is_some() && Self::in_box(p)
+            }
+            fn captures_scroll(&self, p: &Pointer) -> bool {
+                self.hit(p)
+            }
+            fn pointer(&mut self, p: Pointer) {
+                if p.scroll().is_some() {
+                    self.vscroll += 1;
+                    self.dirty = true;
+                } else if p.horizontal_scroll().is_some() {
+                    self.hscroll += 1;
+                    self.dirty = true;
+                } else {
+                    match p.kind {
+                        MouseKind::LeftPress => {
+                            self.presses += 1;
+                            self.dirty = true;
+                        }
+                        MouseKind::LeftDrag => {
+                            self.drags += 1;
+                            self.dirty = true;
+                        }
+                        MouseKind::LeftRelease => {
+                            self.releases += 1;
+                            self.dirty = true;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            fn pointer_passed(&mut self, _p: Pointer) {
+                self.passed += 1;
+                self.dirty = true;
+            }
+            fn pointer_reset(&mut self) {
+                self.resets += 1;
+                self.dirty = true;
+            }
+        }
+
+        let (policy, sharing, child) = match mode.to_str().unwrap() {
+            "alt-text-mouse" => (
+                AltScreenText::allow(["sh"]),
+                MouseSharing::SupportedScreens,
+                r#"
+                    stty -echo
+                    printf '\033[?1049h\033[?1002h\033[?1006h\033[4;1HREADY\n'
+                    IFS= read -r step1
+                    printf '%s' "$step1" > "$HOME/step1"
+                    printf '\033[5;1HSTEP1_DONE\n'
+                    IFS= read -r go_cat
+                    cat > "$HOME/cat_in"
+                    printf '\033[6;1HAFTER_CAT\n'
+                    IFS= read -r finish
+                    printf '\033[?1002l\033[?1006l\033[?1049l\r\nPRIMARY_DONE\r\n'
+                    IFS= read -r done
+                "#,
+            ),
+            "alt-text-deny-mouse" => (
+                AltScreenText::allow(["codex"]),
+                MouseSharing::SupportedScreens,
+                r#"
+                    stty -echo
+                    printf '\033[3;1HON_PRIMARY\n'
+                    IFS= read -r step1
+                    printf '\033[?1049h\033[3;1HON_ALT\n'
+                    IFS= read -r step2
+                    printf '\033[?1049l\r\nBACK_PRIMARY\r\n'
+                    IFS= read -r step3
+                "#,
+            ),
+            _ => (
+                AltScreenText::Disabled,
+                MouseSharing::KittyOnly,
+                r#"
+                    stty -echo
+                    printf '\033[3;1HREADY_KO\n'
+                    IFS= read -r step1
+                    printf '\033[?1000h\033[?1006h\033[4;1HCHILD_MOUSE_ON\n'
+                    IFS= read -r raw_mouse
+                    printf '%s' "$raw_mouse" > "$HOME/ko_mouse"
+                    printf '\033[?1000l\033[?1006l\033[5;1HCHILD_MOUSE_OFF\n'
+                    IFS= read -r done
+                "#,
+            ),
+        };
+        let status = Session::new()
+            .mouse(true)
+            .mouse_sharing(sharing)
+            .alt_screen_text(policy)
+            .command(["/bin/sh", "-c", child])
+            .run(MouseProbeOverlay::new())
             .unwrap();
         std::process::exit(status);
     }
@@ -1527,4 +1683,171 @@ fn session_waker_forwards_run_with_input_without_tick_delay() {
     );
     term.send(b"\r");
     assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn alt_screen_text_mouse_sharing_splits_hits_scroll_and_hands_off_on_unsupported() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-mouse", "/bin/sh", home.path());
+    term.wait_for("ready with mouse probe overlay", |s| {
+        s.contains("READY") && s.contains("[p0d0r0v0h0x0z1]")
+    });
+    // Overlay stays in shared outer mouse mode (1003 + 1006) after child's ?1002h?1006h.
+    let wire = String::from_utf8_lossy(&term.raw);
+    let child_mouse_pos = wire
+        .find("\x1b[?1002h\x1b[?1006h")
+        .expect("child mouse mode");
+    assert!(
+        wire[child_mouse_pos..].contains("\x1b[?1006h\x1b[?1003h"),
+        "outer mouse mode must be reasserted after child ?1002h?1006h: {wire:?}"
+    );
+
+    // 1) Events hitting the overlay (col 5, row 1): hover, click+drag+release
+    //    (dragging and releasing outside the box), vertical & horizontal wheel.
+    //    None of these should reach the child.
+    term.send(b"\x1b[<35;5;1M"); // hover over overlay
+    term.send(b"\x1b[<0;5;1M\x1b[<32;40;6M\x1b[<0;40;6m"); // hit press -> drag out -> release out
+    term.send(b"\x1b[<64;5;1M\x1b[<65;5;1M"); // vertical wheel up + down
+    term.send(b"\x1b[<66;5;1M\x1b[<67;5;1M"); // horizontal wheel left + right
+    term.wait_for(
+        "overlay consumed hit click/drag/release and v/h scroll",
+        |s| s.contains("[p1d1r1v2h2x0z1]"),
+    );
+
+    // 2) Events missing the overlay (col 40, row 6): hover (not subscribed by ?1002h),
+    //    click+drag across overlay+release, vertical & horizontal wheel.
+    //    All subscribed non-hit events must forward to the child in its ?1002h?1006h mode.
+    term.send(b"\x1b[<35;40;6M"); // hover outside (child only subscribed 1002, must NOT forward)
+    term.send(b"\x1b[<0;40;6M\x1b[<32;5;1M\x1b[<0;5;1m"); // miss press -> drag across -> release
+    term.send(b"\x1b[<64;40;6M\x1b[<66;40;6M"); // vertical + horizontal wheel outside
+    term.send(b"\r");
+    term.wait_for(
+        "child finished step1 and overlay saw 5 passed events",
+        |s| s.contains("STEP1_DONE") && s.contains("[p1d1r1v2h2x5z1]"),
+    );
+    let received_by_child = std::fs::read(home.path().join("step1")).unwrap();
+    assert_eq!(
+        received_by_child,
+        b"\x1b[<0;40;6M\x1b[<32;5;1M\x1b[<0;5;1m\x1b[<64;40;6M\x1b[<66;40;6M",
+        "child received unexpected bytes: {:?}",
+        String::from_utf8_lossy(&received_by_child)
+    );
+
+    // 3) Spawn unlisted child (`cat`) on the same alt screen (Full -> Unsupported):
+    //    outer terminal must turn off ?1003l?1006l?1016l, restore child's ?1006h?1002h,
+    //    hide overlay, and let raw mouse bytes over the old hit area pass directly to `cat`.
+    term.raw.clear();
+    term.send(b"\r");
+    term.wait_for("overlay hidden while unlisted cat owns alt screen", |s| {
+        !s.contains("[p1")
+    });
+    term.wait_raw(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1002h");
+    term.send(b"\x1b[<0;5;1M\x1b[<64;5;1M\r\x04"); // newline flushes canonical line, Ctrl+D exits `cat`
+    term.wait_for("overlay resumed after cat exited with pointer_reset", |s| {
+        s.contains("AFTER_CAT") && s.contains("[p1d1r1v2h2x5z2]")
+    });
+    let cat_in = std::fs::read(home.path().join("cat_in")).unwrap();
+    assert_eq!(
+        cat_in,
+        b"\x1b[<0;5;1M\x1b[<64;5;1M\n",
+        "unlisted child did not receive raw mouse bytes: {:?}",
+        String::from_utf8_lossy(&cat_in)
+    );
+    // Outer terminal re-enabled shared mouse mode when returning to allowed `sh`.
+    let handoff = term
+        .raw
+        .windows(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1002h".len())
+        .position(|w| w == b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1002h")
+        .expect("handoff to child");
+    assert!(
+        term.raw[handoff..]
+            .windows(b"\x1b[?1006h\x1b[?1003h".len())
+            .any(|w| w == b"\x1b[?1006h\x1b[?1003h"),
+        "expected outer shared mouse mode to restore after cat exit: {:?}",
+        String::from_utf8_lossy(&term.raw)
+    );
+
+    // Overlay captures clicks again after regaining control.
+    term.send(b"\x1b[<0;5;1M\x1b[<0;5;1m");
+    term.wait_for("overlay captures click after resuming", |s| {
+        s.contains("[p2d1r2v2h2x5z2]")
+    });
+
+    // Leave alt screen and exit cleanly.
+    term.send(b"\r");
+    term.wait_for("returned to primary screen", |s| s.contains("PRIMARY_DONE"));
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn unsupported_alt_screen_restores_native_mouse_and_kitty_only_yields_to_child_mouse() {
+    // Part 1: Entering an Unsupported alt screen without child mouse tracking disables
+    // ?1003l?1006l?1016l (allowing native drag-select) and restores ?1006h?1003h on return.
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-deny-mouse", "/bin/sh", home.path());
+    term.wait_for("primary screen with overlay", |s| {
+        s.contains("ON_PRIMARY") && s.contains("[p0d0r0v0h0x0z0]")
+    });
+    term.raw.clear();
+    term.send(b"\r");
+    term.wait_for("unsupported alt screen hides overlay", |s| {
+        s.contains("ON_ALT") && !s.contains("[p0")
+    });
+    term.wait_raw(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l");
+    let disable_pos = term
+        .raw
+        .windows(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l".len())
+        .position(|w| w == b"\x1b[?1003l\x1b[?1006l\x1b[?1016l")
+        .unwrap();
+    assert!(
+        !term.raw[disable_pos..]
+            .windows(b"\x1b[?1003h".len())
+            .any(|w| w == b"\x1b[?1003h"),
+        "unexpected ?1003h while on unsupported alt screen: {:?}",
+        String::from_utf8_lossy(&term.raw)
+    );
+
+    term.raw.clear();
+    term.send(b"\r");
+    term.wait_for("primary screen restores overlay after reset", |s| {
+        s.contains("BACK_PRIMARY") && s.contains("[p0d0r0v0h0x0z1]")
+    });
+    term.wait_raw(b"\x1b[?1006h\x1b[?1003h");
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+
+    // Part 2: MouseSharing::KittyOnly in Text mode yields mouse on Primary screen as soon
+    // as the child enables mouse tracking, and regains it when the child turns tracking off.
+    let home2 = tempfile::tempdir().unwrap();
+    let mut term2 = Terminal::spawn("kitty-only-mouse", "/bin/sh", home2.path());
+    term2.wait_for("kitty-only ready", |s| {
+        s.contains("READY_KO") && s.contains("[p0d0r0v0h0x0z0]")
+    });
+    term2.send(b"\x1b[<0;5;1M\x1b[<0;5;1m");
+    term2.wait_for("overlay handles click before child enables mouse", |s| {
+        s.contains("[p1d0r1v0h0x0z0]")
+    });
+
+    term2.raw.clear();
+    term2.send(b"\r");
+    term2.wait_for("child enabled mouse tracking", |s| {
+        s.contains("CHILD_MOUSE_ON") && s.contains("[p1d0r1v0h0x0z1]")
+    });
+    term2.wait_raw(b"\x1b[?1003l\x1b[?1006l\x1b[?1016l\x1b[?1006h\x1b[?1000h");
+    term2.send(b"\x1b[<0;5;1M\r");
+    term2.wait_for("child disabled mouse tracking", |s| {
+        s.contains("CHILD_MOUSE_OFF")
+    });
+    assert_eq!(
+        std::fs::read(home2.path().join("ko_mouse")).unwrap(),
+        b"\x1b[<0;5;1M"
+    );
+    // Overlay regains mouse capture and handles clicks again.
+    term2.send(b"\x1b[<0;5;1M\x1b[<0;5;1m");
+    term2.wait_for("overlay regains mouse after child disables tracking", |s| {
+        s.contains("[p2d0r2v0h0x0z1]")
+    });
+    term2.send(b"\r");
+    assert_eq!(term2.exit_status(), 0);
 }

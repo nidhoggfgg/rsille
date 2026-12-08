@@ -139,6 +139,24 @@ impl AltScreenText {
     }
 }
 
+/// Policy for sharing the terminal mouse between the overlay and the child.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MouseSharing {
+    /// Legacy 0.1 behavior: only Kitty graphics sessions share the mouse; text
+    /// and Sixel sessions yield native mouse control whenever the child enables
+    /// mouse tracking or switches to the alternate screen.
+    KittyOnly,
+    /// Share the mouse on every screen where the overlay may draw (default):
+    /// [`ScreenSupport::Primary`] and any allowed alternate screen. Presses
+    /// claimed by [`Overlay::hit`] and scroll events claimed by
+    /// [`Overlay::captures_scroll`] go to the overlay, while unclaimed events
+    /// are re-encoded and forwarded in the child's own mouse mode. Switching
+    /// to an [`ScreenSupport::Unsupported`] alternate screen automatically
+    /// hands native mouse control back to the child.
+    #[default]
+    SupportedScreens,
+}
+
 /// The interactive shell that reports [`ShellEvent`]s.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {
@@ -284,6 +302,20 @@ impl Pointer {
             _ => None,
         }
     }
+
+    /// `Some(-1)` for wheel left, `Some(1)` for wheel right.
+    pub fn horizontal_scroll(&self) -> Option<i8> {
+        match self.button & !(4 | 8 | 16) {
+            66 => Some(-1),
+            67 => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Whether this report is a vertical or horizontal scroll wheel event.
+    pub fn is_scroll(&self) -> bool {
+        self.scroll().is_some() || self.horizontal_scroll().is_some()
+    }
 }
 
 /// Something drawn over the child's output.
@@ -345,9 +377,21 @@ pub trait Overlay {
     }
 
     /// Whether a press at this pointer position belongs to the overlay. A
-    /// claimed button keeps going to the overlay until it is released. In the
-    /// shell, a hit on a wheel event scrolls the overlay under the pointer.
+    /// claimed button keeps going to the overlay until it is released.
+    /// Scroll wheel ownership is controlled separately by
+    /// [`Self::captures_scroll`].
     fn hit(&self, _pointer: &Pointer) -> bool {
+        false
+    }
+
+    /// Whether a scroll wheel event (vertical or horizontal) at this pointer
+    /// position belongs to the overlay (default `false`, leaving scrollback
+    /// history and child scroll undisturbed).
+    ///
+    /// Implementations should check `pointer`'s coordinates (for example via
+    /// [`Self::hit`]), because sessions and [`Stack`] query this directly for
+    /// wheel events.
+    fn captures_scroll(&self, _pointer: &Pointer) -> bool {
         false
     }
 
@@ -415,6 +459,9 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     fn hit(&self, pointer: &Pointer) -> bool {
         (**self).hit(pointer)
     }
+    fn captures_scroll(&self, pointer: &Pointer) -> bool {
+        (**self).captures_scroll(pointer)
+    }
     fn pointer(&mut self, pointer: Pointer) {
         (**self).pointer(pointer)
     }
@@ -456,6 +503,7 @@ pub struct Session {
     pub(crate) restore_text: bool,
     pub(crate) prioritize_child_io: bool,
     pub(crate) mouse: bool,
+    pub(crate) mouse_sharing: MouseSharing,
     pub(crate) shell_events: bool,
     pub(crate) mark_output: bool,
     pub(crate) prompt_bottom_margin: u16,
@@ -483,6 +531,7 @@ impl Session {
             restore_text: true,
             prioritize_child_io: false,
             mouse: false,
+            mouse_sharing: MouseSharing::SupportedScreens,
             shell_events: true,
             mark_output: false,
             prompt_bottom_margin: 0,
@@ -587,15 +636,29 @@ impl Session {
 
     /// Request mouse reports for the overlay (default off).
     ///
-    /// With Kitty graphics the mouse is shared: claimed presses go to the
-    /// overlay and everything else is forwarded in the child's own mode. With
-    /// text or Sixel the overlay receives the mouse only while the child has
-    /// not enabled mouse tracking itself on Unix. Windows routes unclaimed
-    /// presses to ConPTY in cell coordinates for the child to handle.
-    /// Over shell output, the wheel browses the session’s scrollback. Typing
-    /// or scrolling to the bottom returns to the live viewport.
+    /// By default ([`MouseSharing::SupportedScreens`]), mouse input is shared
+    /// on every screen where the overlay may draw: presses claimed by
+    /// [`Overlay::hit`] and scroll events claimed by
+    /// [`Overlay::captures_scroll`] go to the overlay, while everything else
+    /// is forwarded in the child's own mouse mode. Entering an
+    /// [`ScreenSupport::Unsupported`] alternate screen automatically hands
+    /// native mouse control back to the child. Use [`Session::mouse_sharing`]
+    /// with [`MouseSharing::KittyOnly`] for the legacy 0.1 policy.
+    ///
+    /// Over primary-screen output while the child has not enabled mouse
+    /// tracking, unclaimed vertical scroll browses the session's scrollback;
+    /// typing or scrolling to the bottom returns to the live viewport.
     pub fn mouse(mut self, enabled: bool) -> Self {
         self.mouse = enabled;
+        self
+    }
+
+    /// Control when the session shares mouse input with the child instead of
+    /// yielding native mouse control (default [`MouseSharing::SupportedScreens`]).
+    ///
+    /// Only applies when [`Session::mouse`] is enabled.
+    pub fn mouse_sharing(mut self, policy: MouseSharing) -> Self {
+        self.mouse_sharing = policy;
         self
     }
 
