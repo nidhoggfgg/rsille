@@ -85,12 +85,15 @@ pub enum ScreenSupport {
     /// The child's normal primary screen.
     Primary,
     /// An alternate screen with full overlay support: Kitty graphics, or an
-    /// allowed text/Sixel alternate screen with a visible hardware cursor and
-    /// lossless shadow-screen restoration.
+    /// allowed text/Sixel alternate screen whose shadow-screen restoration is
+    /// lossless ([`Context::lossless_restore`] is `true`). A hidden hardware
+    /// cursor alone does not demote `Full` to `Partial`; check
+    /// [`Context::cursor_visible`].
     Full,
-    /// An allowed text/Sixel alternate screen with partial support, such as a
-    /// hidden hardware cursor or extended SGR/OSC attributes beyond what the
-    /// shadow screen can losslessly restore.
+    /// An allowed text/Sixel alternate screen where shadow-screen restoration
+    /// may be lossy ([`Context::lossless_restore`] is `false`), such as when
+    /// text restoration is disabled or the screen emitted OSC 8 hyperlinks,
+    /// unsupported extended SGR attributes, or child Kitty graphics.
     Partial,
     /// An alternate screen where this session does not draw. The session hides
     /// the overlay automatically and skips [`Overlay::draw`] and
@@ -176,6 +179,7 @@ pub struct Attach {
 }
 
 /// The terminal state while drawing, hiding or reading output.
+#[non_exhaustive]
 pub struct Context<'a> {
     pub now: Instant,
     pub epoch: Instant,
@@ -188,13 +192,57 @@ pub struct Context<'a> {
     pub alternate: bool,
     /// How well the current screen supports overlay drawing.
     pub support: ScreenSupport,
+    /// Current PTY foreground logical command name (lowercase basename with
+    /// common wrappers/runtimes such as `env`, `node`, `python`, `npx`, `uv`
+    /// unwrapped), e.g. `"codex"`, `"pi"`, `"pi-coding-agent"`, `"claude"`,
+    /// `"nvim"`, or `None` when it cannot be determined.
+    pub foreground: Option<&'a str>,
+    /// Whether the child's hardware cursor is currently visible (from the
+    /// shadow screen, falling back to [`boundary::Boundary`]'s `?25h`/`?25l`
+    /// tracking when text restoration is disabled). When `false` (for example
+    /// in Pi or Claude Code), cursor-following effects should use a software
+    /// cursor.
+    pub cursor_visible: bool,
+    /// Whether shadow-screen restoration for [`Context::erase`] is lossless on
+    /// the current screen (`false` when [`Session::restore_text`] is disabled,
+    /// the grid is too large, or an alternate screen emitted OSC 8 hyperlinks,
+    /// unsupported extended SGR, or child Kitty graphics).
+    ///
+    /// On an alternate screen this flag is sticky until a full display clear
+    /// (`ED 2`) or screen switch and is intended as an advisory signal.
+    pub lossless_restore: bool,
     /// A copy of the child's visible text, or `None` when restoration is
     /// disabled or the grid is too large. An overlay that keeps its own
     /// handle may move it out temporarily but must put it back.
     pub screen: &'a mut Option<Screen>,
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    /// Construct a primary-screen text context for tests or off-session previews.
+    ///
+    /// All fields are public and may be customized after construction.
+    pub fn new(now: Instant, cols: u16, rows: u16, screen: &'a mut Option<Screen>) -> Self {
+        let cursor_visible = screen.as_ref().is_none_or(|s| !s.grid().hide_cursor());
+        let lossless_restore = screen.is_some();
+        Self {
+            now,
+            epoch: now,
+            cols,
+            rows,
+            cell: CellPixels {
+                width: 0,
+                height: 0,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            support: ScreenSupport::Primary,
+            foreground: None,
+            cursor_visible,
+            lossless_restore,
+            screen,
+        }
+    }
+
     /// Time since the session started.
     pub fn elapsed(&self) -> Duration {
         self.now.saturating_duration_since(self.epoch)

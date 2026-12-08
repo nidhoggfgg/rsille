@@ -368,21 +368,7 @@ mod tests {
 
     fn draw(overlay: &mut impl Overlay, screen: &mut Option<crate::Screen>) -> Vec<u8> {
         let mut out = Vec::new();
-        let now = Instant::now();
-        let mut cx = Context {
-            now,
-            epoch: now,
-            cols: 20,
-            rows: 5,
-            cell: crate::CellPixels {
-                width: 0,
-                height: 0,
-            },
-            graphics: crate::Graphics::Text,
-            alternate: false,
-            support: crate::ScreenSupport::Primary,
-            screen,
-        };
+        let mut cx = Context::new(Instant::now(), 20, 5, screen);
         overlay.draw(&mut cx, &mut out).unwrap();
         out
     }
@@ -470,22 +456,8 @@ mod tests {
         grid.feed(&draw(&mut overlay, &mut screen));
         assert_ne!(grid.grid().contents(), before);
         let mut out = Vec::new();
-        let now = Instant::now();
         overlay.hide(
-            &mut Context {
-                now,
-                epoch: now,
-                cols: 20,
-                rows: 5,
-                cell: crate::CellPixels {
-                    width: 0,
-                    height: 0,
-                },
-                graphics: crate::Graphics::Text,
-                alternate: false,
-                support: crate::ScreenSupport::Primary,
-                screen: &mut screen,
-            },
+            &mut Context::new(Instant::now(), 20, 5, &mut screen),
             &mut out,
         );
         grid.feed(&out);

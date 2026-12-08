@@ -8,7 +8,7 @@ use crossterm::{
     style::{Attribute, Print, SetAttribute},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use rsille_overlay::{CellPixels, Graphics, Screen};
+use rsille_overlay::{CellPixels, Screen};
 use std::{
     io::{self, Write},
     path::Path,
@@ -643,20 +643,12 @@ impl Preview {
 }
 
 fn preview_context(now: Instant, cols: u16, rows: u16, screen: &mut Option<Screen>) -> Context<'_> {
-    Context {
-        now,
-        epoch: now,
-        cols,
-        rows,
-        cell: CellPixels {
-            width: 8,
-            height: 16,
-        },
-        graphics: Graphics::Text,
-        alternate: false,
-        support: rsille_overlay::ScreenSupport::Primary,
-        screen,
-    }
+    let mut cx = Context::new(now, cols, rows, screen);
+    cx.cell = CellPixels {
+        width: 8,
+        height: 16,
+    };
+    cx
 }
 
 fn preview_lifetime(effect: &Effect) -> Duration {

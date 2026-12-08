@@ -34,7 +34,16 @@ fn session_child() {
     let Some(mode) = std::env::var_os(CHILD) else {
         return;
     };
-    if mode == "alt-text-allow" || mode == "alt-text-deny" || mode == "alt-text-origin" {
+    if matches!(
+        mode.to_str(),
+        Some(
+            "alt-text-allow"
+                | "alt-text-deny"
+                | "alt-text-origin"
+                | "alt-text-no-restore"
+                | "alt-text-spawn-allowed"
+        )
+    ) {
         use rsille_overlay::{Context, Overlay};
         use rsille_render::area::Area;
 
@@ -44,12 +53,15 @@ fn session_child() {
         impl Overlay for TextProbe {
             fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
                 self.hide(cx, out);
-                let tag = match cx.support {
-                    ScreenSupport::Primary => "[PRIMARY]",
-                    ScreenSupport::Full => "[FULL]   ",
-                    ScreenSupport::Partial => "[PARTIAL]",
-                    ScreenSupport::Unsupported => "[BAD]    ",
+                let support = match cx.support {
+                    ScreenSupport::Primary => "PRIMARY",
+                    ScreenSupport::Full => "FULL",
+                    ScreenSupport::Partial => "PARTIAL",
+                    ScreenSupport::Unsupported => "BAD",
                 };
+                let cur = if cx.cursor_visible { "V" } else { "H" };
+                let loss = if cx.lossless_restore { "L" } else { "D" };
+                let tag = format!("[{support}][{cur}][{loss}]");
                 write!(out, "\x1b[1;1H{tag}")?;
                 self.painted = Some(Area::new((0, 0).into(), (tag.len() as u16, 1).into()));
                 Ok(())
@@ -60,6 +72,7 @@ fn session_child() {
                 }
             }
         }
+        let restore_text = mode != "alt-text-no-restore";
         let (policy, child) = match mode.to_str().unwrap() {
             "alt-text-allow" => (
                 AltScreenText::allow(["sh"]),
@@ -79,12 +92,16 @@ fn session_child() {
                     read -r step5
                     printf '\033[2J\033[3;1Hclean'
                     read -r step6
+                    printf '\033]8;;https://example.com\007\033[3;1Hlinked\033]8;;\007'
+                    read -r step7
+                    printf '\033[2J\033[3;1Hclean2'
+                    read -r step8
                     cat
                     printf '\033[3;1Hafter-cat'
-                    read -r step7
+                    read -r step9
                     kill "$bg" 2>/dev/null || true
                     printf '\033[?1049l\r\nprimary-back\r\n'
-                    read -r step8
+                    read -r step10
                 "#,
             ),
             "alt-text-deny" => (
@@ -99,6 +116,29 @@ fn session_child() {
                     read -r step3
                 "#,
             ),
+            "alt-text-no-restore" => (
+                AltScreenText::Always,
+                r#"
+                    stty -echo
+                    printf '\033[?1049h\033[3;1Hno-restore'
+                    read -r step1
+                    printf '\033[?25l\033[3;1Hcur-hidden'
+                    read -r step2
+                    printf '\033[?25h\033[3;1Hcur-shown'
+                    read -r step3
+                "#,
+            ),
+            "alt-text-spawn-allowed" => (
+                AltScreenText::allow(["cat"]),
+                r#"
+                    stty -echo
+                    printf '\033[?1049h\033[3;1Hsh-only'
+                    read -r step1
+                    cat
+                    printf '\033[3;1Hsh-again'
+                    read -r step2
+                "#,
+            ),
             _ => (
                 AltScreenText::Always,
                 r#"
@@ -111,9 +151,38 @@ fn session_child() {
             ),
         };
         let status = Session::new()
+            .restore_text(restore_text)
             .alt_screen_text(policy)
             .command(["/bin/sh", "-c", child])
             .run(TextProbe { painted: None })
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "primary-foreground" {
+        use rsille_overlay::{Context, Overlay};
+        use rsille_render::area::Area;
+
+        struct ForegroundProbeOverlay {
+            painted: Option<Area>,
+        }
+        impl Overlay for ForegroundProbeOverlay {
+            fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> std::io::Result<()> {
+                self.hide(cx, out);
+                let fg = cx.foreground.unwrap_or("none");
+                let tag = format!("[FG:{fg}]");
+                let col0 = cx.cols.saturating_sub(tag.len() as u16);
+                write!(out, "\x1b[1;{}H{tag}", col0 + 1)?;
+                self.painted = Some(Area::new((col0, 0).into(), (tag.len() as u16, 1).into()));
+                Ok(())
+            }
+            fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+                if let Some(area) = self.painted.take() {
+                    cx.erase(area, out);
+                }
+            }
+        }
+        let status = Session::new()
+            .run(ForegroundProbeOverlay { painted: None })
             .unwrap();
         std::process::exit(status);
     }
@@ -708,7 +777,7 @@ fn alt_screen_text_allowlist_tracks_full_partial_and_hides_for_disallowed_child(
     let home = tempfile::tempdir().unwrap();
     let mut term = Terminal::spawn("alt-text-allow", "/bin/sh", home.path());
     term.wait_for("initial full support on allowed alt screen", |s| {
-        s.contains("ready") && s.contains("[FULL]")
+        s.contains("ready") && s.contains("[FULL][V][L]")
     });
 
     // Piped background child must NOT demote the TTY-owning allowed process,
@@ -716,34 +785,48 @@ fn alt_screen_text_allowlist_tracks_full_partial_and_hides_for_disallowed_child(
     term.raw.clear();
     term.send(b"\r");
     term.wait_for("typed frame with full support", |s| {
-        s.contains("typed") && s.contains("[FULL]")
+        s.contains("typed") && s.contains("[FULL][V][L]")
     });
     let wire = String::from_utf8_lossy(&term.raw);
     let typed = wire.find("typed").expect("child output");
-    let draw = wire[typed..].find("[FULL]").expect("overlay repainted");
+    let draw = wire[typed..]
+        .find("[FULL][V][L]")
+        .expect("overlay repainted");
     let sync_end = wire[typed..].find("\x1b[?2026l").expect("sync closed");
     assert!(draw < sync_end, "overlay must precede ?2026l: {wire:?}");
 
-    // Hiding the hardware cursor moves support to Partial.
+    // Hiding the hardware cursor keeps Full support and reports cursor_visible=false.
     term.send(b"\r");
-    term.wait_for("partial support when cursor hidden", |s| {
-        s.contains("ink-mode") && s.contains("[PARTIAL]")
+    term.wait_for("full support with hidden cursor", |s| {
+        s.contains("ink-mode") && s.contains("[FULL][H][L]")
     });
 
-    // Showing the cursor returns to Full.
+    // Showing the cursor restores cursor_visible=true while staying Full.
     term.send(b"\r");
-    term.wait_for("full support restored", |s| {
-        s.contains("back-full") && s.contains("[FULL]")
+    term.wait_for("cursor visible restored", |s| {
+        s.contains("back-full") && s.contains("[FULL][V][L]")
     });
 
-    // Lossy SGR (undercurl 4:3m) moves support to Partial; full ED 2 clears it back to Full.
+    // Lossy SGR (undercurl 4:3m) moves support to Partial with lossless_restore=false;
+    // full ED 2 clears it back to Full.
     term.send(b"\r");
     term.wait_for("partial support on undercurl", |s| {
-        s.contains("curly") && s.contains("[PARTIAL]")
+        s.contains("curly") && s.contains("[PARTIAL][V][D]")
     });
     term.send(b"\r");
     term.wait_for("full support after ED 2", |s| {
-        s.contains("clean") && s.contains("[FULL]")
+        s.contains("clean") && s.contains("[FULL][V][L]")
+    });
+
+    // OSC 8 hyperlink also moves support to Partial with lossless_restore=false;
+    // full ED 2 clears it back to Full.
+    term.send(b"\r");
+    term.wait_for("partial support on OSC 8", |s| {
+        s.contains("linked") && s.contains("[PARTIAL][V][D]")
+    });
+    term.send(b"\r");
+    term.wait_for("full support after second ED 2", |s| {
+        s.contains("clean2") && s.contains("[FULL][V][L]")
     });
 
     // Spawning an unlisted TTY child (`cat`) hides the overlay automatically.
@@ -755,15 +838,102 @@ fn alt_screen_text_allowlist_tracks_full_partial_and_hides_for_disallowed_child(
     // Exiting `cat` returns foreground control to `sh` and resumes drawing.
     term.send(b"\x04");
     term.wait_for("overlay resumes after disallowed child exits", |s| {
-        s.contains("after-cat") && s.contains("[FULL]")
+        s.contains("after-cat") && s.contains("[FULL][V][L]")
     });
 
     // Leaving the alternate screen switches back to Primary.
     term.send(b"\r");
     term.wait_for("primary screen restored", |s| {
-        s.contains("primary-back") && s.contains("[PRIMARY]")
+        s.contains("primary-back") && s.contains("[PRIMARY][V][L]")
     });
     term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn alt_screen_text_without_restore_is_partial_and_tracks_boundary_cursor() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-no-restore", "/bin/sh", home.path());
+    term.wait_for("partial support when restore_text is disabled", |s| {
+        s.contains("no-restore") && s.contains("[PARTIAL][V][D]")
+    });
+    term.send(b"\r");
+    term.wait_for("hidden cursor tracked via Boundary fallback", |s| {
+        s.contains("cur-hidden") && s.contains("[PARTIAL][H][D]")
+    });
+    term.send(b"\r");
+    term.wait_for("visible cursor restored via Boundary fallback", |s| {
+        s.contains("cur-shown") && s.contains("[PARTIAL][V][D]")
+    });
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn alt_screen_allowlist_detects_allowed_child_spawned_in_same_pgrp() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-spawn-allowed", "/bin/sh", home.path());
+    term.wait_for("initially hidden while unlisted sh owns alt screen", |s| {
+        s.contains("sh-only")
+            && !s.contains("[FULL]")
+            && !s.contains("[PARTIAL]")
+            && !s.contains("[BAD]")
+    });
+    // Spawning allowlisted `cat` inside the same pgrp must unhide the overlay.
+    term.send(b"\r");
+    term.wait_for(
+        "overlay appears when allowlisted cat spawns in same pgrp",
+        |s| s.contains("[FULL][V][L]"),
+    );
+    // Exiting `cat` returns to unlisted `sh` and hides the overlay again.
+    term.send(b"\x04");
+    term.wait_for("overlay hides again after cat exits", |s| {
+        s.contains("sh-again") && !s.contains("[FULL]") && !s.contains("[PARTIAL]")
+    });
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn primary_screen_tracks_foreground_child_and_shell_exec_replacement() {
+    let Some((name, shell)) = ["zsh", "bash"]
+        .into_iter()
+        .find_map(|name| find(name).map(|path| (name, path)))
+    else {
+        eprintln!("neither zsh nor bash installed; skipping");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    if name == "zsh" {
+        std::fs::write(home.path().join(".zshrc"), "PROMPT='$ '\n").unwrap();
+    } else {
+        std::fs::write(home.path().join(".bashrc"), "PS1='$ '\n").unwrap();
+    }
+    let mut term = Terminal::spawn("primary-foreground", &shell, home.path());
+    let shell_tag = format!("[FG:{name}]");
+    term.wait_for("shell prompt and foreground name", |s| {
+        s.contains("$ ") && s.contains(&shell_tag)
+    });
+
+    // Running a foreground child on the primary screen updates Context.foreground.
+    term.send(b"cat\r");
+    term.wait_for("primary foreground updates to cat", |s| {
+        s.contains("[FG:cat]")
+    });
+
+    // Exiting the child restores the shell name.
+    term.send(b"\x04");
+    term.wait_for("primary foreground returns to shell", |s| {
+        s.contains(&shell_tag)
+    });
+
+    // In-place `exec cat` keeps the same PID & PGID and must still update Context.foreground.
+    term.send(b"exec cat\r");
+    term.wait_for("primary foreground updates after shell exec", |s| {
+        s.contains("[FG:cat]")
+    });
+
+    term.send(b"\x04");
     assert_eq!(term.exit_status(), 0);
 }
 

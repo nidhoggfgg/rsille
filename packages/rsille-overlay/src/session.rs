@@ -84,20 +84,28 @@ impl Drop for Terminal {
     }
 }
 
+impl crate::foreground::ForegroundProbe for Pty {
+    fn foreground_pgid(&self) -> Option<i32> {
+        Pty::foreground_pgid(self)
+    }
+
+    fn foreground_pgrp_pids(&self, pgid: i32) -> Vec<i32> {
+        Pty::foreground_pgrp_pids(self, pgid)
+    }
+
+    fn foreground_command(&self, pgid: i32, pids: &[i32]) -> Option<Vec<String>> {
+        Pty::foreground_command(self, pgid, pids)
+    }
+}
+
 enum AltGate {
     Disabled,
     Always,
-    AllowList {
-        names: Vec<String>,
-        direct_allowed: bool,
-        last_pgid: Option<i32>,
-        last_pids: Vec<i32>,
-        allowed: bool,
-    },
+    AllowList(Vec<String>),
 }
 
 impl AltGate {
-    fn new(policy: &AltScreenText, command: &[std::ffi::OsString], shared: bool) -> Self {
+    fn new(policy: &AltScreenText, shared: bool) -> Self {
         if shared {
             return Self::Always;
         }
@@ -107,92 +115,41 @@ impl AltGate {
             AltScreenText::AllowList(raw) => {
                 let names = crate::foreground::normalize_allowlist(raw);
                 if names.is_empty() {
-                    return Self::Disabled;
-                }
-                let cmd: Vec<String> = command
-                    .iter()
-                    .map(|arg| arg.to_string_lossy().into_owned())
-                    .collect();
-                let direct_allowed =
-                    !cmd.is_empty() && crate::foreground::matches_allowlist(&cmd, &names);
-                Self::AllowList {
-                    names,
-                    direct_allowed,
-                    last_pgid: None,
-                    last_pids: Vec::new(),
-                    allowed: false,
+                    Self::Disabled
+                } else {
+                    Self::AllowList(names)
                 }
             }
         }
     }
 
-    fn reset(&mut self) {
-        if let Self::AllowList {
-            last_pgid,
-            last_pids,
-            allowed,
-            ..
-        } = self
-        {
-            *last_pgid = None;
-            last_pids.clear();
-            *allowed = false;
-        }
-    }
-
-    fn is_allowed(&self) -> bool {
+    fn allows(&self, foreground: Option<&str>) -> bool {
         match self {
             Self::Disabled => false,
             Self::Always => true,
-            Self::AllowList { allowed, .. } => *allowed,
+            Self::AllowList(names) => {
+                foreground.is_some_and(|cmd| crate::foreground::matches_allowlist_name(cmd, names))
+            }
         }
     }
+}
 
-    fn refresh(&mut self, pty: &Pty, force: bool) -> bool {
-        let Self::AllowList {
-            names,
-            direct_allowed,
-            last_pgid,
-            last_pids,
-            allowed,
-        } = self
-        else {
-            return self.is_allowed();
-        };
-        let Some(pgid) = pty.foreground_pgid() else {
-            *last_pgid = None;
-            last_pids.clear();
-            *allowed = *direct_allowed;
-            return *allowed;
-        };
-        if !force && *last_pgid == Some(pgid) {
-            if !*allowed && last_pids.len() <= 1 {
-                return false;
-            }
-            let pids = pty.foreground_pgrp_pids(pgid);
-            if pids == *last_pids {
-                return *allowed;
-            }
-            *last_pids = pids;
-        } else {
-            *last_pgid = Some(pgid);
-            *last_pids = pty.foreground_pgrp_pids(pgid);
-        }
-        if let Some(argv) = pty.foreground_command(pgid, last_pids) {
-            *allowed = crate::foreground::matches_allowlist(&argv, names);
-        } else {
-            *allowed = *direct_allowed;
-        }
-        *allowed
-    }
+fn cursor_visible(screen: Option<&Screen>, boundary: &Boundary) -> bool {
+    screen.map_or_else(
+        || !boundary.child_modes().cursor_hidden,
+        |s| !s.grid().hide_cursor(),
+    )
+}
+
+fn lossless_restore(alternate: bool, alt_degraded: bool, screen: Option<&Screen>) -> bool {
+    screen.is_some() && !(alternate && alt_degraded)
 }
 
 fn screen_support(
     alternate: bool,
     shared: bool,
     alt_allowed: bool,
-    alt_degraded: bool,
-    screen: Option<&Screen>,
+    lossless_restore: bool,
 ) -> ScreenSupport {
     if !alternate {
         return ScreenSupport::Primary;
@@ -203,11 +160,10 @@ fn screen_support(
     if !alt_allowed {
         return ScreenSupport::Unsupported;
     }
-    let hidden_cursor = screen.is_some_and(|s| s.grid().hide_cursor());
-    if hidden_cursor || alt_degraded {
-        ScreenSupport::Partial
-    } else {
+    if lossless_restore {
         ScreenSupport::Full
+    } else {
+        ScreenSupport::Partial
     }
 }
 
@@ -275,7 +231,7 @@ pub fn run<O: Overlay + ?Sized>(
     // the overlay can stay on the child's alternate screen.
     let shared = graphics == Graphics::Kitty;
     let prioritize_child = shared && options.prioritize_child_io;
-    let mut alt_gate = AltGate::new(&options.alt_screen_text, &options.command, shared);
+    let alt_gate = AltGate::new(&options.alt_screen_text, shared);
     let batch_delay = if prioritize_child {
         Duration::ZERO
     } else {
@@ -311,6 +267,17 @@ pub fn run<O: Overlay + ?Sized>(
     let mut pty = Pty::spawn(&spawn, hooks.as_mut(), &mode)?;
     #[cfg(windows)]
     let mut pty = Pty::spawn(&spawn)?;
+    #[cfg(unix)]
+    let has_hooks = hooks.is_some();
+    #[cfg(windows)]
+    let has_hooks = false;
+    let mut foreground = crate::foreground::ForegroundTracker::new(
+        &options.command,
+        direct,
+        pty.child_pgid(),
+        has_hooks,
+        epoch,
+    );
     mode.enter_raw()?;
     let mut terminal = Terminal {
         cleanup,
@@ -338,7 +305,7 @@ pub fn run<O: Overlay + ?Sized>(
         None
     };
     macro_rules! cx {
-        ($now:expr, $alternate:expr, $support:expr) => {
+        ($now:expr, $alternate:expr, $support:expr, $cursor_visible:expr, $lossless_restore:expr) => {
             Context {
                 now: $now,
                 epoch,
@@ -348,6 +315,9 @@ pub fn run<O: Overlay + ?Sized>(
                 graphics,
                 alternate: $alternate,
                 support: $support,
+                foreground: foreground.command(),
+                cursor_visible: $cursor_visible,
+                lossless_restore: $lossless_restore,
                 screen: &mut screen,
             }
         };
@@ -390,6 +360,7 @@ pub fn run<O: Overlay + ?Sized>(
                 match hooks.recv(&mut event) {
                     Ok(n) => {
                         if let Some(event) = crate::shell::parse(&event[..n]) {
+                            foreground.note_shell_event(event);
                             overlay.shell(event);
                         }
                     }
@@ -452,7 +423,13 @@ pub fn run<O: Overlay + ?Sized>(
             if browsing && !history.painted() {
                 update.clear();
                 overlay.interrupt_upload(&mut update);
-                overlay.hide(&mut cx!(now, boundary.alternate, current_support), &mut update);
+                let cur = cursor_visible(screen.as_ref(), &boundary);
+                let loss =
+                    lossless_restore(boundary.alternate, boundary.alt_degraded(), screen.as_ref());
+                overlay.hide(
+                    &mut cx!(now, boundary.alternate, current_support, cur, loss),
+                    &mut update,
+                );
                 cursor_update(&mut out, &update, boundary.origin_mode())?;
                 overlay.pointer_reset();
                 buttons = Buttons::default();
@@ -478,6 +455,9 @@ pub fn run<O: Overlay + ?Sized>(
             let was_alternate = boundary.alternate;
             let was_origin = boundary.origin_mode();
             let was_support = current_support;
+            let was_cursor_visible = cursor_visible(screen.as_ref(), &boundary);
+            let was_lossless_restore =
+                lossless_restore(was_alternate, boundary.alt_degraded(), screen.as_ref());
             let was_child_mouse = boundary.child_mouse();
             forwarded.clear();
             let relay = relay_modes(
@@ -501,16 +481,13 @@ pub fn run<O: Overlay + ?Sized>(
                 input_deadline = None;
                 overlay.pointer_reset();
             }
-            let alt_allowed = if !boundary.alternate {
-                alt_gate.reset();
-                false
-            } else if boundary.screen_selected {
-                alt_gate.refresh(&pty, true)
-            } else if tick {
-                alt_gate.refresh(&pty, false)
-            } else {
-                alt_gate.is_allowed()
-            };
+            if !batch.is_empty() {
+                foreground.note_child_output();
+            }
+            if tick || boundary.screen_selected || !batch.is_empty() || foreground.needs_refresh() {
+                foreground.refresh(&pty, now, boundary.screen_selected);
+            }
+            let alt_allowed = boundary.alternate && alt_gate.allows(foreground.command());
             let end = boundary.can_draw();
             // Keep background output on the physical live screen (including its
             // native scrollback), then put the anchored history view back in
@@ -539,7 +516,16 @@ pub fn run<O: Overlay + ?Sized>(
                     || lost_support
                     || (!prioritize_child && (!was_alternate || pre_alt_text))
                 {
-                    overlay.hide(&mut cx!(now, was_alternate, was_support), &mut update);
+                    overlay.hide(
+                        &mut cx!(
+                            now,
+                            was_alternate,
+                            was_support,
+                            was_cursor_visible,
+                            was_lossless_restore
+                        ),
+                        &mut update,
+                    );
                 } else if prioritize_child
                     && !batch.is_empty()
                     && (!end
@@ -577,16 +563,27 @@ pub fn run<O: Overlay + ?Sized>(
                     screen.feed(&batch);
                 }
             }
+            let end_cursor_visible = cursor_visible(screen.as_ref(), &boundary);
+            let end_lossless_restore =
+                lossless_restore(boundary.alternate, boundary.alt_degraded(), screen.as_ref());
             let end_support = screen_support(
                 boundary.alternate,
                 shared,
                 alt_allowed,
-                boundary.alt_degraded(),
-                screen.as_ref(),
+                end_lossless_restore,
             );
             current_support = end_support;
             if !batch.is_empty() {
-                overlay.output(&batch, &mut cx!(now, boundary.alternate, end_support));
+                overlay.output(
+                    &batch,
+                    &mut cx!(
+                        now,
+                        boundary.alternate,
+                        end_support,
+                        end_cursor_visible,
+                        end_lossless_restore
+                    ),
+                );
                 if options.prompt_bottom_margin > 0 && end && !boundary.alternate {
                     if let Some(screen) = &mut screen {
                         let start = forwarded.len();
@@ -617,7 +614,16 @@ pub fn run<O: Overlay + ?Sized>(
                     || ((!boundary.alternate || alt_text_active || alt_repaint_pending)
                         && batch.len() < CAP))
             {
-                overlay.draw(&mut cx!(now, boundary.alternate, end_support), &mut sprite)?;
+                overlay.draw(
+                    &mut cx!(
+                        now,
+                        boundary.alternate,
+                        end_support,
+                        end_cursor_visible,
+                        end_lossless_restore
+                    ),
+                    &mut sprite,
+                )?;
                 if let Some(keys) = overlay.take_edit_keys() {
                     if pending.is_empty() && !decoder.has_partial_report() {
                         pending.extend(keys);
@@ -822,8 +828,16 @@ pub fn run<O: Overlay + ?Sized>(
     let start = boundary.can_draw();
     let was_origin = boundary.origin_mode();
     if start && current_support.is_supported() {
+        let cur = cursor_visible(screen.as_ref(), &boundary);
+        let loss = lossless_restore(boundary.alternate, boundary.alt_degraded(), screen.as_ref());
         overlay.hide(
-            &mut cx!(Instant::now(), boundary.alternate, current_support),
+            &mut cx!(
+                Instant::now(),
+                boundary.alternate,
+                current_support,
+                cur,
+                loss
+            ),
             &mut update,
         );
     }
@@ -1240,31 +1254,81 @@ mod tests {
     #[test]
     fn classifies_screen_support_levels() {
         let mut screen = Screen::new(4, 20, (1, 1)).unwrap();
+        let mut boundary = Boundary::default();
         assert_eq!(
-            screen_support(false, false, false, false, Some(&screen)),
+            screen_support(false, false, false, true),
             ScreenSupport::Primary
         );
         assert_eq!(
-            screen_support(true, true, false, true, Some(&screen)),
+            screen_support(false, false, false, false),
+            ScreenSupport::Primary
+        );
+        assert_eq!(
+            screen_support(true, true, false, false),
             ScreenSupport::Full
         );
         assert_eq!(
-            screen_support(true, false, false, false, Some(&screen)),
+            screen_support(true, false, false, true),
             ScreenSupport::Unsupported
         );
+        assert_eq!(screen_support(true, false, true, true), ScreenSupport::Full);
         assert_eq!(
-            screen_support(true, false, true, false, Some(&screen)),
+            screen_support(true, false, true, false),
+            ScreenSupport::Partial
+        );
+
+        // Hiding the hardware cursor (?25l) keeps Full support while reporting cursor_visible=false.
+        screen.feed(b"\x1b[?1049h\x1b[?25l");
+        boundary.feed(b"\x1b[?1049h\x1b[?25l");
+        assert!(!cursor_visible(Some(&screen), &boundary));
+        assert!(!cursor_visible(None, &boundary));
+        let lossless = lossless_restore(boundary.alternate, boundary.alt_degraded(), Some(&screen));
+        assert!(lossless);
+        assert_eq!(
+            screen_support(boundary.alternate, false, true, lossless),
             ScreenSupport::Full
         );
+
+        // Disabling restore_text (screen=None) degrades alt-screen restoration to Partial.
+        assert!(!lossless_restore(
+            boundary.alternate,
+            boundary.alt_degraded(),
+            None
+        ));
         assert_eq!(
-            screen_support(true, false, true, true, Some(&screen)),
+            screen_support(boundary.alternate, false, true, false),
             ScreenSupport::Partial
         );
-        screen.feed(b"\x1b[?25l");
+
+        // Restoring the hardware cursor (?25h) updates both shadow-screen and Boundary fallback.
+        screen.feed(b"\x1b[?25h");
+        boundary.feed(b"\x1b[?25h");
+        assert!(cursor_visible(Some(&screen), &boundary));
+        assert!(cursor_visible(None, &boundary));
+
+        // Lossy SGR (4:3m) / OSC 8 triggers Partial with lossless_restore=false.
+        boundary.feed(b"\x1b[4:3m");
+        assert!(!lossless_restore(
+            boundary.alternate,
+            boundary.alt_degraded(),
+            Some(&screen)
+        ));
         assert_eq!(
-            screen_support(true, false, true, false, Some(&screen)),
+            screen_support(boundary.alternate, false, true, false),
             ScreenSupport::Partial
         );
+        boundary.feed(b"\x1b[2J");
+        assert!(lossless_restore(
+            boundary.alternate,
+            boundary.alt_degraded(),
+            Some(&screen)
+        ));
+        boundary.feed(b"\x1b]8;;https://example.com\x07");
+        assert!(!lossless_restore(
+            boundary.alternate,
+            boundary.alt_degraded(),
+            Some(&screen)
+        ));
     }
 
     #[test]

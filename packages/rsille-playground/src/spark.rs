@@ -880,7 +880,7 @@ impl Overlay for Spark {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsille_overlay::{CellPixels, Graphics, Screen};
+    use rsille_overlay::{CellPixels, Screen};
 
     #[test]
     fn relay_needs_three_adjacent_strikes_and_restarts_after_a_pause_or_wrap() {
@@ -1098,19 +1098,10 @@ mod tests {
         let now = Instant::now();
         let mut screen = Screen::new(5, 24, (1, 1));
         screen.as_mut().unwrap().feed(b"old output\r\n$ ");
-        let mut cx = Context {
-            now,
-            epoch: now,
-            cols: 24,
-            rows: 5,
-            cell: CellPixels {
-                width: 8,
-                height: 16,
-            },
-            graphics: Graphics::Text,
-            alternate: false,
-            support: rsille_overlay::ScreenSupport::Primary,
-            screen: &mut screen,
+        let mut cx = Context::new(now, 24, 5, &mut screen);
+        cx.cell = CellPixels {
+            width: 8,
+            height: 16,
         };
         let mut out = Vec::new();
         let mut spark = Spark::default();
@@ -1205,19 +1196,10 @@ mod tests {
                     spark.settings.overrides.insert(k, k == kind);
                 }
                 let now = Instant::now();
-                let mut cx = Context {
-                    now,
-                    epoch: now,
-                    cols: 24,
-                    rows: 4,
-                    cell: CellPixels {
-                        width: 8,
-                        height: 16,
-                    },
-                    graphics: Graphics::Text,
-                    alternate: false,
-                    support: rsille_overlay::ScreenSupport::Primary,
-                    screen: &mut screen,
+                let mut cx = Context::new(now, 24, 4, &mut screen);
+                cx.cell = CellPixels {
+                    width: 8,
+                    height: 16,
                 };
                 let mut out = Vec::new();
                 spark.draw(&mut cx, &mut out).unwrap();
@@ -1288,19 +1270,10 @@ mod tests {
             ..Spark::default()
         };
         let mut screen = Some(shell);
-        let mut cx = Context {
-            now,
-            epoch: now,
-            cols,
-            rows,
-            cell: CellPixels {
-                width: 8,
-                height: 16,
-            },
-            graphics: Graphics::Text,
-            alternate: false,
-            support: rsille_overlay::ScreenSupport::Primary,
-            screen: &mut screen,
+        let mut cx = Context::new(now, cols, rows, &mut screen);
+        cx.cell = CellPixels {
+            width: 8,
+            height: 16,
         };
         let mut bytes = Vec::new();
         spark.draw(&mut cx, &mut bytes).unwrap();
@@ -1348,19 +1321,10 @@ mod tests {
             ..Spark::default()
         };
         let mut screen = Some(shell);
-        let mut cx = Context {
-            now,
-            epoch: now,
-            cols: 24,
-            rows: 3,
-            cell: CellPixels {
-                width: 8,
-                height: 16,
-            },
-            graphics: Graphics::Text,
-            alternate: false,
-            support: rsille_overlay::ScreenSupport::Primary,
-            screen: &mut screen,
+        let mut cx = Context::new(now, 24, 3, &mut screen);
+        cx.cell = CellPixels {
+            width: 8,
+            height: 16,
         };
         for time in [Duration::ZERO, life] {
             cx.now = now + time;
@@ -1406,19 +1370,10 @@ mod tests {
             ..Spark::default()
         };
         let mut screen = Some(shell);
-        let mut cx = Context {
-            now,
-            epoch: now,
-            cols,
-            rows,
-            cell: CellPixels {
-                width: 8,
-                height: 16,
-            },
-            graphics: Graphics::Text,
-            alternate: false,
-            support: rsille_overlay::ScreenSupport::Primary,
-            screen: &mut screen,
+        let mut cx = Context::new(now, cols, rows, &mut screen);
+        cx.cell = CellPixels {
+            width: 8,
+            height: 16,
         };
         let mut crossed = [false; 2];
         let duration = Effect::Shadow.lifetime().as_millis() as u64;
@@ -1480,19 +1435,10 @@ mod tests {
                 ..Spark::default()
             };
             let mut screen = Some(shell);
-            let mut cx = Context {
-                now,
-                epoch: now,
-                cols,
-                rows,
-                cell: CellPixels {
-                    width: 8,
-                    height: 16,
-                },
-                graphics: Graphics::Text,
-                alternate: false,
-                support: rsille_overlay::ScreenSupport::Primary,
-                screen: &mut screen,
+            let mut cx = Context::new(now, cols, rows, &mut screen);
+            cx.cell = CellPixels {
+                width: 8,
+                height: 16,
             };
             let mut replaced_output_glyph = false;
             let mut touched_output_cell = false;
@@ -1677,19 +1623,10 @@ mod tests {
             assert!(shell.grid().row_wrapped(0));
             let now = Instant::now();
             let mut screen = Some(shell);
-            let mut cx = Context {
-                now,
-                epoch: now,
-                cols,
-                rows,
-                cell: CellPixels {
-                    width: 8,
-                    height: 16,
-                },
-                graphics: Graphics::Text,
-                alternate: false,
-                support: rsille_overlay::ScreenSupport::Primary,
-                screen: &mut screen,
+            let mut cx = Context::new(now, cols, rows, &mut screen);
+            cx.cell = CellPixels {
+                width: 8,
+                height: 16,
             };
             let mut spark = Spark {
                 editing: true,

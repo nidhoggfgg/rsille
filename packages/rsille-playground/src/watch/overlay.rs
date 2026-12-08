@@ -411,20 +411,13 @@ mod tests {
     #[test]
     fn zoom_keeps_the_same_placement_when_the_sharper_frame_arrives() {
         let now = Instant::now();
-        let mut cx = Context {
-            now,
-            epoch: now,
-            cols: 120,
-            rows: 40,
-            cell: CellPixels {
-                width: 10,
-                height: 20,
-            },
-            graphics: Graphics::Kitty,
-            alternate: false,
-            support: rsille_overlay::ScreenSupport::Primary,
-            screen: &mut None,
+        let mut none = None;
+        let mut cx = Context::new(now, 120, 40, &mut none);
+        cx.cell = CellPixels {
+            width: 10,
+            height: 20,
         };
+        cx.graphics = Graphics::Kitty;
         let mut frame = Frame {
             width: 320,
             height: 180,

@@ -311,6 +311,11 @@ impl Pty {
         self.child.wait()
     }
 
+    /// Initial process group ID of the spawned child (equal to its PID after `forkpty`).
+    pub fn child_pgid(&self) -> Option<i32> {
+        (self.child.0 > 0).then_some(self.child.0)
+    }
+
     /// Foreground process group ID currently controlling the PTY, if any.
     pub fn foreground_pgid(&self) -> Option<i32> {
         let pgid = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };

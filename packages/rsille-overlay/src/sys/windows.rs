@@ -263,6 +263,10 @@ impl Pty {
         }
     }
 
+    pub fn child_pgid(&self) -> Option<i32> {
+        None
+    }
+
     pub fn foreground_pgid(&self) -> Option<i32> {
         None
     }
