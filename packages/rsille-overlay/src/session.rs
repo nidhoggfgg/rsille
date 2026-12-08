@@ -189,6 +189,7 @@ pub fn run<O: Overlay + ?Sized>(
             "empty program path",
         ));
     }
+    crate::env::validate_ops(&options.env)?;
     #[cfg(unix)]
     let mut hooks = if !direct && options.shell_events {
         sys::Hooks::prepare(
@@ -257,6 +258,7 @@ pub fn run<O: Overlay + ?Sized>(
     let spawn = sys::Spawn {
         program: &program,
         args: options.command.get(1..).unwrap_or_default(),
+        env: &options.env,
         size: s,
         #[cfg(unix)]
         direct,
@@ -1426,5 +1428,31 @@ mod tests {
             out,
             b"body\x1b[?1000l\x1b[?1003l\x1b[?1006l\x1b[?1006h\x1b[?1003h\x1b7PET\x1b8\x1b[?2026l"
         );
+    }
+
+    #[test]
+    fn session_run_rejects_invalid_env_before_touching_terminal() {
+        struct Noop;
+        impl Overlay for Noop {
+            fn draw(&mut self, _: &mut Context<'_>, _: &mut Vec<u8>) -> io::Result<()> {
+                Ok(())
+            }
+            fn hide(&mut self, _: &mut Context<'_>, _: &mut Vec<u8>) {}
+        }
+
+        let base = Session::new().command(["/bin/sh", "-c", "true"]);
+        for invalid in [
+            base.clone().env("", "1"),
+            base.clone().env("BAD=KEY", "1"),
+            base.clone().env("BAD\0KEY", "1"),
+            base.clone().env("OK", "BAD\0VAL"),
+            base.clone().env_remove(""),
+            base.clone().env_remove("BAD=KEY"),
+            base.clone().env_remove("BAD\0KEY"),
+            base.clone().envs([("OK", "1"), ("ALSO=BAD", "2")]),
+        ] {
+            let err = invalid.run(Noop).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
     }
 }

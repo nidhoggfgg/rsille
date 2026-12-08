@@ -39,6 +39,7 @@
 //! [`std::io::ErrorKind::Unsupported`].
 
 pub mod boundary;
+mod env;
 mod foreground;
 pub(crate) mod mouse;
 pub mod screen;
@@ -445,6 +446,7 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
 #[derive(Debug, Clone)]
 pub struct Session {
     pub(crate) command: Vec<OsString>,
+    pub(crate) env: Vec<env::EnvOp>,
     pub(crate) backend: Option<RasterBackend>,
     pub(crate) raster: Option<InlineRasterSession>,
     pub(crate) alt_screen: bool,
@@ -470,6 +472,7 @@ impl Session {
     pub fn new() -> Self {
         Self {
             command: Vec::new(),
+            env: Vec::new(),
             backend: None,
             raster: None,
             alt_screen: false,
@@ -493,6 +496,42 @@ impl Session {
         S: Into<OsString>,
     {
         self.command = command.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Insert or update an environment variable for the child process.
+    ///
+    /// Keys that are empty or contain `=` or NUL, or values containing NUL,
+    /// cause [`Session::run`] to fail with [`io::ErrorKind::InvalidInput`].
+    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push(env::EnvOp::Set(key.into(), value.into()));
+        self
+    }
+
+    /// Remove an environment variable from the child process's inherited
+    /// environment.
+    ///
+    /// Keys that are empty or contain `=` or NUL cause [`Session::run`] to fail
+    /// with [`io::ErrorKind::InvalidInput`].
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env.push(env::EnvOp::Remove(key.into()));
+        self
+    }
+
+    /// Insert or update multiple environment variables for the child process.
+    ///
+    /// Keys that are empty or contain `=` or NUL, or values containing NUL,
+    /// cause [`Session::run`] to fail with [`io::ErrorKind::InvalidInput`].
+    pub fn envs<I, K, V>(mut self, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        self.env.extend(
+            vars.into_iter()
+                .map(|(key, value)| env::EnvOp::Set(key.into(), value.into())),
+        );
         self
     }
 

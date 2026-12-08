@@ -336,6 +336,88 @@ fn session_child() {
             .unwrap();
         std::process::exit(status);
     }
+    if mode == "env-direct" {
+        let child = r#"
+            stty -echo
+            dup=$(env | grep -c '^OVERRIDE_ME=')
+            printf 'sock=%s sess=%s over=%s dup=%s xdg=%s temp=%s back=%s term=%s\n' \
+                "$OVERLAY_IPC_SOCK" \
+                "$OVERLAY_SESSION_ID" \
+                "$OVERRIDE_ME" \
+                "$dup" \
+                "${XDG_DATA_HOME-unset}" \
+                "${TEMP_VAR-unset}" \
+                "$RESTORE_ME" \
+                "$TERM"
+            read -r done
+        "#;
+        let app = App::new(())
+            .update(|_, (), _| {})
+            .view(|_| label("env"))
+            .build();
+        let status = Session::new()
+            .command(["/bin/sh", "-c", child])
+            .env("OVERLAY_IPC_SOCK", "/tmp/sock-1")
+            .envs([("OVERLAY_SESSION_ID", "sess-42"), ("OVERRIDE_ME", "first")])
+            .env("OVERRIDE_ME", "second")
+            .env_remove("XDG_DATA_HOME")
+            .env("TEMP_VAR", "transient")
+            .env_remove("TEMP_VAR")
+            .env_remove("RESTORE_ME")
+            .env("RESTORE_ME", "back")
+            .run(WidgetOverlay::new(app, (5, 1)))
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "env-path" {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let search_path =
+            std::env::join_paths([home.join("bad_bin"), home.join("good_bin")]).unwrap();
+        let app = App::new(())
+            .update(|_, (), _| {})
+            .view(|_| label("path"))
+            .build();
+        let status = Session::new()
+            .command([
+                "rsille-path-sh",
+                "-c",
+                r#"stty -echo; printf 'argv0=<%s> sock=<%s>\n' "$0" "$OVERLAY_IPC_SOCK"; read -r done"#,
+            ])
+            .env("PATH", search_path)
+            .env("OVERLAY_IPC_SOCK", "/tmp/path-test.sock")
+            .run(WidgetOverlay::new(app, (6, 1)))
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "env-zsh" {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let app = App::new(String::new())
+            .update(|log: &mut String, msg, _ctx| match msg {
+                Msg::Shell(event) => *log = event,
+                Msg::Clear => log.clear(),
+            })
+            .view(badge_view)
+            .build();
+        let mut line = String::new();
+        let overlay = WidgetOverlay::new(app, (24, 1))
+            .anchor(Anchor::TopRight)
+            .on_shell(move |event| match event {
+                ShellEvent::Exec(exec) => {
+                    line = exec.to_owned();
+                    None
+                }
+                ShellEvent::Done(status) => Some(Msg::Shell(format!("{status} {line}"))),
+                _ => None,
+            });
+        let status = Session::new()
+            .mouse(true)
+            .env("OVERLAY_IPC_SOCK", "/tmp/zsh.sock")
+            .env("ZDOTDIR", home.join("custom-zdot"))
+            .env_remove("XDG_DATA_HOME")
+            .run(overlay)
+            .unwrap();
+        std::process::exit(status);
+    }
     if mode == "widget-input" {
         let (tx, rx) = std::sync::mpsc::channel();
         let app = App::new(())
@@ -1011,4 +1093,86 @@ fn detach_restores_cursor_keyboard_protocol_focus_paste_and_alt_screen() {
         show_cursor > leave_alt,
         "cursor show must follow ?1049l: {wire:?}"
     );
+}
+
+#[test]
+fn session_env_injects_overrides_and_removes_variables_in_direct_command() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("env-direct", "/bin/sh", home.path());
+    term.wait_for("env output", |s| {
+        s.contains("sock=/tmp/sock-1")
+            && s.contains("sess=sess-42")
+            && s.contains("over=second")
+            && s.contains("dup=1")
+            && s.contains("xdg=unset")
+            && s.contains("temp=unset")
+            && s.contains("back=back")
+            && s.contains("term=xterm-256color")
+    });
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn session_env_resolves_bare_program_via_child_path_and_preserves_argv0() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let bad_bin = home.path().join("bad_bin");
+    let good_bin = home.path().join("good_bin");
+    std::fs::create_dir_all(&bad_bin).unwrap();
+    std::fs::create_dir_all(&good_bin).unwrap();
+
+    // Non-executable file earlier in child PATH must be skipped.
+    let bad = bad_bin.join("rsille-path-sh");
+    std::fs::write(&bad, "#!/bin/sh\necho wrong\n").unwrap();
+    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    // Executable native binary (symlink to /bin/sh) later in child PATH must run
+    // with argv[0] preserved as the bare program name.
+    let good = good_bin.join("rsille-path-sh");
+    std::os::unix::fs::symlink("/bin/sh", &good).unwrap();
+
+    let mut term = Terminal::spawn("env-path", "/bin/sh", home.path());
+    term.wait_for("resolved command with preserved argv0", |s| {
+        s.contains("argv0=<rsille-path-sh>") && s.contains("sock=</tmp/path-test.sock>")
+    });
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn zsh_hooks_coexist_with_session_env_and_custom_zdotdir() {
+    let Some(zsh) = find("zsh") else {
+        eprintln!("zsh not installed; skipping");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let custom_zdot = home.path().join("custom-zdot");
+    std::fs::create_dir_all(&custom_zdot).unwrap();
+    std::fs::write(
+        custom_zdot.join(".zshrc"),
+        "PROMPT='$ '\nexport FROM_CUSTOM_ZSHRC=yes\n",
+    )
+    .unwrap();
+
+    let mut term = Terminal::spawn("env-zsh", &zsh, home.path());
+    term.wait_for("the badge", |s| s.contains("[]"));
+    term.wait_for("a prompt", |s| s.contains("$ "));
+
+    term.send(b"echo ok\r");
+    term.wait_for("zsh hook event", |s| s.contains("[0 echo ok]"));
+
+    term.send(
+        b"printf 'V:%s:%s:%s:%s:%s\\n' \"$OVERLAY_IPC_SOCK\" \"$FROM_CUSTOM_ZSHRC\" \"${_RSILLE_ORIG_ZDOTDIR-unset}\" \"${XDG_DATA_HOME-unset}\" \"$(env | grep -c '^ZDOTDIR=')\"\r",
+    );
+    term.wait_for("session env values inside zsh", |s| {
+        s.contains("V:/tmp/zsh.sock:yes:unset:unset:1")
+    });
+
+    term.send(b"test \"$ZDOTDIR\" = \"$HOME/custom-zdot\" && echo ZDOT_OK\r");
+    term.wait_for("custom ZDOTDIR restored", |s| s.contains("ZDOT_OK"));
+
+    term.send(b"exit\r");
+    assert_eq!(term.exit_status(), 0);
 }

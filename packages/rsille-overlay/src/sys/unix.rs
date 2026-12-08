@@ -164,17 +164,26 @@ impl Pty {
         mut hooks: Option<&mut Hooks>,
         mode: &TerminalMode,
     ) -> io::Result<Self> {
-        let environment = hooks
-            .as_ref()
-            .and_then(|hooks| hooks.inner.environment.as_ref())
-            .map(|environment| {
-                environment
-                    .iter()
-                    .map(|v| v.as_ptr())
-                    .chain(std::iter::once(std::ptr::null()))
-                    .collect::<Vec<_>>()
-            });
+        let zdotdir = hooks.as_ref().and_then(|hooks| hooks.inner.zdotdir());
+        let unix_env = if !spawn.env.is_empty() || zdotdir.is_some() {
+            Some(crate::env::build_unix_env(spawn.env, zdotdir)?)
+        } else {
+            None
+        };
+        let environment = unix_env.as_ref().map(|env| {
+            env.entries
+                .iter()
+                .map(|v| v.as_ptr())
+                .chain(std::iter::once(std::ptr::null()))
+                .collect::<Vec<_>>()
+        });
         let program = CString::new(spawn.program.as_bytes())?;
+        let exec_path = match &unix_env {
+            Some(env) if !spawn.program.as_bytes().contains(&b'/') => {
+                crate::env::resolve_in_path(spawn.program, env.path.as_deref())?
+            }
+            _ => program.clone(),
+        };
         let arguments = spawn
             .args
             .iter()
@@ -219,7 +228,7 @@ impl Pty {
                     }
                 }
                 if let Some(env) = &environment {
-                    libc::execve(program.as_ptr(), args.as_ptr(), env.as_ptr());
+                    libc::execve(exec_path.as_ptr(), args.as_ptr(), env.as_ptr());
                 } else if spawn.direct {
                     libc::execvp(program.as_ptr(), args.as_ptr());
                 } else {

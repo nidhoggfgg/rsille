@@ -85,6 +85,19 @@ impl Console {
             append_arg(&mut command, arg)?;
         }
         command.push(0);
+        let env_block = if spawn.env.is_empty() {
+            None
+        } else {
+            Some(crate::env::build_windows_env_block(spawn.env)?)
+        };
+        let mut flags = EXTENDED_STARTUPINFO_PRESENT;
+        let env_ptr = match &env_block {
+            Some(block) => {
+                flags |= CREATE_UNICODE_ENVIRONMENT;
+                block.as_ptr().cast()
+            }
+            None => null(),
+        };
         let mut bytes = 0;
         unsafe {
             InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
@@ -118,8 +131,8 @@ impl Console {
                     null(),
                     null(),
                     0,
-                    EXTENDED_STARTUPINFO_PRESENT,
-                    null(),
+                    flags,
+                    env_ptr,
                     null(),
                     &startup.StartupInfo,
                     &mut info,

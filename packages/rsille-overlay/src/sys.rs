@@ -22,6 +22,7 @@ pub struct Size {
 pub struct Spawn<'a> {
     pub program: &'a OsStr,
     pub args: &'a [OsString],
+    pub env: &'a [crate::env::EnvOp],
     pub size: Size,
     #[cfg(unix)]
     pub direct: bool,
