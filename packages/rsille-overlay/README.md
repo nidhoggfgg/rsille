@@ -31,10 +31,11 @@ read what was on the terminal before, and terminals reflow text on resize
 differently from the session's copy, so clearing is what keeps restored text
 correct. Use `alt_screen(true)` to keep your scrollback untouched.
 
-## A button over your shell
+## A floating widget over your shell
 
-`WidgetOverlay` hosts a regular rsille-tui app in a small box. Mouse clicks
-inside the box reach its widgets; the keyboard stays with the shell.
+`WidgetOverlay` hosts a regular rsille-tui app in a floating box. Mouse clicks
+and wheel events inside the box reach its widgets; the keyboard stays with the
+child unless you grant temporary focus with `WidgetOverlay::set_focused(true)`.
 
 ```rust,no_run
 use rsille_overlay::{Anchor, Session, ShellEvent, WidgetOverlay};
@@ -58,6 +59,22 @@ Session::new().mouse(true).run(overlay)?;
 # Ok::<(), std::io::Error>(())
 ```
 
+`WidgetOverlay` also supports runtime layout and lifecycle updates for
+expandable floating panels:
+
+- **Resize, anchor and visibility:** `set_size`, `size`, `set_anchor`
+  (including `Anchor::Center`), `set_margin`, `set_visible`, and `is_visible`.
+  Shrinking, moving or hiding erases the previous rectangle through the shadow
+  screen automatically.
+- **Screen policy:** `.screen_policy(WidgetScreenPolicy::AnySupported)`
+  (default), `PrimaryOnly` (same as `.primary_screen_only()`), or
+  `LosslessOnly` (suspends and erases cleanly if shadow restoration degrades to
+  `ScreenSupport::Partial`).
+- **Keyboard focus & events:** `set_focused`, `is_focused`, and `push_event`
+  route decoded keys and bracketed pastes directly into hosted rsille-tui
+  widgets while visible and active, and release focus automatically on
+  `Overlay::focus_reset`.
+
 Run the examples from bash, fish or zsh:
 
 ```sh
@@ -67,6 +84,8 @@ cargo run -p rsille-overlay --example click_counter -- top
 cargo run -p rsille-overlay --example yes_engineer     # click to send "yes, continue" and Enter
 cargo run -p rsille-overlay --example todolist
 cargo run -p rsille-overlay --example folder_tree
+cargo run -p rsille-overlay --example floating_panel         # Alt+E interactive panel over shell / TUI
+cargo run -p rsille-overlay --example floating_panel -- top  # same panel on an allowlisted alt screen
 ```
 
 The checklist starts with three English tasks. Click to toggle a task and use
@@ -76,21 +95,128 @@ The folder tree starts in the directory where you launched the example. Click
 a directory to expand or collapse it, and use the mouse wheel to browse longer
 listings. At an empty shell prompt, select a directory and click **cd here** to
 change the shell's working directory. Drag the title to reposition the panel.
+It uses `WidgetOverlay::primary_screen_only()`, so switching to the child's
+alternate screen hides the tree and disables its hit area, including in Kitty
+graphics sessions.
 
-The folder tree uses `WidgetOverlay::primary_screen_only()`. Switching to the
-child's alternate screen hides the tree and disables its hit area, including
-in Kitty graphics sessions. Returning to the primary screen restores its
-position and expanded folders.
+The floating panel demonstrates the 0.2 features together: it enables
+`AltScreenText::allow(...)` for fullscreen TUI programs (while still hiding
+automatically on unlisted programs such as `nvim` or `less`), summons and hides
+a focused `WidgetOverlay` on **Alt+E**, toggles between a centered panel
+(`Anchor::Center`) and a compact top-right dock on **Alt+M** or the button,
+captures mouse wheel and arrow keys inside the list, and dismisses cleanly on
+**Esc** without leaking bytes to the child.
 
 Press **Ctrl+]** to leave a session at any time, or `exit` the shell.
+
+## Alternate screens, foreground tracking and input interception
+
+Text and Sixel overlays hide on the child's alternate screen by default
+(`AltScreenText::Disabled`). Use `Session::alt_screen_text` to opt in:
+
+- `AltScreenText::allow(["codex", "claude", "pi", "pi-coding-agent"])`: allow
+  drawing while the PTY's foreground command matches the allowlist (unwrapping
+  wrappers and runtimes such as `env`, `node`, `bun`, `npx`, `python`, `uv`),
+  and automatically hide whenever an unlisted program such as `nvim` or `less`
+  owns the alternate screen.
+- `AltScreenText::Always`: allow drawing on every alternate screen.
+
+`Context` (marked `#[non_exhaustive]`, with `Context::new` for tests) exposes
+live screen state on both primary and alternate screens:
+
+- `cx.foreground`: current unwrapped lowercase foreground command name, if
+  known.
+- `cx.support`: `ScreenSupport::Primary`, `Full`, `Partial`, or `Unsupported`.
+  A hidden hardware cursor (`!cx.cursor_visible`, common in TUI apps like Pi or
+  Claude Code) stays `Full`; `Partial` specifically signals potentially lossy
+  shadow-screen restoration (`!cx.lossless_restore`, such as OSC 8 hyperlinks,
+  extended SGR attributes, child Kitty graphics, or `restore_text(false)`).
+- `cx.cursor_visible` and `cx.lossless_restore`: zero-cost signals for deciding
+  between hardware/software cursors and lossless-only panels.
+
+To add hotkeys or temporary keyboard focus, implement
+`Overlay::intercept_input` and `Overlay::focus_reset`. The session tokenizes
+input across platforms and supplies both lossless raw bytes (`InputChunk::raw`)
+and a decoded `crossterm::event::KeyEvent` (`InputChunk::key`, covering Unix
+VT/UTF-8, `modifyOtherKeys`, Kitty `CSI u` press/repeat/release, and Windows
+ConPTY Win32 Input Mode), along with `InputContext` (`alternate`, `support`,
+`foreground`, and exact bracketed-paste status `in_paste`). The session always
+keeps `detach_key` (`Ctrl+]`) highest priority, bypasses terminal query replies
+(DA1/DA2, DECRPM, CPR, OSC/APC/DCS) and focus reports directly to the child,
+and automatically bypasses interception and calls `focus_reset` on
+`Unsupported` screens or while browsing scrollback history.
+
+Sessions also support:
+
+- **Cross-thread wakeups:** create a `SessionWaker::new()`, attach it with
+  `Session::waker`, and call `waker.wake()` from background threads (IPC
+  listeners, file watchers, or `Session::run_with_input` producers) to trigger
+  an immediate redraw or PTY write without waiting for the 100 ms tick.
+- **Thread-safe child environment:** use `Session::env`, `Session::env_remove`,
+  and `Session::envs` to pass session-scoped variables (such as IPC socket
+  paths) without mutating process-global state via `std::env::set_var`.
+
+```rust,no_run
+use rsille_overlay::{
+    crossterm::event::{KeyCode, KeyEventKind, KeyModifiers},
+    AltScreenText, Context, InputChunk, InputContext, Overlay, Session, SessionWaker,
+};
+use std::io;
+
+struct HotkeyOverlay {
+    active: bool,
+}
+
+impl Overlay for HotkeyOverlay {
+    fn draw(&mut self, _cx: &mut Context<'_>, _out: &mut Vec<u8>) -> io::Result<()> {
+        Ok(())
+    }
+    fn hide(&mut self, _cx: &mut Context<'_>, _out: &mut Vec<u8>) {}
+    fn intercept_input(
+        &mut self,
+        input: InputChunk<'_>,
+        cx: &InputContext<'_>,
+        forward: &mut Vec<u8>,
+    ) {
+        if !cx.in_paste {
+            if let Some(key) = input.key {
+                if key.modifiers == KeyModifiers::ALT
+                    && matches!(key.code, KeyCode::Char('e' | 'E'))
+                {
+                    if key.kind == KeyEventKind::Press {
+                        self.active = !self.active;
+                    }
+                    return; // Consumed; not forwarded to the child.
+                }
+            }
+        }
+        forward.extend_from_slice(input.raw);
+    }
+    fn focus_reset(&mut self) {
+        self.active = false;
+    }
+}
+
+let waker = SessionWaker::new();
+Session::new()
+    .mouse(true)
+    .alt_screen_text(AltScreenText::allow(["codex", "claude", "pi", "pi-coding-agent"]))
+    .env("MY_OVERLAY_ENABLED", "1")
+    .waker(waker)
+    .run(HotkeyOverlay { active: false })?;
+# Ok::<(), std::io::Error>(())
+```
 
 ## Custom overlays
 
 Implement `Overlay` to write the bytes yourself, including Kitty or Sixel
 images. The trait has two required methods, `draw` and `hide`. Everything
-else (pointer hits, input, output, bell, shell events, resize) is optional.
-`Stack` combines several overlays; presses go to the topmost one that claims
-them.
+else (pointer hits, scroll capture, occupied `bounds`, input interception and
+focus reset, raw input/output, bell, shell events, resize) is optional.
+`Stack` combines several overlays: presses go to the topmost layer that claims
+`hit`, wheel events go to the topmost layer that claims `captures_scroll`
+(skipping non-scrollable layers above it), and `intercept_input` chains from
+top to bottom.
 
 ```rust,no_run
 use rsille_overlay::{Context, Overlay, Session};
@@ -111,6 +237,9 @@ impl Overlay for Clock {
             cx.erase(area, out); // Puts back the shell's text under the clock.
         }
     }
+    fn bounds(&self) -> Option<Area> {
+        self.0
+    }
 }
 
 Session::new().run(Clock(None))?;
@@ -122,12 +251,30 @@ Session::new().run(Clock(None))?;
 | | Text (default) | Sixel | Kitty |
 | --- | --- | --- | --- |
 | Enable | — | `.graphics(RasterBackend::Sixel)` | `.graphics(RasterBackend::Kitty)` |
-| On a fullscreen child (vim, top) | hidden | hidden | stays visible |
-| Mouse with `.mouse(true)` | overlay gets it while the child does not track the mouse | same as text | shared: claimed presses go to the overlay, the rest to the child in its own mouse mode |
+| On a fullscreen child (vim, top, codex) | hidden by default; enabled via `.alt_screen_text(...)` | same as text | stays visible |
+| Mouse with `.mouse(true)` | shared on supported screens by default (`MouseSharing::SupportedScreens`); yields native mouse on `Unsupported` alt screens | same as text | shared across primary and alternate screens |
 
-With mouse capture enabled, use the wheel over shell output to browse up to 1,000 lines from this session, three lines at a time. Type or scroll back to the bottom to resume interacting with the overlay. Widgets under the pointer can handle their own wheel events, and mouse-enabled foreground programs such as Neovim receive the wheel in their requested mode.
+With `.mouse(true)` and the default `MouseSharing::SupportedScreens`, presses
+claimed by `Overlay::hit` and vertical/horizontal wheel events claimed by
+`Overlay::captures_scroll` go to the overlay, while everything else is
+re-encoded in the child's own mouse mode. Entering an `Unsupported` alternate
+screen automatically disables outer capture and hands native mouse control
+back to the child (so native text selection and editors like `nvim` work
+untouched). Use `.mouse_sharing(MouseSharing::KittyOnly)` for the legacy 0.1
+behavior where Text and Sixel sessions yield mouse control whenever the child
+tracks the mouse or enters the alternate screen.
+
+Over primary-screen output while the child has not enabled mouse tracking,
+unclaimed vertical wheel events browse up to 1,000 lines from this session,
+three lines at a time. Type or scroll back to the bottom to resume interacting
+with the overlay. `WidgetOverlay` implements `captures_scroll` for its visible
+area so scrollable panels work without disturbing scrollback or mouse-enabled
+children; custom overlays default to `false` so non-scrollable decorations do
+not block scrolling behind them.
 
 `rsille pet` from rsille-playground is built on this crate.
+
+## Windows (ConPTY)
 
 On Windows 10 version 1809 and later, sessions use ConPTY. Start a native
 PowerShell session with the counter in Windows Terminal:
@@ -137,8 +284,12 @@ cargo run -p rsille-overlay --example click_counter -- powershell.exe -NoLogo
 ```
 
 The default Windows shell is `%COMSPEC%` (usually `cmd.exe`). Shell events
-are available for bash, fish and zsh on Unix. On Windows, a visible overlay
-claims mouse presses through `Overlay::hit`. ConPTY receives the other presses
-in cell coordinates and delivers them according to the child’s input mode.
+are available for bash, fish and zsh on Unix. On Windows, visible overlays
+claim presses via `Overlay::hit` and wheel events via `Overlay::captures_scroll`
+while ConPTY receives unclaimed events in cell coordinates, `Overlay::intercept_input`
+decodes ConPTY's Win32 Input Mode sequences (including UTF-16 surrogate pairs
+and key releases) into `crossterm::event::KeyEvent`, `SessionWaker` wakes the
+ConPTY wait handle immediately, and `Session::env` / `envs` builds a sorted
+Unicode environment block for `CreateProcessW`.
 Windows Terminal 1.22 and later supports Sixel. Restart a raster session after
 changing the terminal font or DPI so it can measure the new cell size.

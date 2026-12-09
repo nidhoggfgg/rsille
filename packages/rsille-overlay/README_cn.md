@@ -20,9 +20,9 @@ shell 的活动会以事件形式报告，叠加层可以据此做出反应：
 
 会话启动时和每次调整窗口大小后都会清屏。会话无法读取终端上原有的内容，终端在调整大小时重排文字的方式也与会话保存的副本不同，清屏才能保证补回的文字正确。想保留回滚记录，可以使用 `alt_screen(true)`。
 
-## 在 shell 上放一个按钮
+## 在 shell 上放一个悬浮组件
 
-`WidgetOverlay` 把普通的 rsille-tui 应用放进一个小方框。方框内的鼠标点击会交给其中的组件，键盘始终留给 shell。
+`WidgetOverlay` 把普通的 rsille-tui 应用放进一个悬浮方框。方框内的鼠标点击和滚轮事件会交给其中的组件；键盘默认留给子程序，需要时可通过 `WidgetOverlay::set_focused(true)` 临时接管。
 
 ```rust,no_run
 use rsille_overlay::{Anchor, Session, ShellEvent, WidgetOverlay};
@@ -46,6 +46,12 @@ Session::new().mouse(true).run(overlay)?;
 # Ok::<(), std::io::Error>(())
 ```
 
+`WidgetOverlay` 支持运行期动态调整布局、可见性与键盘焦点，适合做可展开/收起的悬浮面板：
+
+- **动态尺寸、锚点与显隐**：`set_size`、`size`、`set_anchor`（支持 `Anchor::Center`）、`set_margin`、`set_visible` 与 `is_visible`。缩小、移动或隐藏时会自动通过影子屏擦除旧区域。
+- **屏幕策略**：`.screen_policy(WidgetScreenPolicy::AnySupported)`（默认）、`PrimaryOnly`（与 `.primary_screen_only()` 等价）或 `LosslessOnly`（当备选屏恢复降级为 `ScreenSupport::Partial` 时原地挂起并完整擦除）。
+- **键盘焦点与事件注入**：`set_focused`、`is_focused` 与 `push_event` 可在组件可见且激活时将跨平台解码的按键与括号粘贴送入 rsille-tui 组件，并在 `Overlay::focus_reset` 时自动释放焦点。
+
 在 bash、fish 或 zsh 中运行示例：
 
 ```sh
@@ -55,19 +61,92 @@ cargo run -p rsille-overlay --example click_counter -- top
 cargo run -p rsille-overlay --example yes_engineer     # 点击输入 "yes, continue" 并回车
 cargo run -p rsille-overlay --example todolist
 cargo run -p rsille-overlay --example folder_tree
+cargo run -p rsille-overlay --example floating_panel         # 在 shell / TUI 中按 Alt+E 呼出悬浮面板
+cargo run -p rsille-overlay --example floating_panel -- top  # 在允许的备选屏上直接试用悬浮面板
 ```
 
 待办清单内置三条英文任务。点击任务可勾选或取消勾选，点击 **Clear done** 可清除本次会话中已完成的任务。
 
-目录树从启动示例时的工作目录开始，点击文件夹即可展开或收起，条目较多时可用滚轮浏览。在空白 shell 提示符下，选中目录并点击 **cd here**，当前 shell 就会切换到该目录。拖动标题可以移动面板。
+目录树从启动示例时的工作目录开始，点击文件夹即可展开或收起，条目较多时可用滚轮浏览。在空白 shell 提示符下，选中目录并点击 **cd here**，当前 shell 就会切换到该目录。拖动标题可以移动面板。目录树通过 `WidgetOverlay::primary_screen_only()` 只在主屏幕显示，子程序进入备用屏幕时自动隐藏并停用命中区域（Kitty 图形会话中同样生效）。
 
-目录树通过 `WidgetOverlay::primary_screen_only()` 只在主屏幕显示。子程序进入备用屏幕时，目录树隐藏并停止接收点击。回到主屏幕后恢复原来的位置和展开状态。这个设置在 Kitty 图形会话中同样生效。
+悬浮面板示例综合演示了 0.2 的核心能力：通过 `AltScreenText::allow(...)` 在允许的全屏 TUI 备选屏上启用叠加层（遇到未列白名单的 `nvim`、`less` 等程序仍自动隐藏）；按 **Alt+E** 呼出或隐藏获焦的 `WidgetOverlay`，按 **Alt+M** 或点击按钮在居中展开模式（`Anchor::Center`）与右上角紧凑模式间切换，支持方向键、回车与鼠标滚轮浏览列表，按 **Esc** 关闭面板且不向子程序泄露按键。
 
 随时按 **Ctrl+]** 退出会话，也可以在 shell 中输入 `exit`。
 
+## 备选屏叠加、前台进程追踪与按键拦截
+
+文本和 Sixel 叠加层默认不在子程序的备用屏幕上绘制（`AltScreenText::Disabled`）。可以通过 `Session::alt_screen_text` 开启：
+
+- `AltScreenText::allow(["codex", "claude", "pi", "pi-coding-agent"])`：仅当 PTY 前台逻辑命令命中白名单时允许在备选屏绘制（自动解包 `env`、`node`、`bun`、`npx`、`python`、`uv` 等运行器）；切入未列白名单的程序（如 `nvim`、`less`）时自动隐藏并交还终端控制。
+- `AltScreenText::Always`：允许在所有备选屏上绘制。
+
+`Context`（已标记 `#[non_exhaustive]`，提供 `Context::new` 供测试构造）在主屏与备选屏上统一暴露当前状态：
+
+- `cx.foreground`：当前 PTY 前台逻辑命令名（小写 basename，无法判定时为 `None`）。
+- `cx.support`：`ScreenSupport::Primary`、`Full`、`Partial` 或 `Unsupported`。仅隐藏硬件光标（`!cx.cursor_visible`，例如 Pi / Claude Code 的常态）仍保持 `Full`；`Partial` 专指影子屏恢复可能有损（`!cx.lossless_restore`，如出现 OSC 8 超链接、扩展 SGR、子进程 Kitty 图像或关闭了 `restore_text(false)`）。
+- `cx.cursor_visible` 与 `cx.lossless_restore`：零开销布尔信号，便于区分硬件/软件光标与无损绘制策略。
+
+如需全局热键或临时键盘焦点，可实现 `Overlay::intercept_input` 与 `Overlay::focus_reset`。会话会在全平台自动对输入分词并同时提供原始字节（`InputChunk::raw`）与标准化的 `crossterm::event::KeyEvent`（`InputChunk::key`，兼容 Unix VT/UTF-8、`modifyOtherKeys`、Kitty `CSI u` 的 Press/Repeat/Release 以及 Windows ConPTY 的 Win32 Input Mode），并附带 `InputContext`（`alternate`、`support`、`foreground` 以及精确的括号粘贴标记 `in_paste`）。`detach_key`（`Ctrl+]`）始终最高优先；终端查询回复（DA1/DA2、DECRPM、CPR、OSC/APC/DCS）与焦点报告会绕过拦截直达子进程；切入 `Unsupported` 屏或回看滚动历史时自动旁路拦截并调用 `focus_reset`。
+
+会话同时提供：
+
+- **跨线程即时唤醒**：创建 `SessionWaker::new()` 并通过 `Session::waker` 绑定后，后台线程（IPC 监听、文件监听或 `Session::run_with_input` 发送端）调用 `waker.wake()` 即可立即唤醒事件循环重绘或写入 PTY，无需等待 100 ms 的定时 tick。
+- **线程安全的子进程环境变量**：使用 `Session::env`、`Session::env_remove` 与 `Session::envs` 安全注入会话级环境变量（如 IPC socket 路径），避免多线程下调用 `std::env::set_var`。
+
+```rust,no_run
+use rsille_overlay::{
+    crossterm::event::{KeyCode, KeyEventKind, KeyModifiers},
+    AltScreenText, Context, InputChunk, InputContext, Overlay, Session, SessionWaker,
+};
+use std::io;
+
+struct HotkeyOverlay {
+    active: bool,
+}
+
+impl Overlay for HotkeyOverlay {
+    fn draw(&mut self, _cx: &mut Context<'_>, _out: &mut Vec<u8>) -> io::Result<()> {
+        Ok(())
+    }
+    fn hide(&mut self, _cx: &mut Context<'_>, _out: &mut Vec<u8>) {}
+    fn intercept_input(
+        &mut self,
+        input: InputChunk<'_>,
+        cx: &InputContext<'_>,
+        forward: &mut Vec<u8>,
+    ) {
+        if !cx.in_paste {
+            if let Some(key) = input.key {
+                if key.modifiers == KeyModifiers::ALT
+                    && matches!(key.code, KeyCode::Char('e' | 'E'))
+                {
+                    if key.kind == KeyEventKind::Press {
+                        self.active = !self.active;
+                    }
+                    return; // 已消费，不转发给子进程。
+                }
+            }
+        }
+        forward.extend_from_slice(input.raw);
+    }
+    fn focus_reset(&mut self) {
+        self.active = false;
+    }
+}
+
+let waker = SessionWaker::new();
+Session::new()
+    .mouse(true)
+    .alt_screen_text(AltScreenText::allow(["codex", "claude", "pi", "pi-coding-agent"]))
+    .env("MY_OVERLAY_ENABLED", "1")
+    .waker(waker)
+    .run(HotkeyOverlay { active: false })?;
+# Ok::<(), std::io::Error>(())
+```
+
 ## 自定义叠加层
 
-实现 `Overlay` 即可自己输出字节，包括 Kitty 或 Sixel 图像。这个 trait 只有 `draw` 和 `hide` 两个必需方法，其余（指针命中、输入、输出、铃声、shell 事件、窗口大小变化）都可选。`Stack` 可以组合多个叠加层，按下操作交给最上层认领它的那一个。
+实现 `Overlay` 即可自己输出字节，包括 Kitty 或 Sixel 图像。这个 trait 只有 `draw` 和 `hide` 两个必需方法，其余（指针命中、滚轮归属 `captures_scroll`、占用区域 `bounds`、输入拦截 `intercept_input` 与 `focus_reset`、原始输入/输出、铃声、shell 事件、窗口大小变化）都可选。`Stack` 可以组合多个叠加层：按下事件交给最上层认领 `hit` 的那一层，滚轮事件交给最上层认领 `captures_scroll` 的那一层（会自动跳过上方不可滚图层），`intercept_input` 按自顶向下链式传递。
 
 ```rust,no_run
 use rsille_overlay::{Context, Overlay, Session};
@@ -88,6 +167,9 @@ impl Overlay for Clock {
             cx.erase(area, out); // 补回时钟下面的 shell 文字。
         }
     }
+    fn bounds(&self) -> Option<Area> {
+        self.0
+    }
 }
 
 Session::new().run(Clock(None))?;
@@ -99,12 +181,16 @@ Session::new().run(Clock(None))?;
 | | 文本（默认） | Sixel | Kitty |
 | --- | --- | --- | --- |
 | 启用方式 | — | `.graphics(RasterBackend::Sixel)` | `.graphics(RasterBackend::Kitty)` |
-| 子程序全屏时（vim、top） | 隐藏 | 隐藏 | 保持可见 |
-| `.mouse(true)` 时的鼠标 | 子程序未开启鼠标跟踪时交给叠加层 | 同文本 | 共享：叠加层认领的按下归叠加层，其余按子程序自己的鼠标模式转发 |
+| 子程序全屏时（vim、top、codex） | 默认隐藏；可通过 `.alt_screen_text(...)` 按策略启用 | 同文本 | 保持可见 |
+| `.mouse(true)` 时的鼠标 | 默认在所有受支持屏幕上共享（`MouseSharing::SupportedScreens`）；进入 `Unsupported` 备选屏时交还原生鼠标 | 同文本 | 主屏与备选屏均共享 |
 
-开启鼠标后，在 shell 输出上滚动滚轮可以回看本次会话的文字，每次三行，最多保留 1,000 行。输入或滚回底部即可回到实时画面，继续和挂件互动。指针下的挂件可以处理自己的滚轮事件。开启鼠标的 Neovim 等前台程序仍按自身设置接收滚轮。
+开启 `.mouse(true)` 后，默认的 `MouseSharing::SupportedScreens` 会在所有允许绘制的屏幕上按 `Overlay::hit` 与 `Overlay::captures_scroll` 分流鼠标事件：命中的点击、拖拽与竖/横向滚轮归叠加层，未命中的事件按子进程请求的鼠标模式原样转译转发；切入 `Unsupported` 备选屏时会自动关闭外层捕获并交还原生鼠标（原生拖选文字以及 `nvim` 等全屏程序不受影响）。如需兼容 0.1 行为，可调用 `.mouse_sharing(MouseSharing::KittyOnly)`。
+
+在主屏输出上且子程序未开启鼠标跟踪时，未被叠加层认领的竖向滚轮可回看本次会话的文字，每次三行，最多保留 1,000 行；输入或滚回底部即可回到实时画面。`WidgetOverlay` 会为其可见区域自动实现 `captures_scroll`，而自定义叠加层默认返回 `false`，避免非滚动装饰层阻断后方滚屏。
 
 rsille-playground 中的 `rsille pet` 就构建在这个 crate 之上。
+
+## Windows（ConPTY）
 
 Windows 10 1809 及以上版本使用 ConPTY。在 Windows Terminal 中可以这样给原生 PowerShell 加上计数挂件：
 
@@ -112,4 +198,4 @@ Windows 10 1809 及以上版本使用 ConPTY。在 Windows Terminal 中可以这
 cargo run -p rsille-overlay --example click_counter -- powershell.exe -NoLogo
 ```
 
-Windows 默认启动 `%COMSPEC%`（通常是 `cmd.exe`）。命令执行和退出状态等 shell 事件由 Unix 上的 bash、fish、zsh 钩子提供。在 Windows 上，可见挂件通过 `Overlay::hit` 认领按下事件，其余点击按字符格坐标交给 ConPTY，再由子程序的输入模式决定如何处理。Windows Terminal 1.22 及以上版本支持 Sixel。更改字体或 DPI 后，重新启动图形会话即可重新测量字符格尺寸。
+Windows 默认启动 `%COMSPEC%`（通常是 `cmd.exe`）。命令执行和退出状态等 shell 事件由 Unix 上的 bash、fish、zsh 钩子提供。在 Windows 上，可见挂件通过 `Overlay::hit` 认领按下事件、通过 `Overlay::captures_scroll` 认领滚轮事件，其余事件按字符格坐标交给 ConPTY；`Overlay::intercept_input` 会解码 ConPTY 的 Win32 Input Mode 序列（含 UTF-16 代理对与按键释放）为 `crossterm::event::KeyEvent`；`SessionWaker` 直接复用 ConPTY 唤醒句柄即时触发；`Session::env` / `envs` 会为 `CreateProcessW` 构造排序后的 Unicode 环境块。Windows Terminal 1.22 及以上版本支持 Sixel。更改字体或 DPI 后，重新启动图形会话即可重新测量字符格尺寸。

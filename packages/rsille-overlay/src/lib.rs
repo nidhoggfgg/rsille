@@ -11,10 +11,20 @@
 //! - finding safe redraw points in the child's byte stream, even when a
 //!   sequence is split across reads;
 //! - keeping a shadow copy of the child's screen so text covered by the
-//!   overlay can be put back ([`Context::erase`]);
-//! - sharing the mouse with the child: presses the overlay [`Overlay::hit`]s
-//!   stay with the overlay through drag and release, everything else is
-//!   re-encoded in the mode the child asked for;
+//!   overlay can be put back ([`Context::erase`]), including on allowlisted
+//!   alternate screens ([`Session::alt_screen_text`]);
+//! - tracking the PTY's foreground command across primary and alternate screens
+//!   ([`Context::foreground`]) and hiding automatically on unlisted fullscreen
+//!   programs;
+//! - sharing the mouse with the child across supported screens
+//!   ([`MouseSharing`]): presses claimed by [`Overlay::hit`] and scroll events
+//!   claimed by [`Overlay::captures_scroll`] stay with the overlay, while
+//!   everything else is re-encoded in the mode the child asked for;
+//! - tokenizing and decoding keyboard input across Unix VT, Kitty `CSI u`,
+//!   `modifyOtherKeys`, and Windows ConPTY Win32 Input Mode for
+//!   [`Overlay::intercept_input`] while passing terminal query replies through;
+//! - waking idle sessions immediately from background threads ([`SessionWaker`])
+//!   and injecting child environment variables safely ([`Session::env`]);
 //! - reporting what the shell is doing ([`ShellEvent`]) for bash, fish and zsh;
 //! - restoring the terminal on exit, including after errors.
 //!

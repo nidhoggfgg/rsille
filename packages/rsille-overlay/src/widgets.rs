@@ -550,7 +550,7 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsille_tui::prelude::{App, button, label};
+    use rsille_tui::prelude::{button, label, App};
 
     fn counter() -> WidgetOverlay<u32, ()> {
         let app = App::new(0u32)

@@ -494,7 +494,9 @@ fn pick_deepest(entries: &[(i32, i32)]) -> Option<i32> {
     entries
         .iter()
         .map(|&(pid, _)| {
-            let is_leaf = !entries.iter().any(|&(other, ppid)| other != pid && ppid == pid);
+            let is_leaf = !entries
+                .iter()
+                .any(|&(other, ppid)| other != pid && ppid == pid);
             (is_leaf, depth_of(pid), pid)
         })
         .max()
@@ -581,9 +583,8 @@ fn macos_uses_pty(pid: i32, slave_rdev: u32) -> bool {
 fn macos_bsd_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let ret = unsafe {
-        libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
-    };
+    let ret =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
     (ret == size).then_some(info)
 }
 

@@ -313,8 +313,7 @@ impl Boundary {
                                 self.modes.kitty_keyboard_depth[screen].saturating_sub(pop);
                         } else if let Some(rest) = self.csi.strip_prefix(b"=") {
                             let flags = rest.split(|&c| c == b';').next().unwrap_or_default();
-                            self.modes.kitty_keyboard_set[screen] =
-                                parse_u16_or(flags, 0) != 0;
+                            self.modes.kitty_keyboard_set[screen] = parse_u16_or(flags, 0) != 0;
                         }
                     } else if b == b'r'
                         && !self
@@ -374,8 +373,13 @@ impl Boundary {
                 (self.state, b),
                 (Escape, b'_' | b'P' | b']') | (_, 0x9f | 0x90 | 0x9d)
             );
-            if matches!(self.state, String { osc: true, esc: false })
-                && !matches!(b, 7 | 0x18 | 0x1a | 0x1b | 0x9c)
+            if matches!(
+                self.state,
+                String {
+                    osc: true,
+                    esc: false
+                }
+            ) && !matches!(b, 7 | 0x18 | 0x1a | 0x1b | 0x9c)
             {
                 self.osc_probe = match (self.osc_probe, b) {
                     (OscProbe::Start, b'8') => OscProbe::Code8,
@@ -477,9 +481,9 @@ fn strip_sync_param(params: &[u8]) -> Option<Vec<u8>> {
 }
 
 fn decimal(digits: &[u8]) -> u16 {
-    digits
-        .iter()
-        .fold(0u16, |n, c| n.saturating_mul(10).saturating_add(u16::from(c - b'0')))
+    digits.iter().fold(0u16, |n, c| {
+        n.saturating_mul(10).saturating_add(u16::from(c - b'0'))
+    })
 }
 
 fn parse_u16_or(digits: &[u8], default: u16) -> u16 {
@@ -728,7 +732,10 @@ mod tests {
         b.feed(b"\x1b8");
         assert!(b.origin_mode(), "DECRC restores origin mode");
         b.feed(b"\x1b[?1049l");
-        assert!(b.origin_mode(), "leaving ?1049 restores primary origin mode");
+        assert!(
+            b.origin_mode(),
+            "leaving ?1049 restores primary origin mode"
+        );
         b.feed(b"\x1b[?6l");
         assert!(!b.origin_mode());
     }
