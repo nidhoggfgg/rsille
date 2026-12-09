@@ -62,7 +62,7 @@ pub use screen::Screen;
 pub use stack::Stack;
 pub use vt100;
 pub use waker::SessionWaker;
-pub use widgets::{Anchor, WidgetOverlay};
+pub use widgets::{Anchor, WidgetOverlay, WidgetScreenPolicy};
 
 use rsille_render::area::Area;
 use std::{
@@ -398,6 +398,13 @@ pub trait Overlay {
         false
     }
 
+    /// The main screen rectangle currently occupied by this overlay (zero-based
+    /// cells), if any. Higher-level orchestrators can use this for layout
+    /// avoidance or clipping.
+    fn bounds(&self) -> Option<Area> {
+        None
+    }
+
     /// A pointer event for the overlay: claimed presses with their drags and
     /// releases, and hover motion anywhere (also forwarded to the child).
     fn pointer(&mut self, _pointer: Pointer) {}
@@ -486,6 +493,9 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     }
     fn captures_scroll(&self, pointer: &Pointer) -> bool {
         (**self).captures_scroll(pointer)
+    }
+    fn bounds(&self) -> Option<Area> {
+        (**self).bounds()
     }
     fn pointer(&mut self, pointer: Pointer) {
         (**self).pointer(pointer)

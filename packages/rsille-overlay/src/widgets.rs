@@ -1,5 +1,7 @@
 //! Float a regular rsille-tui application over the child's output.
-use crate::{Context, MouseKind, Overlay, Pointer, ShellEvent};
+use crate::{
+    Context, InputChunk, InputContext, MouseKind, Overlay, Pointer, ScreenSupport, ShellEvent,
+};
 use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use rsille_render::{
     area::{Area, Size},
@@ -15,17 +17,52 @@ pub enum Anchor {
     TopRight,
     BottomLeft,
     BottomRight,
+    Center,
     /// A zero-based cell for the top-left corner, clamped to the viewport.
     At(u16, u16),
 }
 
+/// Controls which screen support levels a [`WidgetOverlay`] may draw on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WidgetScreenPolicy {
+    /// Show only on the primary screen (equivalent to
+    /// [`WidgetOverlay::primary_screen_only`]).
+    PrimaryOnly,
+    /// Show on any screen where the session allows drawing
+    /// ([`ScreenSupport::Primary`], [`ScreenSupport::Full`], and
+    /// [`ScreenSupport::Partial`]; default).
+    #[default]
+    AnySupported,
+    /// Show only on screens with lossless shadow-screen restoration
+    /// ([`ScreenSupport::Primary`] and [`ScreenSupport::Full`]), suspending
+    /// when restoration becomes lossy ([`ScreenSupport::Partial`]) or the
+    /// screen is [`ScreenSupport::Unsupported`].
+    ///
+    /// A hidden hardware cursor alone stays [`ScreenSupport::Full`] and does
+    /// not suspend the widget under this policy.
+    LosslessOnly,
+}
+
+impl WidgetScreenPolicy {
+    fn allows(self, alternate: bool, support: ScreenSupport) -> bool {
+        match self {
+            Self::PrimaryOnly => !alternate && matches!(support, ScreenSupport::Primary),
+            Self::AnySupported => support.is_supported(),
+            Self::LosslessOnly => {
+                matches!(support, ScreenSupport::Primary | ScreenSupport::Full)
+            }
+        }
+    }
+}
+
 type ShellMapper<M> = Box<dyn FnMut(ShellEvent<'_>) -> Option<M>>;
 
-/// A headless rsille-tui [`Runtime`] painted into a fixed-size box.
+/// A headless rsille-tui [`Runtime`] painted into a floating box.
 ///
 /// Mouse events inside the box reach the application's widgets, so buttons,
-/// checkboxes and lists work as usual. The keyboard stays with the child.
-/// Map [`ShellEvent`]s to application messages with [`Self::on_shell`].
+/// checkboxes and lists work as usual. Call [`Self::set_focused`] to also route
+/// decoded keyboard input and bracketed pastes to the widgets, and map
+/// [`ShellEvent`]s to application messages with [`Self::on_shell`].
 ///
 /// The box is painted as text and hidden whenever the child writes, then
 /// repainted, so it never corrupts the child's screen. Its cells are opaque.
@@ -41,10 +78,12 @@ pub struct WidgetOverlay<S, M: Send + 'static> {
     shown: Vec<rsille_render::buffer::Cell>,
     stale: bool,
     poke: bool,
+    visible: bool,
+    focused: bool,
     hovered: bool,
     drag_title: bool,
     drag_column: Option<u16>,
-    primary_screen_only: bool,
+    screen_policy: WidgetScreenPolicy,
     suspended: bool,
 }
 
@@ -65,10 +104,12 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
             shown: Vec::new(),
             stale: true,
             poke: true,
+            visible: true,
+            focused: false,
             hovered: false,
             drag_title: false,
             drag_column: None,
-            primary_screen_only: false,
+            screen_policy: WidgetScreenPolicy::AnySupported,
             suspended: false,
         }
     }
@@ -84,22 +125,120 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
         self
     }
 
-    /// Hide this widget and suspend its pointer interactions while the child
-    /// uses the alternate screen, including in Kitty graphics sessions.
-    pub fn primary_screen_only(mut self) -> Self {
-        self.primary_screen_only = true;
+    /// Control which screen support levels this widget may draw on (default
+    /// [`WidgetScreenPolicy::AnySupported`]).
+    pub fn screen_policy(mut self, policy: WidgetScreenPolicy) -> Self {
+        self.screen_policy = policy;
         self
     }
 
-    fn select_screen(&mut self, alternate: bool) {
-        let suspend = self.primary_screen_only && alternate;
-        if suspend && !self.suspended {
-            // The session erases the old frame before forwarding the switch.
-            // Drop its hit area and any clicks still waiting for a widget step.
-            self.painted = None;
-            self.events.clear();
-            self.pointer_reset();
+    /// Hide this widget and suspend its interactions while the child uses the
+    /// alternate screen, including in Kitty graphics sessions.
+    ///
+    /// Shorthand for `.screen_policy(WidgetScreenPolicy::PrimaryOnly)`.
+    pub fn primary_screen_only(self) -> Self {
+        self.screen_policy(WidgetScreenPolicy::PrimaryOnly)
+    }
+
+    /// Resize the hosted widget box. The old rectangle is erased on the next
+    /// draw before painting at the new size.
+    pub fn set_size(&mut self, (width, height): (u16, u16)) {
+        let size = Size { width, height };
+        if self.size == size {
+            return;
+        }
+        self.size = size;
+        self.runtime.resize(size);
+        // Drop queued mouse coordinates computed for the old dimensions.
+        self.events
+            .retain(|event| !matches!(event, Event::Mouse(_)));
+        self.drag_column = None;
+        self.hovered = false;
+        self.stale = true;
+        self.poke = true;
+    }
+
+    /// Current `(width, height)` of the hosted widget box in cells.
+    pub fn size(&self) -> (u16, u16) {
+        (self.size.width, self.size.height)
+    }
+
+    /// Change how the box is anchored within the viewport.
+    pub fn set_anchor(&mut self, anchor: Anchor) {
+        if self.anchor == anchor {
+            return;
+        }
+        self.anchor = anchor;
+        self.drag_column = None;
+        self.stale = true;
+        self.poke = true;
+    }
+
+    /// Change the margins kept free between the box and the anchored edges.
+    pub fn set_margin(&mut self, horizontal: u16, vertical: u16) {
+        let margin = (horizontal, vertical);
+        if self.margin == margin {
+            return;
+        }
+        self.margin = margin;
+        self.stale = true;
+        self.poke = true;
+    }
+
+    /// Show or hide the widget overlay. Hiding erases any painted cells on the
+    /// next draw and stops pointer/scroll/keyboard capture and wakeups.
+    pub fn set_visible(&mut self, visible: bool) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if visible {
             self.stale = true;
+            self.poke = true;
+        } else {
+            self.pointer_reset();
+            self.events.clear();
+            self.stale = true;
+            self.poke = self.painted.is_some();
+        }
+    }
+
+    /// Whether the widget overlay is currently visible (ignoring temporary
+    /// screen-policy suspension).
+    pub fn is_visible(&self) -> bool {
+        self.visible
+    }
+
+    /// Enqueue a crossterm [`Event`] directly for the next widget step.
+    pub fn push_event(&mut self, event: Event) {
+        self.events.push(event);
+        self.poke = true;
+    }
+
+    /// Control whether this widget consumes keyboard input and bracketed
+    /// pastes via [`Overlay::intercept_input`] while visible and active.
+    pub fn set_focused(&mut self, focused: bool) {
+        self.focused = focused;
+    }
+
+    /// Whether this widget currently holds keyboard focus.
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    fn select_screen(&mut self, alternate: bool, support: ScreenSupport) {
+        let suspend = !self.screen_policy.allows(alternate, support);
+        if suspend && !self.suspended {
+            // Keep `self.painted` intact if it was not already cleared by
+            // `hide()` so an in-place transition (such as `Full -> Partial`)
+            // erases its cells on the next `draw()`.
+            self.pointer_reset();
+            self.events.clear();
+            self.stale = true;
+            self.poke = self.painted.is_some();
+        } else if !suspend && self.suspended {
+            self.stale = true;
+            self.poke = true;
         }
         self.suspended = suspend;
     }
@@ -145,6 +284,10 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
             Anchor::TopRight => (right, my.min(bottom)),
             Anchor::BottomLeft => (mx.min(right), bottom),
             Anchor::BottomRight => (right, bottom),
+            Anchor::Center => (
+                ((cols - width) / 2).clamp(mx.min(right), right),
+                ((rows - height) / 2).clamp(my.min(bottom), bottom),
+            ),
             Anchor::At(x, y) => (x.min(right), y.min(bottom)),
         };
         Some(Area::new((x, y).into(), self.size))
@@ -208,8 +351,12 @@ fn modifiers(button: u16) -> KeyModifiers {
 
 impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> io::Result<()> {
-        self.select_screen(cx.alternate);
-        if self.suspended {
+        self.select_screen(cx.alternate, cx.support);
+        if !self.visible || self.suspended {
+            if let Some(old) = self.painted.take() {
+                cx.erase(old, out);
+            }
+            self.poke = false;
             return Ok(());
         }
         let events = std::mem::take(&mut self.events);
@@ -247,8 +394,8 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     }
 
     fn wake_at(&mut self, now: Instant) -> Option<Instant> {
-        if self.suspended {
-            return None;
+        if !self.visible || self.suspended {
+            return self.painted.is_some().then_some(now);
         }
         if self.poke || !self.events.is_empty() {
             return Some(now);
@@ -257,14 +404,21 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     }
 
     fn hit(&self, pointer: &Pointer) -> bool {
-        self.local(pointer).is_some()
+        self.visible && !self.suspended && self.local(pointer).is_some()
     }
 
     fn captures_scroll(&self, pointer: &Pointer) -> bool {
-        !self.suspended && self.hit(pointer)
+        self.visible && !self.suspended && self.hit(pointer)
+    }
+
+    fn bounds(&self) -> Option<Area> {
+        self.painted
     }
 
     fn pointer(&mut self, pointer: Pointer) {
+        if !self.visible || self.suspended {
+            return;
+        }
         let inside = self.local(&pointer);
         if self.drag_title && pointer.kind == MouseKind::LeftPress {
             self.drag_column = inside.and_then(|(x, y)| (y == 0).then_some(x));
@@ -340,10 +494,42 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
         }
     }
 
+    fn intercept_input(
+        &mut self,
+        input: InputChunk<'_>,
+        cx: &InputContext<'_>,
+        forward: &mut Vec<u8>,
+    ) {
+        if !self.focused
+            || !self.visible
+            || self.suspended
+            || !self.screen_policy.allows(cx.alternate, cx.support)
+        {
+            forward.extend_from_slice(input.raw);
+            return;
+        }
+        if cx.in_paste {
+            if !input.raw.is_empty() {
+                let text = String::from_utf8_lossy(input.raw).into_owned();
+                self.events.push(Event::Paste(text));
+                self.poke = true;
+            }
+            return;
+        }
+        if let Some(key) = input.key {
+            self.events.push(Event::Key(key));
+            self.poke = true;
+        }
+    }
+
+    fn focus_reset(&mut self) {
+        self.focused = false;
+    }
+
     fn output(&mut self, _bytes: &[u8], cx: &mut Context<'_>) {
-        // Mouse input can arrive between the screen switch and the next draw.
-        self.select_screen(cx.alternate);
-        if cx.alternate && !self.suspended {
+        // Mouse or keyboard input can arrive between a screen/support change and the next draw.
+        self.select_screen(cx.alternate, cx.support);
+        if cx.alternate && self.visible && !self.suspended {
             self.stale = true;
         }
     }
@@ -364,7 +550,7 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rsille_tui::prelude::{button, label, App};
+    use rsille_tui::prelude::{App, button, label};
 
     fn counter() -> WidgetOverlay<u32, ()> {
         let app = App::new(0u32)
@@ -527,7 +713,324 @@ mod tests {
         // Suspended on alternate screen: captures_scroll returns false.
         let mut alt_cx = Context::new(Instant::now(), 20, 5, &mut screen);
         alt_cx.alternate = true;
+        alt_cx.support = ScreenSupport::Full;
         overlay.output(b"\x1b[?1049h", &mut alt_cx);
         assert!(!overlay.captures_scroll(&wheel(13, 5, 64)));
+    }
+
+    #[test]
+    fn center_anchor_places_and_clamps_within_margins() {
+        let centered = counter().anchor(Anchor::Center);
+        // cols=20, width=8, mx=1 => right=11, (20-8)/2 = 6; rows=5, height=1, my=0 => (5-1)/2 = 2
+        assert_eq!(
+            centered.place(20, 5),
+            Some(Area::new((6, 2).into(), (8, 1).into()))
+        );
+        // Tight viewport: cols=9, width=8, mx=1 => right=0, clamped to 0 so last column stays free.
+        assert_eq!(
+            centered.place(9, 3),
+            Some(Area::new((0, 1).into(), (8, 1).into()))
+        );
+        // Large margin clamps to `right`.
+        let wide_margin = counter().anchor(Anchor::Center).margin(10, 2);
+        // cols=20, width=8, mx=10 => right=2; rows=5, height=1, my=2 => bottom=2
+        assert_eq!(
+            wide_margin.place(20, 5),
+            Some(Area::new((2, 2).into(), (8, 1).into()))
+        );
+        assert_eq!(centered.place(8, 5), None);
+    }
+
+    #[test]
+    fn dynamic_size_anchor_and_margin_erase_old_area_and_update_bounds() {
+        let mut overlay = counter();
+        let mut screen = crate::Screen::new(6, 24, (1, 1));
+        let mut grid = crate::Screen::new(6, 24, (1, 1)).unwrap();
+        let background = b"\x1b[6;1H0123456789abcdefghijklmn\x1b[3;1HABCDEFGHIJKLMNOPQRSTUVWX";
+        screen.as_mut().unwrap().feed(background);
+        grid.feed(background);
+
+        assert_eq!(overlay.bounds(), None);
+        let mut out = Vec::new();
+        {
+            let mut cx = Context::new(Instant::now(), 24, 6, &mut screen);
+            overlay.draw(&mut cx, &mut out).unwrap();
+        }
+        grid.feed(&out);
+        // Default BottomRight with margin (1, 0) on 24x6 for 8x1 => x=15, y=5
+        assert_eq!(
+            overlay.bounds(),
+            Some(Area::new((15, 5).into(), (8, 1).into()))
+        );
+        assert_eq!(overlay.size(), (8, 1));
+
+        // Verify `&mut O` forwards `bounds()`.
+        let overlay_ref: &mut dyn Overlay = &mut overlay;
+        assert_eq!(
+            overlay_ref.bounds(),
+            Some(Area::new((15, 5).into(), (8, 1).into()))
+        );
+
+        // Queue a stale mouse event before resizing to ensure `set_size` drops it.
+        overlay.pointer(click(17, 6));
+        assert!(!overlay.events.is_empty());
+
+        // Shrink and move to Center with updated margin.
+        overlay.set_size((6, 1));
+        assert_eq!(overlay.size(), (6, 1));
+        assert!(overlay.events.is_empty());
+        overlay.set_anchor(Anchor::Center);
+        overlay.set_margin(2, 1);
+        assert!(overlay.wake_at(Instant::now()).is_some());
+
+        out.clear();
+        {
+            let mut cx = Context::new(Instant::now(), 24, 6, &mut screen);
+            overlay.draw(&mut cx, &mut out).unwrap();
+        }
+        grid.feed(&out);
+
+        // Old BottomRight cells are losslessly restored.
+        assert_eq!(grid.grid().contents_between(5, 15, 5, 23), "fghijklm");
+        // New Center box is painted and tracked in `bounds()`.
+        let new_area = overlay.bounds().unwrap();
+        assert_eq!(new_area, Area::new((9, 2).into(), (6, 1).into()));
+        assert!(grid.grid().contents_between(2, 9, 2, 15).contains("n=0"));
+        assert_eq!(*overlay.state(), 0); // Dropped mouse click did not trigger button.
+    }
+
+    #[test]
+    fn set_visible_false_erases_without_spinning_and_disables_hits() {
+        let mut overlay = counter();
+        let mut screen = crate::Screen::new(5, 20, (1, 1));
+        let mut grid = crate::Screen::new(5, 20, (1, 1)).unwrap();
+        let shell = b"\x1b[5;1Hthe quick brown fox!";
+        screen.as_mut().unwrap().feed(shell);
+        grid.feed(shell);
+        let before = grid.grid().contents();
+
+        assert!(overlay.is_visible());
+        grid.feed(&draw(&mut overlay, &mut screen));
+        assert!(overlay.bounds().is_some());
+        assert_ne!(grid.grid().contents(), before);
+
+        // Hover the widget so `pointer_reset()` will synthesize a `Moved` event.
+        overlay.pointer(Pointer {
+            kind: MouseKind::Motion,
+            col: 13,
+            row: 5,
+            pixel: None,
+            button: 35,
+        });
+        assert!(overlay.hovered);
+
+        overlay.set_visible(false);
+        assert!(!overlay.is_visible());
+        assert!(!overlay.hit(&click(13, 5)));
+        assert!(!overlay.captures_scroll(&Pointer {
+            kind: MouseKind::Other,
+            col: 13,
+            row: 5,
+            pixel: None,
+            button: 64,
+        }));
+        // Must wake once to erase the still-painted rectangle.
+        assert!(overlay.wake_at(Instant::now()).is_some());
+
+        grid.feed(&draw(&mut overlay, &mut screen));
+        assert_eq!(grid.grid().contents(), before);
+        assert_eq!(overlay.bounds(), None);
+        // Once erased, no synthetic event or poke remains; wake_at stops completely.
+        assert_eq!(overlay.wake_at(Instant::now()), None);
+        assert!(draw(&mut overlay, &mut screen).is_empty());
+
+        // Showing again wakes and repaints.
+        overlay.set_visible(true);
+        assert!(overlay.is_visible());
+        assert!(overlay.wake_at(Instant::now()).is_some());
+        grid.feed(&draw(&mut overlay, &mut screen));
+        assert!(overlay.bounds().is_some());
+        assert!(grid.grid().contents().contains("n=0"));
+    }
+
+    #[test]
+    fn lossless_only_policy_erases_in_place_on_full_to_partial_without_hide() {
+        let mut overlay = counter().screen_policy(WidgetScreenPolicy::LosslessOnly);
+        let mut screen = crate::Screen::new(5, 20, (1, 1));
+        let mut grid = crate::Screen::new(5, 20, (1, 1)).unwrap();
+        let alt_text = b"\x1b[5;1Hpi-agent status line";
+        screen.as_mut().unwrap().feed(alt_text);
+        grid.feed(alt_text);
+        let before = grid.grid().contents();
+
+        // Alternate screen with `Full` support and hidden hardware cursor (Pi/Claude normal state):
+        // must draw normally under `LosslessOnly`.
+        let mut out = Vec::new();
+        {
+            let mut cx = Context::new(Instant::now(), 20, 5, &mut screen);
+            cx.alternate = true;
+            cx.support = ScreenSupport::Full;
+            cx.cursor_visible = false;
+            cx.lossless_restore = true;
+            overlay.draw(&mut cx, &mut out).unwrap();
+        }
+        grid.feed(&out);
+        assert!(overlay.bounds().is_some());
+        assert!(grid.grid().contents().contains("n=0"));
+
+        // In-place `Full -> Partial` transition (no prior `hide()`):
+        // output() suspends, hit/captures_scroll immediately turn false, wake_at wakes to erase.
+        {
+            let mut cx = Context::new(Instant::now(), 20, 5, &mut screen);
+            cx.alternate = true;
+            cx.support = ScreenSupport::Partial;
+            cx.lossless_restore = false;
+            overlay.output(b"\x1b[4:3m", &mut cx);
+        }
+        assert!(!overlay.hit(&click(13, 5)));
+        assert!(overlay.wake_at(Instant::now()).is_some());
+
+        // Next `draw()` explicitly erases the painted rectangle with zero ghosting.
+        out.clear();
+        {
+            let mut cx = Context::new(Instant::now(), 20, 5, &mut screen);
+            cx.alternate = true;
+            cx.support = ScreenSupport::Partial;
+            cx.lossless_restore = false;
+            overlay.draw(&mut cx, &mut out).unwrap();
+        }
+        grid.feed(&out);
+        assert_eq!(grid.grid().contents(), before);
+        assert_eq!(overlay.bounds(), None);
+        assert_eq!(overlay.wake_at(Instant::now()), None);
+
+        // Returning to `Full` resumes drawing cleanly.
+        out.clear();
+        {
+            let mut cx = Context::new(Instant::now(), 20, 5, &mut screen);
+            cx.alternate = true;
+            cx.support = ScreenSupport::Full;
+            cx.lossless_restore = true;
+            overlay.draw(&mut cx, &mut out).unwrap();
+        }
+        grid.feed(&out);
+        assert!(overlay.bounds().is_some());
+        assert!(grid.grid().contents().contains("n=0"));
+    }
+
+    #[test]
+    fn focused_widget_consumes_decoded_keys_paste_and_releases_on_focus_reset() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
+        use rsille_tui::prelude::text_input;
+
+        let app = App::new(String::new())
+            .update(|value: &mut String, next: String, _ctx| *value = next)
+            .view(|value: &String| text_input().value(value.as_str()).on_change(|v| v))
+            .build();
+        let mut overlay = WidgetOverlay::new(app, (14, 3));
+        let mut screen = crate::Screen::new(6, 20, (1, 1));
+        // Initial draw renders the text_input and lets us focus it via click.
+        draw(&mut overlay, &mut screen);
+        let bounds = overlay.bounds().unwrap();
+        overlay.pointer(click(bounds.x() + 2, bounds.y() + 2));
+        draw(&mut overlay, &mut screen);
+
+        let cx = InputContext::new();
+
+        // Unfocused: input passes through to child untouched.
+        assert!(!overlay.is_focused());
+        let mut forward = Vec::new();
+        overlay.intercept_input(
+            InputChunk {
+                raw: b"a",
+                key: Some(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+            },
+            &cx,
+            &mut forward,
+        );
+        assert_eq!(forward, b"a");
+        draw(&mut overlay, &mut screen);
+        assert_eq!(overlay.state(), "");
+
+        // Focused: Press, Release, and Paste are all consumed (not forwarded) and drive the widget.
+        overlay.set_focused(true);
+        assert!(overlay.is_focused());
+
+        forward.clear();
+        overlay.intercept_input(
+            InputChunk {
+                raw: b"h",
+                key: Some(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE)),
+            },
+            &cx,
+            &mut forward,
+        );
+        assert!(forward.is_empty());
+
+        // Kitty/Win32 key release is also consumed so it never leaks to the child.
+        let mut release = KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE);
+        release.kind = KeyEventKind::Release;
+        overlay.intercept_input(
+            InputChunk {
+                raw: b"\x1b[104;1:3u",
+                key: Some(release),
+            },
+            &cx,
+            &mut forward,
+        );
+        assert!(forward.is_empty());
+
+        // Bracketed paste converts to Event::Paste and is consumed.
+        let mut paste_cx = InputContext::new();
+        paste_cx.in_paste = true;
+        overlay.intercept_input(
+            InputChunk {
+                raw: b"ello",
+                key: None,
+            },
+            &paste_cx,
+            &mut forward,
+        );
+        assert!(forward.is_empty());
+
+        draw(&mut overlay, &mut screen);
+        assert_eq!(overlay.state(), "hello");
+
+        // `push_event` wakes and delivers events directly.
+        overlay.push_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('!'),
+            KeyModifiers::NONE,
+        )));
+        assert!(overlay.wake_at(Instant::now()).is_some());
+        draw(&mut overlay, &mut screen);
+        assert_eq!(overlay.state(), "hello!");
+
+        // Hidden widget does not intercept keys even while `is_focused()` is true.
+        overlay.set_visible(false);
+        forward.clear();
+        overlay.intercept_input(
+            InputChunk {
+                raw: b"z",
+                key: Some(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE)),
+            },
+            &cx,
+            &mut forward,
+        );
+        assert_eq!(forward, b"z");
+        overlay.set_visible(true);
+
+        // `focus_reset()` clears focus so subsequent keys forward to child again.
+        overlay.focus_reset();
+        assert!(!overlay.is_focused());
+        forward.clear();
+        overlay.intercept_input(
+            InputChunk {
+                raw: b"q",
+                key: Some(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
+            },
+            &cx,
+            &mut forward,
+        );
+        assert_eq!(forward, b"q");
     }
 }
