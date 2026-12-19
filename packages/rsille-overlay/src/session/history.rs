@@ -4,7 +4,7 @@ use std::io::{self, Write};
 const MAX_HISTORY_CELLS: usize = 256 * 1024;
 
 pub(super) struct History {
-    parser: vt100::Parser,
+    parser: crate::Screen,
     // The physical terminal may still show the previous position while a
     // burst of wheel reports is being decoded.
     painted: usize,
@@ -17,7 +17,7 @@ impl History {
         let (rows, cols) = crate::screen::dimensions(rows, cols)?;
         let capacity = 1000.min(MAX_HISTORY_CELLS / usize::from(cols.get()));
         Some(Self {
-            parser: vt100::Parser::new(rows, cols, capacity),
+            parser: crate::Screen::with_scrollback(rows, cols, capacity),
             capacity,
             painted: 0,
             session_alt,
@@ -25,27 +25,23 @@ impl History {
     }
 
     pub(super) fn resize(&mut self, rows: u16, cols: u16) -> bool {
-        let Some((rows, cols)) = crate::screen::dimensions(rows, cols) else {
-            return false;
-        };
-        if self.capacity * usize::from(cols.get()) > MAX_HISTORY_CELLS {
+        if self.capacity * usize::from(cols) > MAX_HISTORY_CELLS {
             return false;
         }
         self.bottom();
-        self.parser.set_size(rows, cols);
-        true
+        self.parser.resize(rows, cols)
     }
 
     pub(super) fn feed(&mut self, bytes: &[u8]) {
-        self.parser.process(bytes);
+        self.parser.feed(bytes);
     }
 
     pub(super) fn browsing(&self) -> bool {
-        self.parser.screen().scrollback() != 0
+        self.parser.grid().scrollback() != 0
     }
 
     pub(super) fn changed(&self) -> bool {
-        self.parser.screen().scrollback() != self.painted
+        self.parser.grid().scrollback() != self.painted
     }
 
     pub(super) fn painted(&self) -> bool {
@@ -53,8 +49,8 @@ impl History {
     }
 
     pub(super) fn scroll(&mut self, direction: i8) {
-        let current = self.parser.screen().scrollback();
-        self.parser.screen_mut().set_scrollback(if direction < 0 {
+        let current = self.parser.grid().scrollback();
+        self.parser.grid_mut().set_scrollback(if direction < 0 {
             current.saturating_add(3)
         } else {
             current.saturating_sub(3)
@@ -62,7 +58,7 @@ impl History {
     }
 
     pub(super) fn bottom(&mut self) {
-        self.parser.screen_mut().set_scrollback(0);
+        self.parser.grid_mut().set_scrollback(0);
     }
 
     // Return to the physical live screen before relaying any child bytes.
@@ -76,14 +72,14 @@ impl History {
             return Ok(());
         }
         if self.session_alt {
-            let offset = self.parser.screen().scrollback();
+            let offset = self.parser.grid().scrollback();
             self.bottom();
-            let grid = live.map_or(self.parser.screen(), crate::Screen::grid);
+            let grid = live.map_or(self.parser.grid(), crate::Screen::grid);
             out.write_all(grid.contents_formatted().as_bytes())?;
-            self.parser.screen_mut().set_scrollback(offset);
+            self.parser.grid_mut().set_scrollback(offset);
         } else {
             out.write_all(b"\x1b[?1049l")?;
-            if !self.parser.screen().hide_cursor() {
+            if !self.parser.grid().hide_cursor() {
                 out.write_all(b"\x1b[?25h")?;
             }
         }
@@ -96,7 +92,7 @@ impl History {
         out: &mut impl Write,
         live: Option<&crate::Screen>,
     ) -> io::Result<()> {
-        let offset = self.parser.screen().scrollback();
+        let offset = self.parser.grid().scrollback();
         if self.painted == offset {
             return Ok(());
         }
@@ -109,7 +105,7 @@ impl History {
         self.painted = offset;
         // Position each row explicitly. contents_formatted() would also
         // restore the *live* cursor, possibly printing its last cell here.
-        let screen = self.parser.screen();
+        let screen = self.parser.grid();
         out.write_all(b"\x1b[?25l\x1b[0m\x1b[2J")?;
         let (_, cols) = screen.size();
         for (index, row) in screen.rows_formatted(0, cols.get()).enumerate() {

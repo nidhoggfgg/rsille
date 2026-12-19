@@ -19,11 +19,14 @@ pub struct Hooks {
     _startup: tempfile::TempDir,
     /// Arguments placed before `-i`.
     pub args: Vec<CString>,
-    /// A replacement environment, if the shell needs one.
-    pub environment: Option<Vec<CString>>,
 }
 
 impl Hooks {
+    /// Temporary `ZDOTDIR` containing zsh startup hooks, if this shell is zsh.
+    pub fn zdotdir(&self) -> Option<&Path> {
+        (self.shell == Shell::Zsh).then_some(self._startup.path())
+    }
+
     /// Returns the hooks and the socket end the child must inherit, or `None`
     /// for shells without hooks.
     pub fn prepare(
@@ -66,7 +69,6 @@ impl Hooks {
                     _startup: startup,
                     // Long options must precede bash's single-letter ones.
                     args: vec![c"--rcfile".into(), CString::new(rc.as_os_str().as_bytes())?],
-                    environment: None,
                 },
                 sender,
             )));
@@ -90,7 +92,6 @@ impl Hooks {
                     shell: Shell::Fish,
                     args: vec![c"-C".into(), CString::new(source)?],
                     _startup: startup,
-                    environment: None,
                 },
                 sender,
             )));
@@ -101,28 +102,12 @@ impl Hooks {
             include_str!("shell/startup.zshenv"),
         )?;
         fs::write(startup.path().join(".zshrc"), script)?;
-        let mut environment = Vec::new();
-        for (mut name, value) in std::env::vars_os() {
-            if name == "_RSILLE_ORIG_ZDOTDIR" {
-                continue;
-            }
-            if name == "ZDOTDIR" {
-                name = "_RSILLE_ORIG_ZDOTDIR".into();
-            }
-            name.push("=");
-            name.push(value);
-            environment.push(CString::new(name.as_bytes())?);
-        }
-        let mut setting = std::ffi::OsString::from("ZDOTDIR=");
-        setting.push(startup.path());
-        environment.push(CString::new(setting.as_bytes())?);
         Ok(Some((
             Self {
                 events,
                 shell: Shell::Zsh,
                 _startup: startup,
                 args: vec![],
-                environment: Some(environment),
             },
             sender,
         )))

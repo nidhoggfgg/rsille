@@ -11,10 +11,20 @@
 //! - finding safe redraw points in the child's byte stream, even when a
 //!   sequence is split across reads;
 //! - keeping a shadow copy of the child's screen so text covered by the
-//!   overlay can be put back ([`Context::erase`]);
-//! - sharing the mouse with the child: presses the overlay [`Overlay::hit`]s
-//!   stay with the overlay through drag and release, everything else is
-//!   re-encoded in the mode the child asked for;
+//!   overlay can be put back ([`Context::erase`]), including on allowlisted
+//!   alternate screens ([`Session::alt_screen_text`]);
+//! - tracking the PTY's foreground command across primary and alternate screens
+//!   ([`Context::foreground`]) and hiding automatically on unlisted fullscreen
+//!   programs;
+//! - sharing the mouse with the child across supported screens
+//!   ([`MouseSharing`]): presses claimed by [`Overlay::hit`] and scroll events
+//!   claimed by [`Overlay::captures_scroll`] stay with the overlay, while
+//!   everything else is re-encoded in the mode the child asked for;
+//! - tokenizing and decoding keyboard input across Unix VT, Kitty `CSI u`,
+//!   `modifyOtherKeys`, and Windows ConPTY Win32 Input Mode for
+//!   [`Overlay::intercept_input`] while passing terminal query replies through;
+//! - waking idle sessions immediately from background threads ([`SessionWaker`])
+//!   and injecting child environment variables safely ([`Session::env`]);
 //! - reporting what the shell is doing ([`ShellEvent`]) for bash, fish and zsh;
 //! - restoring the terminal on exit, including after errors.
 //!
@@ -39,6 +49,9 @@
 //! [`std::io::ErrorKind::Unsupported`].
 
 pub mod boundary;
+mod env;
+mod foreground;
+mod input;
 pub(crate) mod mouse;
 pub mod screen;
 #[cfg(any(unix, windows))]
@@ -48,14 +61,18 @@ mod shell;
 mod stack;
 #[cfg(any(unix, windows))]
 mod sys;
+mod waker;
 mod widgets;
 
+pub use crossterm;
+pub use input::{InputChunk, InputContext};
 pub use mouse::MouseKind;
 pub use rsille_render::raster_output::{CellPixels, InlineRasterSession, RasterBackend};
 pub use screen::Screen;
 pub use stack::Stack;
 pub use vt100;
-pub use widgets::{Anchor, WidgetOverlay};
+pub use waker::SessionWaker;
+pub use widgets::{Anchor, WidgetOverlay, WidgetScreenPolicy};
 
 use rsille_render::area::Area;
 use std::{
@@ -67,14 +84,90 @@ use std::{
 /// How the overlay can draw on this terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Graphics {
-    /// Only character cells. Overlays hide while the child uses the alternate screen.
+    /// Only character cells. Overlays hide on the alternate screen unless
+    /// enabled with [`Session::alt_screen_text`].
     Text,
     /// Kitty image placements float above the text grid, so they never cover
     /// the child's characters and can stay visible on the alternate screen.
     Kitty,
     /// Sixel images are written into the grid like text and hide on the
-    /// alternate screen.
+    /// alternate screen unless enabled with [`Session::alt_screen_text`].
     Sixel,
+}
+
+/// How well the current screen supports overlay drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenSupport {
+    /// The child's normal primary screen.
+    Primary,
+    /// An alternate screen with full overlay support: Kitty graphics, or an
+    /// allowed text/Sixel alternate screen whose shadow-screen restoration is
+    /// lossless ([`Context::lossless_restore`] is `true`). A hidden hardware
+    /// cursor alone does not demote `Full` to `Partial`; check
+    /// [`Context::cursor_visible`].
+    Full,
+    /// An allowed text/Sixel alternate screen where shadow-screen restoration
+    /// may be lossy ([`Context::lossless_restore`] is `false`), such as when
+    /// text restoration is disabled or the screen emitted OSC 8 hyperlinks,
+    /// unsupported extended SGR attributes, or child Kitty graphics.
+    Partial,
+    /// An alternate screen where this session does not draw. The session hides
+    /// the overlay automatically and skips [`Overlay::draw`] and
+    /// [`Overlay::wake_at`].
+    Unsupported,
+}
+
+impl ScreenSupport {
+    /// Whether the session may draw on this screen.
+    pub fn is_supported(self) -> bool {
+        !matches!(self, Self::Unsupported)
+    }
+}
+
+/// Policy for drawing text or Sixel overlays on the child's alternate screen.
+///
+/// Kitty graphics float above the text grid and always remain available on
+/// alternate screens regardless of this setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AltScreenText {
+    /// Never draw text or Sixel overlays on the child's alternate screen (default).
+    #[default]
+    Disabled,
+    /// Allow text or Sixel overlays on any alternate screen.
+    Always,
+    /// Allow text or Sixel overlays only while the PTY's foreground program
+    /// matches one of these command names (case-insensitive basename, including
+    /// script names under common interpreters such as `node` or `python3`).
+    AllowList(Vec<String>),
+}
+
+impl AltScreenText {
+    /// Allow text or Sixel overlays only on alternate screens owned by one of `names`.
+    pub fn allow<I, S>(names: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self::AllowList(names.into_iter().map(Into::into).collect())
+    }
+}
+
+/// Policy for sharing the terminal mouse between the overlay and the child.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MouseSharing {
+    /// Legacy 0.1 behavior: only Kitty graphics sessions share the mouse; text
+    /// and Sixel sessions yield native mouse control whenever the child enables
+    /// mouse tracking or switches to the alternate screen.
+    KittyOnly,
+    /// Share the mouse on every screen where the overlay may draw (default):
+    /// [`ScreenSupport::Primary`] and any allowed alternate screen. Presses
+    /// claimed by [`Overlay::hit`] and scroll events claimed by
+    /// [`Overlay::captures_scroll`] go to the overlay, while unclaimed events
+    /// are re-encoded and forwarded in the child's own mouse mode. Switching
+    /// to an [`ScreenSupport::Unsupported`] alternate screen automatically
+    /// hands native mouse control back to the child.
+    #[default]
+    SupportedScreens,
 }
 
 /// The interactive shell that reports [`ShellEvent`]s.
@@ -120,6 +213,7 @@ pub struct Attach {
 }
 
 /// The terminal state while drawing, hiding or reading output.
+#[non_exhaustive]
 pub struct Context<'a> {
     pub now: Instant,
     pub epoch: Instant,
@@ -130,13 +224,64 @@ pub struct Context<'a> {
     pub graphics: Graphics,
     /// The child is showing its alternate screen (a fullscreen program).
     pub alternate: bool,
+    /// How well the current screen supports overlay drawing.
+    pub support: ScreenSupport,
+    /// Current PTY foreground logical command name (lowercase basename with
+    /// common wrappers/runtimes such as `env`, `node`, `python`, `npx`, `uv`
+    /// unwrapped), e.g. `"codex"`, `"pi"`, `"pi-coding-agent"`, `"claude"`,
+    /// `"nvim"`, or `None` when it cannot be determined.
+    pub foreground: Option<&'a str>,
+    /// Whether the child's hardware cursor is currently visible (from the
+    /// shadow screen, falling back to [`boundary::Boundary`]'s `?25h`/`?25l`
+    /// tracking when text restoration is disabled). When `false` (for example
+    /// in Pi or Claude Code), cursor-following effects should use a software
+    /// cursor.
+    pub cursor_visible: bool,
+    /// Whether shadow-screen restoration for [`Context::erase`] is lossless on
+    /// the current screen (`false` when [`Session::restore_text`] is disabled,
+    /// the grid is too large, or this screen emitted OSC 8 hyperlinks,
+    /// unsupported extended SGR, or child Kitty graphics).
+    ///
+    /// Each buffer keeps its own warning until cleared. Ordinary OSC 8 links
+    /// are restored on a best-effort basis with bounded storage. Use this
+    /// flag on the primary screen too, where `support` remains `Primary`.
+    pub lossless_restore: bool,
     /// A copy of the child's visible text, or `None` when restoration is
     /// disabled or the grid is too large. An overlay that keeps its own
     /// handle may move it out temporarily but must put it back.
     pub screen: &'a mut Option<Screen>,
+    // Only populated for a pre-output hide when simple absolute writes
+    // can be checked for overlap. Other hides are unconditional.
+    pub(crate) pending_output: Option<&'a [u8]>,
 }
 
-impl Context<'_> {
+impl<'a> Context<'a> {
+    /// Construct a primary-screen text context for tests or off-session previews.
+    ///
+    /// Public fields may be customized after construction.
+    pub fn new(now: Instant, cols: u16, rows: u16, screen: &'a mut Option<Screen>) -> Self {
+        let cursor_visible = screen.as_ref().is_none_or(|s| !s.grid().hide_cursor());
+        let lossless_restore = screen.is_some();
+        Self {
+            now,
+            epoch: now,
+            cols,
+            rows,
+            cell: CellPixels {
+                width: 0,
+                height: 0,
+            },
+            graphics: Graphics::Text,
+            alternate: false,
+            support: ScreenSupport::Primary,
+            foreground: None,
+            cursor_visible,
+            lossless_restore,
+            screen,
+            pending_output: None,
+        }
+    }
+
     /// Time since the session started.
     pub fn elapsed(&self) -> Duration {
         self.now.saturating_duration_since(self.epoch)
@@ -174,6 +319,20 @@ impl Pointer {
             65 => Some(1),
             _ => None,
         }
+    }
+
+    /// `Some(-1)` for wheel left, `Some(1)` for wheel right.
+    pub fn horizontal_scroll(&self) -> Option<i8> {
+        match self.button & !(4 | 8 | 16) {
+            66 => Some(-1),
+            67 => Some(1),
+            _ => None,
+        }
+    }
+
+    /// Whether this report is a vertical or horizontal scroll wheel event.
+    pub fn is_scroll(&self) -> bool {
+        self.scroll().is_some() || self.horizontal_scroll().is_some()
     }
 }
 
@@ -236,10 +395,29 @@ pub trait Overlay {
     }
 
     /// Whether a press at this pointer position belongs to the overlay. A
-    /// claimed button keeps going to the overlay until it is released. In the
-    /// shell, a hit on a wheel event scrolls the overlay under the pointer.
+    /// claimed button keeps going to the overlay until it is released.
+    /// Scroll wheel ownership is controlled separately by
+    /// [`Self::captures_scroll`].
     fn hit(&self, _pointer: &Pointer) -> bool {
         false
+    }
+
+    /// Whether a scroll wheel event (vertical or horizontal) at this pointer
+    /// position belongs to the overlay (default `false`, leaving scrollback
+    /// history and child scroll undisturbed).
+    ///
+    /// Implementations should check `pointer`'s coordinates (for example via
+    /// [`Self::hit`]), because sessions and [`Stack`] query this directly for
+    /// wheel events.
+    fn captures_scroll(&self, _pointer: &Pointer) -> bool {
+        false
+    }
+
+    /// The main screen rectangle currently occupied by this overlay (zero-based
+    /// cells), if any. Higher-level orchestrators can use this for layout
+    /// avoidance or clipping.
+    fn bounds(&self) -> Option<Area> {
+        None
     }
 
     /// A pointer event for the overlay: claimed presses with their drags and
@@ -252,6 +430,28 @@ pub trait Overlay {
 
     /// The child took over the mouse or switched screens. Drop drags and grabs.
     fn pointer_reset(&mut self) {}
+
+    /// Intercept and filter a single tokenized input unit before it is written
+    /// to the child. Append bytes that should continue to the child to
+    /// `forward`; appending nothing consumes the unit.
+    ///
+    /// Bypassed on [`ScreenSupport::Unsupported`] screens, in scrollback history,
+    /// or when a saved cursor or stalled update prevents drawing. Terminal
+    /// replies, focus reports and claimed mouse events skip this hook.
+    /// The default forwards `input.raw` unchanged.
+    fn intercept_input(
+        &mut self,
+        input: InputChunk<'_>,
+        _cx: &InputContext<'_>,
+        forward: &mut Vec<u8>,
+    ) {
+        forward.extend_from_slice(input.raw);
+    }
+
+    /// Called when the current screen becomes [`ScreenSupport::Unsupported`] or
+    /// the session resets keyboard focus (for example on entering scrollback
+    /// or when drawing is blocked), so overlays can release temporary focus.
+    fn focus_reset(&mut self) {}
 
     /// Input bytes just delivered to the child (keys, paste, unclaimed mouse).
     fn input(&mut self, _bytes: &[u8]) {}
@@ -306,6 +506,12 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     fn hit(&self, pointer: &Pointer) -> bool {
         (**self).hit(pointer)
     }
+    fn captures_scroll(&self, pointer: &Pointer) -> bool {
+        (**self).captures_scroll(pointer)
+    }
+    fn bounds(&self) -> Option<Area> {
+        (**self).bounds()
+    }
     fn pointer(&mut self, pointer: Pointer) {
         (**self).pointer(pointer)
     }
@@ -314,6 +520,17 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     }
     fn pointer_reset(&mut self) {
         (**self).pointer_reset()
+    }
+    fn intercept_input(
+        &mut self,
+        input: InputChunk<'_>,
+        cx: &InputContext<'_>,
+        forward: &mut Vec<u8>,
+    ) {
+        (**self).intercept_input(input, cx, forward)
+    }
+    fn focus_reset(&mut self) {
+        (**self).focus_reset()
     }
     fn input(&mut self, bytes: &[u8]) {
         (**self).input(bytes)
@@ -339,17 +556,21 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
 #[derive(Debug, Clone)]
 pub struct Session {
     pub(crate) command: Vec<OsString>,
+    pub(crate) env: Vec<env::EnvOp>,
     pub(crate) backend: Option<RasterBackend>,
     pub(crate) raster: Option<InlineRasterSession>,
     pub(crate) alt_screen: bool,
+    pub(crate) alt_screen_text: AltScreenText,
     pub(crate) restore_text: bool,
     pub(crate) prioritize_child_io: bool,
     pub(crate) mouse: bool,
+    pub(crate) mouse_sharing: MouseSharing,
     pub(crate) shell_events: bool,
     pub(crate) mark_output: bool,
     pub(crate) prompt_bottom_margin: u16,
     pub(crate) detach_key: Option<u8>,
     pub(crate) name: String,
+    pub(crate) waker: Option<SessionWaker>,
 }
 
 impl Default for Session {
@@ -363,17 +584,21 @@ impl Session {
     pub fn new() -> Self {
         Self {
             command: Vec::new(),
+            env: Vec::new(),
             backend: None,
             raster: None,
             alt_screen: false,
+            alt_screen_text: AltScreenText::Disabled,
             restore_text: true,
             prioritize_child_io: false,
             mouse: false,
+            mouse_sharing: MouseSharing::SupportedScreens,
             shell_events: true,
             mark_output: false,
             prompt_bottom_margin: 0,
-            detach_key: Some(0x1d),
+            detach_key: Some(input::DEFAULT_DETACH_KEY),
             name: "rsille-overlay".into(),
+            waker: None,
         }
     }
 
@@ -385,6 +610,42 @@ impl Session {
         S: Into<OsString>,
     {
         self.command = command.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Insert or update an environment variable for the child process.
+    ///
+    /// Keys that are empty or contain `=` or NUL, or values containing NUL,
+    /// cause [`Session::run`] to fail with [`io::ErrorKind::InvalidInput`].
+    pub fn env(mut self, key: impl Into<OsString>, value: impl Into<OsString>) -> Self {
+        self.env.push(env::EnvOp::Set(key.into(), value.into()));
+        self
+    }
+
+    /// Remove an environment variable from the child process's inherited
+    /// environment.
+    ///
+    /// Keys that are empty or contain `=` or NUL cause [`Session::run`] to fail
+    /// with [`io::ErrorKind::InvalidInput`].
+    pub fn env_remove(mut self, key: impl Into<OsString>) -> Self {
+        self.env.push(env::EnvOp::Remove(key.into()));
+        self
+    }
+
+    /// Insert or update multiple environment variables for the child process.
+    ///
+    /// Keys that are empty or contain `=` or NUL, or values containing NUL,
+    /// cause [`Session::run`] to fail with [`io::ErrorKind::InvalidInput`].
+    pub fn envs<I, K, V>(mut self, vars: I) -> Self
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: Into<OsString>,
+        V: Into<OsString>,
+    {
+        self.env.extend(
+            vars.into_iter()
+                .map(|(key, value)| env::EnvOp::Set(key.into(), value.into())),
+        );
         self
     }
 
@@ -407,6 +668,17 @@ impl Session {
         self
     }
 
+    /// Control whether text or Sixel overlays may draw on the child's alternate
+    /// screen (default [`AltScreenText::Disabled`]).
+    ///
+    /// With [`AltScreenText::AllowList`], the session inspects the PTY's
+    /// foreground program and automatically hides the overlay whenever an
+    /// unlisted program (such as `nvim` or `less`) owns the alternate screen.
+    pub fn alt_screen_text(mut self, policy: AltScreenText) -> Self {
+        self.alt_screen_text = policy;
+        self
+    }
+
     /// Keep a copy of the child's text to restore what the overlay covered
     /// (default on). Without it, [`Context::erase`] only blanks cells.
     pub fn restore_text(mut self, enabled: bool) -> Self {
@@ -425,15 +697,29 @@ impl Session {
 
     /// Request mouse reports for the overlay (default off).
     ///
-    /// With Kitty graphics the mouse is shared: claimed presses go to the
-    /// overlay and everything else is forwarded in the child's own mode. With
-    /// text or Sixel the overlay receives the mouse only while the child has
-    /// not enabled mouse tracking itself on Unix. Windows routes unclaimed
-    /// presses to ConPTY in cell coordinates for the child to handle.
-    /// Over shell output, the wheel browses the session’s scrollback. Typing
-    /// or scrolling to the bottom returns to the live viewport.
+    /// By default ([`MouseSharing::SupportedScreens`]), mouse input is shared
+    /// on every screen where the overlay may draw: presses claimed by
+    /// [`Overlay::hit`] and scroll events claimed by
+    /// [`Overlay::captures_scroll`] go to the overlay, while everything else
+    /// is forwarded in the child's own mouse mode. Entering an
+    /// [`ScreenSupport::Unsupported`] alternate screen automatically hands
+    /// native mouse control back to the child. Use [`Session::mouse_sharing`]
+    /// with [`MouseSharing::KittyOnly`] for the legacy 0.1 policy.
+    ///
+    /// Over primary-screen output while the child has not enabled mouse
+    /// tracking, unclaimed vertical scroll browses the session's scrollback;
+    /// typing or scrolling to the bottom returns to the live viewport.
     pub fn mouse(mut self, enabled: bool) -> Self {
         self.mouse = enabled;
+        self
+    }
+
+    /// Control when the session shares mouse input with the child instead of
+    /// yielding native mouse control (default [`MouseSharing::SupportedScreens`]).
+    ///
+    /// Only applies when [`Session::mouse`] is enabled.
+    pub fn mouse_sharing(mut self, policy: MouseSharing) -> Self {
+        self.mouse_sharing = policy;
         self
     }
 
@@ -458,8 +744,10 @@ impl Session {
         self
     }
 
-    /// The input byte that ends the session even while a program is running
-    /// (default `0x1d`, Ctrl+]). `None` disables it.
+    /// The input byte that ends the session even while a program is running.
+    /// The default (`0x1d`, Ctrl+]) also matches enhanced keyboard reports
+    /// and ignores releases and bracketed paste. Custom bytes match directly.
+    /// `None` disables detaching.
     pub fn detach_key(mut self, key: Option<u8>) -> Self {
         self.detach_key = key;
         self
@@ -468,6 +756,14 @@ impl Session {
     /// The prefix of error messages printed by the child process.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = name.into();
+        self
+    }
+
+    /// Bind a cross-thread [`SessionWaker`] to wake this session's event loop
+    /// immediately from background threads instead of waiting for the 100 ms
+    /// tick.
+    pub fn waker(mut self, waker: SessionWaker) -> Self {
+        self.waker = Some(waker);
         self
     }
 
