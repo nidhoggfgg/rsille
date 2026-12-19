@@ -9,7 +9,7 @@
 //!
 //! Controls:
 //! - `Alt+E`           summon or hide the panel (works on primary and allowlisted
-//!                     alternate screens, including Kitty CSI u and Windows ConPTY)
+//!   alternate screens, including Kitty CSI u and Windows ConPTY)
 //! - `Alt+M` / button  switch between centered expanded mode and compact top-right mode
 //! - Arrows / Wheel    navigate and scroll the list without scrolling the child
 //! - `Enter` / Click   pick an item; click outside to return keyboard focus to the child
@@ -510,6 +510,8 @@ fn build_allowlist(command: &[std::ffi::OsString]) -> Vec<String> {
     let mut allow: Vec<String> = vec![
         "codex".into(),
         "claude".into(),
+        "agy".into(),
+        "antigravity".into(), // The Homebrew agy launcher execs this binary.
         "pi".into(),
         "pi-coding-agent".into(),
         "top".into(),
@@ -568,6 +570,17 @@ mod tests {
         let mut event = KeyEvent::new(code, modifiers);
         event.kind = kind;
         event
+    }
+
+    #[test]
+    fn antigravity_launcher_and_binary_are_allowed_in_both_entry_modes() {
+        for command in [vec![], vec![std::ffi::OsString::from("/usr/bin/agy")]] {
+            let allow = build_allowlist(&command);
+            for name in ["agy", "antigravity"] {
+                assert_eq!(allow.iter().filter(|n| *n == name).count(), 1, "{allow:?}");
+            }
+            assert!(!allow.iter().any(|n| matches!(n.as_str(), "less" | "nvim")));
+        }
     }
 
     #[test]

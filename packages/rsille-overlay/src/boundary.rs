@@ -25,6 +25,11 @@ enum State {
 pub(crate) enum Event {
     MouseHandoff,
     Clear,
+    Sgr,
+    Reset,
+    RestorePen,
+    Hyperlink,
+    ScreenChange(u16),
     SyncReset {
         csi_start: Option<usize>,
         replacement: Option<Vec<u8>>,
@@ -39,6 +44,7 @@ enum OscProbe {
     Code8,
     HyperParams,
     HyperUri,
+    HyperOpen,
     Other,
 }
 
@@ -46,6 +52,11 @@ enum OscProbe {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct ChildModes {
     pub cursor_hidden: bool,
+    pub hyperlink: bool,
+    pub autowrap_disabled: bool,
+    pub application_cursor: bool,
+    pub application_keypad: bool,
+    pub color_scheme_events: bool,
     pub focus_events: bool,
     pub bracketed_paste: bool,
     pub modify_other_keys: bool,
@@ -69,7 +80,7 @@ pub struct Boundary {
     saved_cursor: [bool; 2],
     saved_origin_mode: [bool; 2],
     modes: ChildModes,
-    alt_degraded: bool,
+    degraded: [bool; 2],
     pub(crate) mouse: MouseModes,
     pub(crate) alternate: bool,
     /// The last batch included a screen selection, even if it switched back.
@@ -90,11 +101,12 @@ impl Boundary {
         matches!(self.state, State::Ground) && self.continuation == 0
     }
 
-    /// [`Self::ready`], and no upload, synchronized update or saved cursor is open.
+    /// [`Self::ready`], and no upload, synchronized update, hyperlink or saved cursor is open.
     pub fn can_draw(&self) -> bool {
         self.ready()
             && !self.uploading
             && !self.synchronized
+            && !self.modes.hyperlink
             && !self.saved_cursor[usize::from(self.alternate)]
     }
 
@@ -111,8 +123,8 @@ impl Boundary {
         self.modes.origin_mode[usize::from(self.alternate)]
     }
 
-    pub(crate) fn alt_degraded(&self) -> bool {
-        self.alt_degraded
+    pub(crate) fn degraded(&self) -> bool {
+        self.degraded[usize::from(self.alternate)]
     }
 
     pub(crate) fn child_modes(&self) -> ChildModes {
@@ -125,8 +137,12 @@ impl Boundary {
 
     fn private_mode(&mut self, param: &[u8], set: bool) -> bool {
         match param {
+            b"1" => self.modes.application_cursor = set,
             b"6" => self.modes.origin_mode[usize::from(self.alternate)] = set,
+            b"7" => self.modes.autowrap_disabled = !set,
             b"25" => self.modes.cursor_hidden = !set,
+            b"66" => self.modes.application_keypad = set,
+            b"2031" => self.modes.color_scheme_events = set,
             b"47" | b"1047" | b"1049" => {
                 if param == b"1049" {
                     if set {
@@ -143,7 +159,11 @@ impl Boundary {
                 }
                 self.alternate = set;
                 self.screen_selected = true;
-                self.alt_degraded = false;
+                // 47 retains the alternate grid. 1047 clears it on exit,
+                // 1049 on entry. Neither should forget the hidden primary.
+                if (param == b"1049" && set) || (param == b"1047" && !set) {
+                    self.degraded[1] = false;
+                }
             }
             b"2026" => self.synchronized = set,
             b"1004" => self.modes.focus_events = set,
@@ -205,6 +225,7 @@ impl Boundary {
         let screen = usize::from(self.alternate);
         if self.clear_pending[screen] && self.ready() {
             self.clear_pending[screen] = false;
+            self.degraded[screen] = false;
             self.placement_disturbed = true;
             self.display_erased = true;
             notify(offset, self, Event::Clear);
@@ -241,13 +262,20 @@ impl Boundary {
                 _ => 0,
             };
             if matches!(self.state, Csi) {
+                if b == b'm' {
+                    notify(idx + 1, self, Event::Sgr);
+                }
                 if matches!(b, 0x40..=0x7e) && self.csi.len() < 128 {
                     if matches!(b, b'h' | b'l') && self.csi.starts_with(b"?") {
                         let alternate = self.alternate;
                         let csi = std::mem::take(&mut self.csi);
                         let mut mouse_changed = false;
                         let mut sync_reset = false;
+                        let mut screen_mode = 0;
                         for param in csi[1..].split(|&c| c == b';') {
+                            if matches!(param, b"47" | b"1047" | b"1049") {
+                                screen_mode = decimal(param);
+                            }
                             mouse_changed |= self.private_mode(param, b == b'h');
                             sync_reset |= b == b'l' && param == b"2026";
                         }
@@ -263,15 +291,15 @@ impl Boundary {
                             );
                         }
                         self.csi = csi;
-                        if mouse_changed || alternate != self.alternate {
+                        if alternate != self.alternate {
+                            notify(idx + 1, self, Event::ScreenChange(screen_mode));
+                        } else if mouse_changed {
                             notify(idx + 1, self, Event::MouseHandoff);
                         }
                     } else if b == b'J' && matches!(self.csi.as_slice(), b"2" | b"22") {
                         self.display_erased = true;
                         self.placement_disturbed = true;
-                        if self.alternate {
-                            self.alt_degraded = false;
-                        }
+                        self.degraded[usize::from(self.alternate)] = false;
                     } else if b == b'J'
                         || (matches!(b, b'S' | b'T' | b'L' | b'M')
                             && !self.csi.starts_with(b"?")
@@ -282,6 +310,9 @@ impl Boundary {
                         let screen = usize::from(self.alternate);
                         self.graphics_deleted = true;
                         self.modes.cursor_hidden = false;
+                        self.modes.autowrap_disabled = false;
+                        self.modes.application_cursor = false;
+                        self.modes.application_keypad = false;
                         self.modes.origin_mode[screen] = false;
                         self.saved_origin_mode[screen] = false;
                         self.modes.scroll_region[screen] = false;
@@ -293,14 +324,13 @@ impl Boundary {
                                 self.modes.modify_other_keys =
                                     parse_u16_or(parts.next().unwrap_or_default(), 0) != 0;
                             }
-                        } else if self.alternate
-                            && !self
-                                .csi
-                                .first()
-                                .is_some_and(|c| matches!(c, b'?' | b'<' | b'='))
+                        } else if !self
+                            .csi
+                            .first()
+                            .is_some_and(|c| matches!(c, b'?' | b'<' | b'='))
                             && sgr_degrades_restoration(&self.csi)
                         {
-                            self.alt_degraded = true;
+                            self.degraded[usize::from(self.alternate)] = true;
                         }
                     } else if b == b'u' {
                         let screen = usize::from(self.alternate);
@@ -340,7 +370,10 @@ impl Boundary {
                         self.saved_origin_mode[screen] = self.modes.origin_mode[screen];
                     } else {
                         self.modes.origin_mode[screen] = self.saved_origin_mode[screen];
+                        notify(idx + 1, self, Event::RestorePen);
                     }
+                } else if matches!(b, b'=' | b'>') {
+                    self.modes.application_keypad = b == b'=';
                 } else if matches!(b, b'D' | b'E' | b'M') {
                     self.placement_disturbed = true;
                 } else if b == b'c' {
@@ -354,8 +387,9 @@ impl Boundary {
                     self.saved_cursor = [false; 2];
                     self.saved_origin_mode = [false; 2];
                     self.modes = ChildModes::default();
-                    self.alt_degraded = false;
+                    self.degraded = [false; 2];
                     self.mouse = MouseModes::default();
+                    notify(idx + 1, self, Event::Reset);
                     notify(idx + 1, self, Event::MouseHandoff);
                 }
             }
@@ -386,12 +420,7 @@ impl Boundary {
                     (OscProbe::Code8, b';') => OscProbe::HyperParams,
                     (OscProbe::HyperParams, b';') => OscProbe::HyperUri,
                     (OscProbe::HyperParams, _) => OscProbe::HyperParams,
-                    (OscProbe::HyperUri, _) => {
-                        if self.alternate {
-                            self.alt_degraded = true;
-                        }
-                        OscProbe::Other
-                    }
+                    (OscProbe::HyperUri | OscProbe::HyperOpen, _) => OscProbe::HyperOpen,
                     _ => OscProbe::Other,
                 };
             }
@@ -405,9 +434,7 @@ impl Boundary {
                 },
                 (ApcStart, b'G') => {
                     self.kitty_header.clear();
-                    if self.alternate {
-                        self.alt_degraded = true;
-                    }
+                    self.degraded[usize::from(self.alternate)] = true;
                     KittyHeader
                 }
                 (KittyHeader, b';' | 0x1b) | (ApcStart, _) => String {
@@ -432,6 +459,17 @@ impl Boundary {
                 (Escape | Intermediate, 0x30..=0x7e) | (Csi, 0x40..=0x7e) => Ground,
                 (s, _) => s,
             };
+            if matches!(prev_state, String { osc: true, .. })
+                && matches!(self.state, Ground)
+                && matches!(b, 7 | b'\\' | 0x9c)
+                && matches!(self.osc_probe, OscProbe::HyperUri | OscProbe::HyperOpen)
+            {
+                self.modes.hyperlink = matches!(self.osc_probe, OscProbe::HyperOpen);
+                if self.modes.hyperlink {
+                    self.degraded[usize::from(self.alternate)] = true;
+                }
+                notify(idx + 1, self, Event::Hyperlink);
+            }
             if !matches!(self.state, String { osc: true, .. }) {
                 self.osc_probe = OscProbe::Idle;
             }
@@ -510,7 +548,11 @@ fn sgr_degrades_restoration(params: &[u8]) -> bool {
                 }
                 _ => {}
             },
-            b"58" | b"9" => return true,
+            // Blink, conceal, strike, double underline, framing, overline,
+            // underline color and super/subscript aren't vt100 cell flags.
+            b"5" | b"6" | b"8" | b"9" | b"21" | b"51" | b"52" | b"53" | b"58" | b"73" | b"74" => {
+                return true
+            }
             p if p.starts_with(b"58:") => return true,
             p if p.starts_with(b"4:") => {
                 if !matches!(p, b"4:0" | b"4:1") {
@@ -766,6 +808,37 @@ mod tests {
     }
 
     #[test]
+    fn split_keypad_and_wrap_modes_track_both_exit_and_detach() {
+        let mut b = Boundary::default();
+        b.feed(b"\x1b[?7l\x1b[?1;66;20");
+        b.feed(b"31h");
+        let modes = b.child_modes();
+        assert!(modes.application_cursor && modes.application_keypad);
+        assert!(modes.autowrap_disabled && modes.color_scheme_events);
+        b.feed(b"\x1b[?1;2031l\x1b[?7h\x1b");
+        b.feed(b">");
+        assert_eq!(b.child_modes(), Default::default());
+        b.feed(b"\x1b=\x1b[?1h\x1b[?7l\x1b[!p");
+        assert_eq!(b.child_modes(), Default::default());
+    }
+
+    #[test]
+    fn hyperlink_boundaries_keep_overlay_output_out_of_the_child_link() {
+        let mut b = Boundary::default();
+        b.feed(b"\x1b]8;;https://example.org\x1b");
+        assert!(!b.can_draw());
+        b.feed(b"\\linked");
+        assert!(b.ready() && b.degraded() && b.child_modes().hyperlink);
+        assert!(!b.can_draw());
+        b.feed(b"\x1b]8;;\x07");
+        assert!(b.can_draw() && b.degraded());
+        b.feed(b"\x1b[2J");
+        assert!(!b.degraded());
+        b.feed(b"\x1b]8;;file:///tmp/foo\x07\x1bc");
+        assert!(b.can_draw() && !b.degraded());
+    }
+
+    #[test]
     fn detects_lossy_alt_screen_sgr_and_osc8_without_false_positives_on_colors() {
         let mut b = Boundary::default();
         b.feed(b"\x1b[?1049h");
@@ -773,24 +846,26 @@ mod tests {
         b.feed(b"\x1b[38;5;9m\x1b[38;2;9;58;100m\x1b[48;2;58;9;12m\x1b[4:1m\x1b[38:2:9:58:1m");
         // Defensive closing OSC 8 reset without URI must NOT degrade.
         b.feed(b"\x1b]8;;\x1b\\");
-        assert!(!b.alt_degraded());
+        assert!(!b.degraded());
 
         for seq in [
             b"\x1b[4:3m".as_slice(),
             b"\x1b[58;2;255;0;0m",
             b"\x1b[58:2::255:0:0m",
             b"\x1b[9m",
+            b"\x1b[53m",
+            b"\x1b[8m",
             b"\x1b[38:2::255:0:0m",
             b"\x1b]8;;https://example.com\x07",
             b"\x1b]8;id=1;file:///tmp/a\x1b\\",
         ] {
             b.feed(b"\x1b[2J");
-            assert!(!b.alt_degraded());
+            assert!(!b.degraded());
             b.feed(seq);
-            assert!(b.alt_degraded(), "expected degradation for {seq:?}");
+            assert!(b.degraded(), "expected degradation for {seq:?}");
         }
         b.feed(b"\x1b[?1049l");
-        assert!(!b.alt_degraded());
+        assert!(!b.degraded());
     }
 
     #[test]

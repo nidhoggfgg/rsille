@@ -1,15 +1,24 @@
 //! The child's visible text, independent of anything drawn over it.
+mod links;
+use crate::boundary::{Boundary, Event};
+use links::Links;
 use rsille_render::area::{Area, Size};
 use std::{io::Write, num::NonZeroU16};
 use vt100::{Cell, Color, Parser};
 
 /// A terminal emulator fed with the child's output, without scrollback.
-pub struct Screen(Parser<CommandOutput>);
+pub struct Screen {
+    parser: Parser<CommandOutput>,
+    boundary: Boundary,
+    links: Option<Box<Links>>,
+}
 
 // Zero-based rows. An OSC 133 C/D pair travels with the child bytes, even
 // when an entire command and the following prompt arrive in the same read.
 #[derive(Default)]
 struct CommandOutput {
+    history: bool,
+    link: Option<Vec<u8>>,
     at_prompt: bool,
     scrolled_rows: u64,
     first: Option<u16>,
@@ -18,6 +27,13 @@ struct CommandOutput {
 
 impl vt100::Callbacks for CommandOutput {
     fn unhandled_osc(&mut self, screen: &mut vt100::Screen, params: &[&[u8]]) {
+        if self.history {
+            return; // History does not need command marks or a link overlay.
+        }
+        if let [b"8", params, uri @ ..] = params {
+            self.link = links::open_sequence(params, uri);
+            return;
+        }
         if screen.alternate_screen() {
             return;
         }
@@ -35,7 +51,7 @@ impl vt100::Callbacks for CommandOutput {
     }
 
     fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate: bool) {
-        if !alternate {
+        if !self.history && !alternate {
             self.scrolled_rows += 1;
             for row in [&mut self.first, &mut self.end].into_iter().flatten() {
                 *row = row.saturating_sub(1);
@@ -49,9 +65,27 @@ impl Screen {
     /// empty grid or one larger than 256 Ki cells.
     pub fn new(rows: u16, cols: u16, (col, row): (u16, u16)) -> Option<Self> {
         let (rows, cols) = dimensions(rows, cols)?;
-        let mut parser = Parser::new_with_callbacks(rows, cols, 0, CommandOutput::default());
-        parser.process(format!("\x1b[{row};{col}H").as_bytes());
-        Some(Self(parser))
+        let mut screen = Self::with_scrollback(rows, cols, 0);
+        screen
+            .parser
+            .process(format!("\x1b[{row};{col}H").as_bytes());
+        Some(screen)
+    }
+
+    pub(super) fn with_scrollback(rows: NonZeroU16, cols: NonZeroU16, capacity: usize) -> Self {
+        let callbacks = CommandOutput {
+            history: capacity != 0,
+            ..CommandOutput::default()
+        };
+        Self {
+            parser: Parser::new_with_callbacks(rows, cols, capacity, callbacks),
+            boundary: Boundary::default(),
+            links: None,
+        }
+    }
+
+    pub(super) fn grid_mut(&mut self) -> &mut vt100::Screen {
+        self.parser.screen_mut()
     }
 
     /// Returns false when the new size is unsupported; drop the screen then.
@@ -59,8 +93,11 @@ impl Screen {
         let Some((rows, cols)) = dimensions(rows, cols) else {
             return false;
         };
-        self.0.set_size(rows, cols);
-        let marks = self.0.callbacks_mut();
+        self.parser.set_size(rows, cols);
+        if let Some(links) = &mut self.links {
+            links.resize(rows, cols);
+        }
+        let marks = self.parser.callbacks_mut();
         // The session clears the resized viewport. Fresh output of a command
         // still running can start from its top; old prompt bounds are gone.
         marks.first = (marks.first.is_some() && marks.end.is_none()).then_some(0);
@@ -70,7 +107,70 @@ impl Screen {
 
     /// Apply child output.
     pub fn feed(&mut self, bytes: &[u8]) {
-        self.0.process(bytes);
+        // vt100 drops OSC 8. Once the first link appears, mirror cell
+        // movement and writes with link IDs in place of SGR colors.
+        let mut start = 0;
+        let mut link_start = 0;
+        self.boundary
+            .feed_with(bytes, |end, state, event| match event {
+                Event::Reset => {
+                    self.links = None;
+                    self.parser.callbacks_mut().link = None;
+                }
+                Event::ScreenChange(mode) => {
+                    select_screen(
+                        &mut self.parser,
+                        &bytes[start..end],
+                        mode,
+                        state.alternate(),
+                    );
+                    start = end;
+                    if let Some(links) = &mut self.links {
+                        select_screen(
+                            &mut links.grid,
+                            &bytes[link_start..end],
+                            mode,
+                            state.alternate(),
+                        );
+                        links.restore_pen();
+                        link_start = end;
+                    }
+                }
+                Event::RestorePen => {
+                    if let Some(links) = &mut self.links {
+                        links.feed(&bytes[link_start..end]);
+                        links.restore_pen();
+                        link_start = end;
+                    }
+                }
+                Event::Sgr => {
+                    if let Some(links) = &mut self.links {
+                        links.feed(&bytes[link_start..end - 1]);
+                        links.feed(b"\x18"); // cancel just the SGR on the ID grid
+                        link_start = end;
+                    }
+                }
+                Event::Hyperlink => {
+                    self.parser.process(&bytes[start..end]);
+                    start = end;
+                    if let Some(links) = &mut self.links {
+                        links.feed(&bytes[link_start..end]);
+                    }
+                    link_start = end;
+                    let link = self.parser.callbacks_mut().link.take();
+                    if link.is_some() && self.links.is_none() {
+                        self.links = Some(Box::new(Links::new(self.parser.screen())));
+                    }
+                    if let Some(links) = &mut self.links {
+                        links.set(link);
+                    }
+                }
+                _ => {}
+            });
+        self.parser.process(&bytes[start..]);
+        if let Some(links) = &mut self.links {
+            links.feed(&bytes[link_start..]);
+        }
     }
 
     /// Append a physical scroll after child output and replay it on this grid.
@@ -79,7 +179,7 @@ impl Screen {
         let grid = self.grid();
         let (row, col) = grid.cursor_position();
         let (rows, cols) = grid.size();
-        if !self.0.callbacks().at_prompt || grid.alternate_screen() || col >= cols.get() {
+        if !self.parser.callbacks().at_prompt || grid.alternate_screen() || col >= cols.get() {
             // An explicit cursor move would cancel a pending right-edge wrap.
             return;
         }
@@ -108,7 +208,7 @@ impl Screen {
     // Do not disturb the child's DECSC save slot by injecting another
     // save/restore pair here.
     pub fn consume(&mut self, erase: &[u8]) {
-        let screen = self.0.screen();
+        let screen = self.parser.screen();
         let cursor = screen.cursor_state_formatted();
         let attrs = screen.attributes_formatted();
         self.feed(erase);
@@ -118,18 +218,18 @@ impl Screen {
 
     /// The underlying emulator, for reading cells and contents.
     pub fn grid(&self) -> &vt100::Screen {
-        self.0.screen()
+        self.parser.screen()
     }
 
     /// Number of rows scrolled off the main grid, for anchoring visible text across redraws.
     pub fn scrolled_rows(&self) -> u64 {
-        self.0.callbacks().scrolled_rows
+        self.parser.callbacks().scrolled_rows
     }
 
     /// Visible zero-based rows of the latest marked command. After it exits,
     /// exclude the row shared with its prompt, including unterminated output.
     pub fn command_rows(&self) -> Option<std::ops::Range<u16>> {
-        let marks = self.0.callbacks();
+        let marks = self.parser.callbacks();
         let (row, _) = self.grid().cursor_position();
         let end = marks
             .end
@@ -138,7 +238,7 @@ impl Screen {
     }
 
     fn restore(&self, col: u16, row: u16, width: u16, out: &mut Vec<u8>) {
-        let screen = self.0.screen();
+        let screen = self.parser.screen();
         let y = row - 1;
         let mut x = col - 1;
         let end = x.saturating_add(width);
@@ -146,10 +246,11 @@ impl Screen {
             x = x.saturating_sub(1);
         }
         let mut pen = None;
+        let mut hyperlink = None;
         let mut next_col = None;
         while x < end {
             let Some(cell) = screen.cell(y, x) else { break };
-            let after = x.saturating_add(if cell.is_wide() { 2 } else { 1 });
+            let mut after = x.saturating_add(if cell.is_wide() { 2 } else { 1 });
             let style = Style::from(cell);
             if cell.has_contents() || style != Style::default() {
                 if next_col != Some(x) {
@@ -159,20 +260,66 @@ impl Screen {
                     style.write(out);
                     pen = Some(style);
                 }
-                let text = if cell.has_contents() {
-                    cell.contents()
+                let next_link = self.links.as_ref().and_then(|links| links.get(y, x, cell));
+                if next_link != hyperlink {
+                    if hyperlink.is_some() {
+                        out.extend_from_slice(links::CLOSE);
+                    }
+                    if let Some(open) = next_link {
+                        out.extend_from_slice(open);
+                    }
+                    hyperlink = next_link;
+                }
+                if cell.has_contents() {
+                    out.extend_from_slice(cell.contents().as_bytes());
+                    next_col = Some(after);
                 } else {
-                    " "
-                };
-                out.extend_from_slice(text.as_bytes());
-                next_col = Some(after);
+                    // A colored erase (e.g. a curses status bar) leaves
+                    // empty cells, not printable spaces in the selection.
+                    while after < end
+                        && screen.cell(y, after).is_some_and(|c| {
+                            !c.has_contents()
+                                && !c.is_wide_continuation()
+                                && Style::from(c) == style
+                        })
+                    {
+                        after += 1;
+                    }
+                    write!(out, "\x1b[{}X", after - x).unwrap();
+                    next_col = None; // ECH doesn't move the cursor.
+                }
             }
             x = after;
+        }
+        if hyperlink.is_some() {
+            out.extend_from_slice(links::CLOSE);
         }
         if pen.is_some_and(|style| style != Style::default()) {
             out.extend_from_slice(b"\x1b[0m");
         }
     }
+}
+
+// Switch only the shadow grids. vt100 0.18 ignores 1047 and gives each
+// screen a separate cursor. In an xterm-style terminal the new grid inherits
+// the current position, except when 1049l explicitly restores a saved cursor.
+fn select_screen<C: vt100::Callbacks>(
+    parser: &mut Parser<C>,
+    bytes: &[u8],
+    mode: u16,
+    alternate: bool,
+) {
+    let (final_byte, prefix) = bytes.split_last().unwrap();
+    parser.process(prefix);
+    let (row, col) = parser.screen().cursor_position();
+    parser.process(std::slice::from_ref(final_byte));
+    match (mode, alternate) {
+        (1047, true) => parser.process(b"\x1b[?47h"),
+        (1047, false) => parser.process(b"\x1b[2J\x1b[?47l"),
+        (1049, false) => return,
+        _ => {}
+    }
+    parser.process(format!("\x1b[{};{}H", row + 1, col.saturating_add(1)).as_bytes());
 }
 
 // vt100 uses 32 bytes per cell. Bound each grid to 8 MiB even if the
@@ -231,9 +378,12 @@ impl Style {
                 write!(out, ";{code}").unwrap();
             }
         }
-        for (prefix, color) in [(38, self.fg), (48, self.bg)] {
+        for (base, color) in [(30, self.fg), (40, self.bg)] {
+            let prefix = base + 8;
             match color {
                 Color::Default => (),
+                Color::Idx(i @ 0..=7) => write!(out, ";{}", base + i).unwrap(),
+                Color::Idx(i @ 8..=15) => write!(out, ";{}", base + 60 + (i - 8)).unwrap(),
                 Color::Idx(i) => write!(out, ";{prefix};5;{i}").unwrap(),
                 Color::Rgb(r, g, b) => write!(out, ";{prefix};2;{r};{g};{b}").unwrap(),
             }
@@ -247,6 +397,123 @@ mod tests {
     use super::*;
 
     #[test]
+    fn restore_clipped_osc8_links_with_styles_scrolling_and_overwrites() {
+        let open = b"\x1b]8;id=42;https://example.org/a;b\x1b\\";
+        let close = b"\x1b]8;;\x1b\\";
+        for prefix in [b"".as_slice(), b"\x1b[?1049h", b"\x1b[?1047h"] {
+            let mut screen = Screen::new(3, 40, (1, 1)).unwrap();
+            screen.feed(prefix);
+            screen.feed(b"\x1b[3;1Hplain ");
+            for &b in open.iter().chain(b"AB\x1b[31mCD\x1b[0mEF").chain(close) {
+                screen.feed(&[b]);
+            }
+            screen.feed(b" suffix\r\n");
+            let restore = |s: &Screen, col, width| {
+                let mut bytes = Vec::new();
+                clear_span(Some(s), col, 2, width, &mut bytes);
+                bytes
+            };
+            let out = restore(&screen, 8, 4);
+            assert!(out.windows(open.len()).any(|s| s == open), "{out:?}");
+            assert!(out.windows(close.len()).any(|s| s == close));
+            assert!(out.windows(2).any(|s| s == b"CD"));
+            for col in [1, 13] {
+                assert!(!restore(&screen, col, 4).contains(&b']'));
+            }
+            // Replacing text with the very same glyphs must drop the old URL.
+            screen.feed(b"\x1b[2;9HCD");
+            assert!(!restore(&screen, 9, 2).contains(&b']'));
+            assert!(restore(&screen, 11, 2).contains(&b']'));
+            screen.feed(b"\x1b[2J");
+            assert!(!restore(&screen, 1, 40).contains(&b']'));
+        }
+    }
+
+    #[test]
+    fn link_restore_handles_bel_termination_utf8_and_adjacent_links() {
+        let mut screen = Screen::new(6, 40, (1, 1)).unwrap();
+        screen.feed(
+            "\x1b]8;;file:///tmp/测试\x07中\x1b]8;;https://example.org\x07B\x1b]8;;\x07C"
+                .as_bytes(),
+        );
+        let mut out = Vec::new();
+        clear_span(Some(&screen), 2, 1, 3, &mut out);
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("file:///tmp/测试\x1b\\中"), "{out:?}");
+        assert!(out.contains("https://example.org\x1b\\B\x1b]8;;\x1b\\C"));
+    }
+
+    #[test]
+    fn switch_inherits_the_physical_cursor_unless_1049_restores_it() {
+        for mode in [47, 1047, 1049] {
+            let mut screen = Screen::new(20, 80, (38, 16)).unwrap();
+            for &byte in format!("\x1b[?{mode}hALT-MARK").as_bytes() {
+                screen.feed(&[byte]);
+            }
+            let mut out = Vec::new();
+            clear_span(Some(&screen), 38, 16, 8, &mut out);
+            assert!(out.ends_with(b"ALT-MARK"), "mode {mode}");
+            screen.feed(format!("\x1b[9;37H\x1b[?{mode}l").as_bytes());
+            let position = if mode == 1049 { (15, 37) } else { (8, 36) };
+            assert_eq!(screen.grid().cursor_position(), position, "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn links_wrap_and_survive_screen_changes_without_moving_to_other_cells() {
+        let mut screen = Screen::new(4, 6, (5, 1)).unwrap();
+        screen.feed(b"\x1b]8;;https://example.org\x07ABCD\x1b]8;;\x07");
+        screen.feed(b"\x1b[?1047h\x1b[HALT");
+        let mut out = Vec::new();
+        clear_span(Some(&screen), 1, 1, 6, &mut out);
+        assert!(!out.contains(&b']'));
+        screen.feed(b"\x1b[?1047l");
+        for (row, expected) in [(1, "AB"), (2, "CD")] {
+            out.clear();
+            clear_span(Some(&screen), 1, row, 6, &mut out);
+            let s = std::str::from_utf8(&out).unwrap();
+            assert!(s.contains(&format!("https://example.org\x1b\\{expected}\x1b]8;;")));
+        }
+        screen.feed(b"\x1b]8;;https://stale.example.org\x07\x1bc\x1b8X");
+        assert!(screen.links.is_none());
+    }
+
+    #[test]
+    fn restoring_a_saved_pen_cannot_turn_an_rgb_color_into_a_link() {
+        let mut screen = Screen::new(4, 20, (1, 1)).unwrap();
+        screen.feed(b"\x1b[38;2;0;0;1m\x1b7\x1b[0m\x1b]8;;https://example.org\x07A\x1b]8;;\x07");
+        screen.feed(b"\x1b8B");
+        let mut out = Vec::new();
+        clear_span(Some(&screen), 1, 1, 1, &mut out);
+        assert!(!out.contains(&b']'));
+    }
+
+    #[test]
+    fn alternate_screens_never_restore_primary_text_into_the_panel() {
+        for mode in [47, 1047, 1049] {
+            let mut screen = Screen::new(6, 40, (1, 1)).unwrap();
+            screen.feed(b"\x1b[3;5HPRIMARY TEXT");
+            for &byte in format!("\x1b[?25;{mode}h").as_bytes() {
+                screen.feed(&[byte]);
+            }
+            assert!(screen.grid().alternate_screen(), "mode {mode}");
+            assert!(!screen.grid().hide_cursor());
+            let mut out = Vec::new();
+            clear_span(Some(&screen), 5, 3, 12, &mut out);
+            assert_eq!(out, b"\x1b[3;5H\x1b[12X", "mode {mode}");
+            screen.feed(b"\x1b[3;5HALT");
+            screen.feed(format!("\x1b[?{mode};25l").as_bytes());
+            assert!(!screen.grid().alternate_screen());
+            assert!(screen.grid().hide_cursor());
+            assert!(screen.grid().contents().contains("PRIMARY TEXT"));
+            if mode == 1047 {
+                screen.feed(b"\x1b[?1047h");
+                assert!(screen.grid().contents().trim().is_empty());
+            }
+        }
+    }
+
+    #[test]
     fn redraws_only_the_clipped_span_including_wide_glyphs_and_styled_blanks() {
         let mut screen = Screen::new(6, 30, (4, 3)).unwrap();
         screen.feed("鲸e\u{301}\x1b[1;3;4;7;38;2;12;34;56;48;5;23mab".as_bytes());
@@ -256,15 +523,27 @@ mod tests {
         let mut out = Vec::new();
         clear_span(Some(&screen), 5, 3, 6, &mut out);
         dest.feed(&out);
-        let at = |s: &Screen, x| s.0.screen().cell(2, x).unwrap().clone();
-        for x in 3..8 {
+        let at = |s: &Screen, x| s.grid().cell(2, x).unwrap().clone();
+        for x in 3..10 {
             assert_eq!(at(&dest, x), at(&screen, x));
-        }
-        for x in 8..10 {
-            assert_eq!(Style::from(&at(&dest, x)), Style::from(&at(&screen, x)));
         }
         assert_eq!(at(&dest, 2).contents(), "+");
         assert_eq!(at(&dest, 10).contents(), "!");
+    }
+
+    #[test]
+    fn erased_status_bar_cells_keep_their_color_without_trailing_spaces() {
+        let mut screen = Screen::new(3, 20, (1, 1)).unwrap();
+        screen.feed(b"\x1b[30;42mHeader\x1b[K\x1b[1;15H\x1b[90;106mOK");
+        let mut out = Vec::new();
+        clear_span(Some(&screen), 4, 1, 14, &mut out);
+        assert!(out.windows(10).any(|w| w == b"\x1b[0;30;42m"));
+        assert!(out.windows(4).any(|w| w == b"\x1b[8X"));
+        let mut dest = Screen::new(3, 20, (1, 1)).unwrap();
+        dest.feed(&out);
+        for col in 3..17 {
+            assert_eq!(dest.grid().cell(0, col), screen.grid().cell(0, col));
+        }
     }
 
     #[test]
@@ -293,11 +572,11 @@ mod tests {
         screen.feed(b"\x1b[?1049h\x1b[Halt\x1b[?1049l");
         screen.resize(4, 18);
         screen.feed(b"\x1b[32m");
-        let before = screen.0.screen().cursor_position();
+        let before = screen.grid().cursor_position();
         screen.consume(b"\x1b[49m\x1b[2;2H\x1b[X");
-        assert_eq!(screen.0.screen().cursor_position(), before);
-        assert_eq!(screen.0.screen().fgcolor(), Color::Idx(2));
-        assert_eq!(screen.0.screen().rows(0, 18).nth(1).unwrap(), "f od");
+        assert_eq!(screen.grid().cursor_position(), before);
+        assert_eq!(screen.grid().fgcolor(), Color::Idx(2));
+        assert_eq!(screen.grid().rows(0, 18).nth(1).unwrap(), "f od");
         assert!(!screen.resize(u16::MAX, u16::MAX));
     }
 }

@@ -65,11 +65,12 @@ expandable floating panels:
 - **Resize, anchor and visibility:** `set_size`, `size`, `set_anchor`
   (including `Anchor::Center`), `set_margin`, `set_visible`, and `is_visible`.
   Shrinking, moving or hiding erases the previous rectangle through the shadow
-  screen automatically.
+  screen automatically. A box that no longer fits the viewport yields keyboard,
+  paste and pointer input to the child until it fits again.
 - **Screen policy:** `.screen_policy(WidgetScreenPolicy::AnySupported)`
   (default), `PrimaryOnly` (same as `.primary_screen_only()`), or
-  `LosslessOnly` (suspends and erases cleanly if shadow restoration degrades to
-  `ScreenSupport::Partial`).
+  `LosslessOnly` (suspends drawing and input whenever `cx.lossless_restore`
+  is false, including on the primary screen).
 - **Keyboard focus & events:** `set_focused`, `is_focused`, and `push_event`
   route decoded keys and bracketed pastes directly into hosted rsille-tui
   widgets while visible and active, and release focus automatically on
@@ -107,14 +108,17 @@ a focused `WidgetOverlay` on **Alt+E**, toggles between a centered panel
 captures mouse wheel and arrow keys inside the list, and dismisses cleanly on
 **Esc** without leaking bytes to the child.
 
-Press **Ctrl+]** to leave a session at any time, or `exit` the shell.
+Press **Ctrl+]** to leave a session, or `exit` the shell. The default shortcut
+also accepts Kitty CSI u and xterm modifyOtherKeys reports while the panel has
+focus or an unlisted application owns the screen. Releases and bracketed paste
+payloads do not trigger it. A custom `detach_key` still matches a raw byte.
 
 ## Alternate screens, foreground tracking and input interception
 
 Text and Sixel overlays hide on the child's alternate screen by default
 (`AltScreenText::Disabled`). Use `Session::alt_screen_text` to opt in:
 
-- `AltScreenText::allow(["codex", "claude", "pi", "pi-coding-agent"])`: allow
+- `AltScreenText::allow(["codex", "claude", "agy", "antigravity", "pi", "pi-coding-agent", "htop"])`: allow
   drawing while the PTY's foreground command matches the allowlist (unwrapping
   wrappers and runtimes such as `env`, `node`, `bun`, `npx`, `python`, `uv`),
   and automatically hide whenever an unlisted program such as `nvim` or `less`
@@ -134,13 +138,23 @@ live screen state on both primary and alternate screens:
 - `cx.cursor_visible` and `cx.lossless_restore`: zero-cost signals for deciding
   between hardware/software cursors and lossless-only panels.
 
+The shadow screen follows DEC modes 47, 1047 and 1049. Each buffer tracks
+restoration loss independently. A full display erase clears the warning for
+that buffer. Switching back to the primary screen preserves its warning.
+Restoring covered spans includes ordinary OSC 8 hyperlinks, even across line
+wraps and scrolls. The link grid is allocated on demand and retains the last
+256 link openings with printable UTF-8 parameters and URIs up to 1 KiB.
+Restoration remains best-effort, so OSC 8 still sets `cx.lossless_restore` to
+`false`. The primary screen keeps `ScreenSupport::Primary` in this case.
+
 To add hotkeys or temporary keyboard focus, implement
 `Overlay::intercept_input` and `Overlay::focus_reset`. The session tokenizes
 input across platforms and supplies both lossless raw bytes (`InputChunk::raw`)
 and a decoded `crossterm::event::KeyEvent` (`InputChunk::key`, covering Unix
 VT/UTF-8, `modifyOtherKeys`, Kitty `CSI u` press/repeat/release, and Windows
 ConPTY Win32 Input Mode), along with `InputContext` (`alternate`, `support`,
-`foreground`, and exact bracketed-paste status `in_paste`). The session always
+`foreground`, and exact bracketed-paste status `in_paste`). Bracketed pastes
+arrive in chunks that keep complete UTF-8 characters together. The session
 keeps `detach_key` (`Ctrl+]`) highest priority, bypasses terminal query replies
 (DA1/DA2, DECRPM, CPR, OSC/APC/DCS) and focus reports directly to the child,
 and automatically bypasses interception and calls `focus_reset` on

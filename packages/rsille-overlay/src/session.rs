@@ -2,7 +2,7 @@
 mod history;
 use crate::{
     boundary::{Boundary, ChildModes},
-    input::{DecodedInput, InputDecoder},
+    input::{DecodedInput, InputDecoder, DEFAULT_DETACH_KEY},
     mouse::{Buttons, MouseModes, Report},
     sys::{self, Pty, TerminalMode},
     AltScreenText, Attach, CellPixels, Context, Graphics, InlineRasterSession, InputContext,
@@ -16,6 +16,7 @@ use std::{
 };
 
 const CLEAR_VIEWPORT: &[u8] = b"\x1b[2J\x1b[H";
+const BATCH_CAP: usize = 64 * 1024;
 /// Overlays redraw at least this often while visible. Resizes are noticed per tick.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -53,6 +54,12 @@ impl Drop for Terminal {
         if self.modes.bracketed_paste {
             let _ = out.write_all(b"\x1b[?2004l");
         }
+        if self.modes.color_scheme_events {
+            let _ = out.write_all(b"\x1b[?2031l");
+        }
+        if self.modes.hyperlink {
+            let _ = out.write_all(b"\x1b]8;;\x1b\\");
+        }
         if self.modes.modify_other_keys {
             let _ = out.write_all(b"\x1b[>4;0m");
         }
@@ -78,6 +85,15 @@ impl Drop for Terminal {
         }
         if self.modes.scroll_region[0] {
             let _ = out.write_all(b"\x1b[r");
+        }
+        if self.modes.autowrap_disabled {
+            let _ = out.write_all(b"\x1b[?7h");
+        }
+        if self.modes.application_cursor {
+            let _ = out.write_all(b"\x1b[?1l");
+        }
+        if self.modes.application_keypad {
+            let _ = out.write_all(b"\x1b>");
         }
         if self.viewing_history || self.modes.cursor_hidden {
             let _ = out.write_all(b"\x1b[?25h");
@@ -143,8 +159,8 @@ fn cursor_visible(screen: Option<&Screen>, boundary: &Boundary) -> bool {
     )
 }
 
-fn lossless_restore(alternate: bool, alt_degraded: bool, screen: Option<&Screen>) -> bool {
-    screen.is_some() && !(alternate && alt_degraded)
+fn lossless_restore(boundary: &Boundary, screen: Option<&Screen>) -> bool {
+    screen.is_some() && !boundary.degraded()
 }
 
 fn screen_support(
@@ -500,8 +516,9 @@ pub fn run<O: Overlay + ?Sized>(
     let mut update = Vec::new();
     let mut sprite = Vec::new();
     let mut last_tick = None;
-    const CAP: usize = 64 * 1024;
-    let mut batch = Vec::with_capacity(CAP);
+    let mut batch = Vec::with_capacity(BATCH_CAP);
+    let mut tail = Vec::new();
+    let mut sync_repaint_pending = false;
     let mut due = None;
     let mut boundary = Boundary::default();
     let mut current_support = ScreenSupport::Primary;
@@ -628,8 +645,7 @@ pub fn run<O: Overlay + ?Sized>(
                 update.clear();
                 overlay.interrupt_upload(&mut update);
                 let cur = cursor_visible(screen.as_ref(), &boundary);
-                let loss =
-                    lossless_restore(boundary.alternate, boundary.alt_degraded(), screen.as_ref());
+                let loss = lossless_restore(&boundary, screen.as_ref());
                 overlay.hide(
                     &mut cx!(now, boundary.alternate, current_support, cur, loss),
                     &mut update,
@@ -655,15 +671,19 @@ pub fn run<O: Overlay + ?Sized>(
         let mut wake = if can_wake { overlay.wake_at(now) } else { None };
         let redraw_requested = external_woken || input_consumed;
         let woken = wake.is_some_and(|w| now >= w) || (redraw_requested && can_wake);
-        if tick || woken || due.is_some_and(|d| now >= d) || batch.len() == CAP {
+        if tick || woken || due.is_some_and(|d| now >= d) || batch.len() == BATCH_CAP {
+            // Keep the entire CSI available for rewriting a compound sync
+            // reset, even when a tick or the batch cap splits its bytes.
+            let prefix = batch_prefix_len(&batch);
+            tail.extend_from_slice(&batch[prefix..]);
+            batch.truncate(prefix);
             let start = boundary.can_draw();
             let was_sync = boundary.synchronized();
             let was_alternate = boundary.alternate;
             let was_origin = boundary.origin_mode();
             let was_support = current_support;
             let was_cursor_visible = cursor_visible(screen.as_ref(), &boundary);
-            let was_lossless_restore =
-                lossless_restore(was_alternate, boundary.alt_degraded(), screen.as_ref());
+            let was_lossless_restore = lossless_restore(&boundary, screen.as_ref());
             forwarded.clear();
             let relay = relay_modes(&mut boundary, &mut batch, &mut forwarded, &mut sync_resets);
             terminal.modes = boundary.child_modes();
@@ -756,8 +776,7 @@ pub fn run<O: Overlay + ?Sized>(
                 }
             }
             let end_cursor_visible = cursor_visible(screen.as_ref(), &boundary);
-            let end_lossless_restore =
-                lossless_restore(boundary.alternate, boundary.alt_degraded(), screen.as_ref());
+            let end_lossless_restore = lossless_restore(&boundary, screen.as_ref());
             let end_support = screen_support(
                 boundary.alternate,
                 shared,
@@ -767,14 +786,12 @@ pub fn run<O: Overlay + ?Sized>(
             current_support = end_support;
             if was_support.is_supported() && !end_support.is_supported() {
                 overlay.focus_reset();
-                decoder.drain_raw_reset(|raw, in_paste| {
-                    if in_paste {
-                        paste_forwarder.on_payload(raw, &mut pending);
-                    } else {
-                        pending.extend(raw);
-                    }
-                });
-                paste_forwarder.flush_to_bypass(&mut pending);
+                // A focus handoff is not a paste terminator. Keep decoding
+                // until the real end so its payload cannot become hotkeys.
+                if !decoder.in_paste() {
+                    decoder.drain_raw_reset(|raw, _| pending.extend(raw));
+                    paste_forwarder.flush_to_bypass(&mut pending);
+                }
                 input_deadline = None;
             }
             let desired_mouse = desired_outer_mouse(
@@ -830,16 +847,19 @@ pub fn run<O: Overlay + ?Sized>(
             // During a flood, cap repaints at the tick rate.
             let alt_text_active = !shared && boundary.alternate && end_support.is_supported();
             let browsing = history.as_ref().is_some_and(History::browsing);
+            // A synchronized presentation must not lose its repair just
+            // because the last read filled the batch exactly.
+            let commit = !shared && (sync_repaint_pending || !sync_resets.is_empty());
             if should_draw(
                 browsing,
                 end,
                 prioritize_child,
                 batch.len(),
-                CAP,
+                BATCH_CAP,
                 pending.is_empty(),
                 end_support.is_supported(),
                 boundary.screen_selected,
-                tick,
+                tick || commit,
                 woken,
                 redraw_requested,
                 boundary.alternate,
@@ -875,8 +895,17 @@ pub fn run<O: Overlay + ?Sized>(
             {
                 overlay.restore_placements(&mut sprite)?;
             }
-            let sync_mode = if start && end && !boundary.screen_selected && !relay.split_sync_reset
+            // A child reset can be followed by a partial OSC/DCS in the
+            // same batch. Hold the outer update until it's safe to write
+            // again, even though the child's sync flag is already clear.
+            let sync_mode = if !shared
+                && (sync_repaint_pending || !update.is_empty())
+                && (boundary.synchronized() || (commit && !boundary.ready()))
             {
+                SyncMode::KeepOpen
+            } else if sync_repaint_pending {
+                SyncMode::ContinueOpen
+            } else if start && end && !boundary.screen_selected && !relay.split_sync_reset {
                 SyncMode::WrapAll
             } else if was_sync
                 && end
@@ -888,6 +917,7 @@ pub fn run<O: Overlay + ?Sized>(
             } else {
                 SyncMode::Separate
             };
+            sync_repaint_pending = sync_mode == SyncMode::KeepOpen;
             let end_origin = boundary.origin_mode();
             if refresh_history {
                 write_deferring_sync_resets(&mut out, &forwarded, &sync_resets)?;
@@ -915,11 +945,12 @@ pub fn run<O: Overlay + ?Sized>(
                 out.write_all(&mouse_sync)?;
             }
             batch.clear();
+            batch.append(&mut tail);
             due = None;
             wake = None;
             if can_wake_draw(
                 browsing,
-                true,
+                batch.is_empty(),
                 prioritize_child,
                 pending.is_empty(),
                 boundary.can_draw(),
@@ -958,7 +989,7 @@ pub fn run<O: Overlay + ?Sized>(
             external_woken = true;
         }
         if ready.output {
-            let room = output.len().min(CAP - batch.len());
+            let room = output.len().min(BATCH_CAP - batch.len());
             match pty.read_output(&mut output[..room]) {
                 Ok(0) => {
                     child_eof = true;
@@ -1002,10 +1033,20 @@ pub fn run<O: Overlay + ?Sized>(
             };
             let bytes = &input[..n];
             #[cfg(unix)]
-            if options.detach_key.is_some_and(|key| bytes.contains(&key)) {
+            // Custom detach keys keep their byte-level semantics. The
+            // default chord is checked after decoding (including paste).
+            if options
+                .detach_key
+                .is_some_and(|key| key != DEFAULT_DETACH_KEY && bytes.contains(&key))
+            {
                 break;
             }
-            if current_support.is_supported() {
+            // Even on unsupported screens, recognize the default detach
+            // chord in enhanced keyboard protocols. Interception stays off.
+            if current_support.is_supported()
+                || options.detach_key == Some(DEFAULT_DETACH_KEY)
+                || decoder.in_paste()
+            {
                 let input_now = Instant::now();
                 foreground.refresh(&pty, input_now, false);
                 let alt_ok = !boundary.alternate || shared || alt_gate.allows(foreground.command());
@@ -1027,7 +1068,12 @@ pub fn run<O: Overlay + ?Sized>(
                         && !boundary.child_mouse_tracking()
                         && boundary.can_draw(),
                 };
+                let mut detach = false;
                 decoder.feed(bytes, outer_mouse.is_active(), |ev| {
+                    if detach || ev.is_detach(options.detach_key) {
+                        detach = true;
+                        return;
+                    }
                     dispatch_decoded_input(
                         ev,
                         &info,
@@ -1040,6 +1086,9 @@ pub fn run<O: Overlay + ?Sized>(
                         &mut input_consumed,
                     );
                 });
+                if detach {
+                    break;
+                }
                 input_deadline = decoder.pending_timeout().map(|d| Instant::now() + d);
             } else {
                 pending.extend(bytes);
@@ -1055,7 +1104,7 @@ pub fn run<O: Overlay + ?Sized>(
     let was_origin = boundary.origin_mode();
     if start && current_support.is_supported() {
         let cur = cursor_visible(screen.as_ref(), &boundary);
-        let loss = lossless_restore(boundary.alternate, boundary.alt_degraded(), screen.as_ref());
+        let loss = lossless_restore(&boundary, screen.as_ref());
         overlay.hide(
             &mut cx!(
                 Instant::now(),
@@ -1304,6 +1353,33 @@ fn dispatch_mouse_report<O: Overlay + ?Sized>(
     }
 }
 
+/// Hold only an unfinished CSI or UTF-8 suffix, never a whole child frame.
+/// A bare ESC is ambiguous until the introducer arrives. A C1 CSI byte can
+/// also be the last byte of a UTF-8 character.
+fn batch_prefix_len(bytes: &[u8]) -> usize {
+    let len = crate::input::complete_utf8_len(bytes);
+    let bytes = &bytes[..len];
+    let offset = len.saturating_sub(130); // ESC [ and Boundary's 128-byte limit
+    let Some(pos) = bytes[offset..]
+        .iter()
+        .rposition(|&b| matches!(b, 0x1b | 0x9b))
+    else {
+        return len;
+    };
+    let pos = offset + pos;
+    let params = match &bytes[pos..] {
+        [0x1b] => return pos,
+        [0x1b, b'[', rest @ ..] => rest,
+        [0x9b, rest @ ..] if crate::input::complete_utf8_len(&bytes[..pos]) == pos => rest,
+        _ => return len,
+    };
+    if params.iter().all(|b| (0x20..=0x3f).contains(b)) {
+        pos
+    } else {
+        len
+    }
+}
+
 struct SyncReset {
     start: usize,
     end: usize,
@@ -1314,6 +1390,7 @@ struct SyncReset {
 enum SyncMode {
     Separate,
     WrapAll,
+    KeepOpen,
     ContinueOpen,
 }
 
@@ -1337,6 +1414,10 @@ fn relay_modes(
     let mut mouse_changed = false;
     sync_resets.clear();
     let bell = boundary.feed_with(bytes, |end, _state, event| match event {
+        crate::boundary::Event::Sgr
+        | crate::boundary::Event::Reset
+        | crate::boundary::Event::RestorePen
+        | crate::boundary::Event::Hyperlink => {}
         crate::boundary::Event::Clear => {
             out.extend_from_slice(&bytes[start..end]);
             out.extend_from_slice(CLEAR_VIEWPORT);
@@ -1362,7 +1443,7 @@ fn relay_modes(
                 split_sync_reset = true;
             }
         }
-        crate::boundary::Event::MouseHandoff => {
+        crate::boundary::Event::MouseHandoff | crate::boundary::Event::ScreenChange(_) => {
             mouse_changed = true;
         }
     });
@@ -1404,6 +1485,15 @@ fn render_batch(
             write_deferring_sync_resets(out, bytes, sync_resets)?;
             cursor_update(out, sprite, sprite_origin)?;
             out.write_all(b"\x1b[?2026l")
+        }
+        SyncMode::KeepOpen => {
+            // Start the presentation *before* erasing the overlay. The
+            // child can open/close multiple updates before the final batch.
+            if !erase.is_empty() {
+                out.write_all(b"\x1b[?2026h")?;
+                cursor_update(out, erase, erase_origin)?;
+            }
+            write_deferring_sync_resets(out, bytes, sync_resets)
         }
         SyncMode::ContinueOpen => {
             write_deferring_sync_resets(out, bytes, sync_resets)?;
@@ -1460,6 +1550,26 @@ fn cursor_update(out: &mut impl Write, update: &[u8], origin_mode: bool) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restoration_loss_stays_with_the_grid_that_has_the_styled_text() {
+        let screen = Screen::new(12, 60, (1, 1)).unwrap();
+        let mut b = Boundary::default();
+        for seq in [
+            b"\x1b[9mstruck".as_slice(),
+            b"\x1b]8;;https://example.org\x07link\x1b]8;;\x07",
+            b"\x1b_Ga=T;data\x1b\\",
+        ] {
+            b.feed(seq);
+            assert!(!lossless_restore(&b, Some(&screen)));
+            b.feed(b"\x1b[?1049h");
+            assert!(lossless_restore(&b, Some(&screen)));
+            b.feed(b"\x1b[?1049l");
+            assert!(!lossless_restore(&b, Some(&screen)));
+            b.feed(b"\x1b[2J");
+            assert!(lossless_restore(&b, Some(&screen)));
+        }
+    }
 
     #[test]
     fn kitty_tracks_hover_across_screen_switches_and_preserves_child_encoding() {
@@ -1942,7 +2052,7 @@ mod tests {
         boundary.feed(b"\x1b[?1049h\x1b[?25l");
         assert!(!cursor_visible(Some(&screen), &boundary));
         assert!(!cursor_visible(None, &boundary));
-        let lossless = lossless_restore(boundary.alternate, boundary.alt_degraded(), Some(&screen));
+        let lossless = lossless_restore(&boundary, Some(&screen));
         assert!(lossless);
         assert_eq!(
             screen_support(boundary.alternate, false, true, lossless),
@@ -1950,11 +2060,7 @@ mod tests {
         );
 
         // Disabling restore_text (screen=None) degrades alt-screen restoration to Partial.
-        assert!(!lossless_restore(
-            boundary.alternate,
-            boundary.alt_degraded(),
-            None
-        ));
+        assert!(!lossless_restore(&boundary, None));
         assert_eq!(
             screen_support(boundary.alternate, false, true, false),
             ScreenSupport::Partial
@@ -1968,27 +2074,114 @@ mod tests {
 
         // Lossy SGR (4:3m) / OSC 8 triggers Partial with lossless_restore=false.
         boundary.feed(b"\x1b[4:3m");
-        assert!(!lossless_restore(
-            boundary.alternate,
-            boundary.alt_degraded(),
-            Some(&screen)
-        ));
+        assert!(!lossless_restore(&boundary, Some(&screen)));
         assert_eq!(
             screen_support(boundary.alternate, false, true, false),
             ScreenSupport::Partial
         );
         boundary.feed(b"\x1b[2J");
-        assert!(lossless_restore(
-            boundary.alternate,
-            boundary.alt_degraded(),
-            Some(&screen)
-        ));
+        assert!(lossless_restore(&boundary, Some(&screen)));
         boundary.feed(b"\x1b]8;;https://example.com\x07");
-        assert!(!lossless_restore(
-            boundary.alternate,
-            boundary.alt_degraded(),
-            Some(&screen)
+        assert!(!lossless_restore(&boundary, Some(&screen)));
+    }
+
+    #[test]
+    fn at_the_batch_cap_csi_prefixes_stay_with_their_final_byte() {
+        for csi in [
+            b"\x1b[?2026h".as_slice(),
+            b"\x1b[?25;2026l",
+            b"\x9b?2026;25l",
+        ] {
+            for cut in 1..csi.len() {
+                let mut batch = vec![b'x'; BATCH_CAP - cut];
+                batch.extend_from_slice(&csi[..cut]);
+                let prefix = batch_prefix_len(&batch);
+                assert_eq!(prefix, BATCH_CAP - cut);
+                let mut tail = batch.split_off(prefix);
+                tail.extend_from_slice(&csi[cut..]);
+                assert_eq!(batch_prefix_len(&tail), csi.len());
+                let mut b = Boundary::default();
+                let mut resets = Vec::new();
+                let mut forwarded = Vec::new();
+                let relay = relay_modes(&mut b, &mut tail, &mut forwarded, &mut resets);
+                assert!(!relay.split_sync_reset);
+                assert_eq!(forwarded, csi);
+                assert_eq!(b.synchronized(), csi.ends_with(b"h"));
+                if csi.ends_with(b"l") {
+                    assert_eq!(resets.len(), 1);
+                    assert_eq!(resets[0].start, 0);
+                    assert_eq!(resets[0].end, csi.len());
+                }
+            }
+        }
+        // The UTF-8 continuation 0x9b must not be mistaken for C1 CSI,
+        // including when a cap splits the scalar itself.
+        assert_eq!(batch_prefix_len(b"\xe4\xb8"), 0);
+        assert_eq!(batch_prefix_len(b"\xc3\x9b?2026"), 7);
+        assert_eq!(batch_prefix_len(b"\xe4\xb8\x9b?2026"), 8);
+        let unterminated = [b"\x1b[".as_slice(), &[b'0'; 512]].concat();
+        assert_eq!(batch_prefix_len(&unterminated), unterminated.len());
+    }
+
+    #[test]
+    fn a_full_synchronized_batch_does_not_present_until_the_repair() {
+        let mut boundary = Boundary::default();
+        let mut wire = Vec::new();
+        let mut resets = Vec::new();
+        let mut batch = b"\x1b[?2026hA\x1b[?25;2026l\x1b[?2026h".to_vec();
+        batch.resize(BATCH_CAP, b'x');
+        let mut forwarded = Vec::new();
+        relay_modes(&mut boundary, &mut batch, &mut forwarded, &mut resets);
+        assert!(boundary.synchronized());
+        render_batch(
+            &mut wire,
+            b"erase",
+            false,
+            &forwarded,
+            &[],
+            false,
+            SyncMode::KeepOpen,
+            &resets,
+        )
+        .unwrap();
+        assert!(wire.starts_with(b"\x1b[?2026h\x1b7erase\x1b8\x1b[?2026hA\x1b[?25l"));
+        assert!(!wire.windows(8).any(|s| s == b"\x1b[?2026l"));
+
+        let reset = b"\x1b[?2026l";
+        let mut batch = vec![b'y'; BATCH_CAP - reset.len()];
+        batch.extend_from_slice(reset);
+        forwarded.clear();
+        relay_modes(&mut boundary, &mut batch, &mut forwarded, &mut resets);
+        assert!(boundary.can_draw());
+        assert!(should_draw(
+            false,
+            boundary.can_draw(),
+            false,
+            batch.len(),
+            BATCH_CAP,
+            true,
+            true,
+            false,
+            !resets.is_empty(),
+            false,
+            false,
+            true,
+            true,
+            false
         ));
+        render_batch(
+            &mut wire,
+            &[],
+            false,
+            &forwarded,
+            b"panel",
+            false,
+            SyncMode::ContinueOpen,
+            &resets,
+        )
+        .unwrap();
+        assert!(wire.ends_with(b"y\x1b7panel\x1b8\x1b[?2026l"));
+        assert_eq!(wire.windows(reset.len()).filter(|s| *s == reset).count(), 1);
     }
 
     #[test]

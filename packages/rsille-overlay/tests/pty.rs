@@ -13,7 +13,10 @@ use std::{
     ffi::CString,
     fs::File,
     io::{Read, Write},
-    os::{fd::FromRawFd, unix::ffi::OsStrExt},
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
+    },
     time::{Duration, Instant},
 };
 
@@ -41,6 +44,7 @@ fn session_child() {
         mode.to_str(),
         Some(
             "alt-text-allow"
+                | "alt-text-split-sync"
                 | "alt-text-deny"
                 | "alt-text-origin"
                 | "alt-text-no-restore"
@@ -77,6 +81,28 @@ fn session_child() {
         }
         let restore_text = mode != "alt-text-no-restore";
         let (policy, child) = match mode.to_str().unwrap() {
+            "alt-text-split-sync" => (
+                AltScreenText::Always,
+                r#"
+                    stty -echo
+                    printf '\033[?1049h\033[3;1Hready'
+                    read -r step
+                    printf '\033[?2026h\033[3;1Hfirst'
+                    read -r step
+                    printf '\033[4;1Hsecond\033[?25;202'
+                    read -r step
+                    printf '6l'
+                    read -r step
+                    printf '\033[?20'
+                    read -r step
+                    printf '26h\033[5;1Hthird\033[?2026l'
+                    read -r step
+                    printf '\033[?2026h\033[6;1Hfourth\033[?2026l\033]0;split'
+                    read -r step
+                    printf ' title\007'
+                    read -r step
+                "#,
+            ),
             "alt-text-allow" => (
                 AltScreenText::allow(["sh"]),
                 r#"
@@ -499,19 +525,72 @@ fn session_child() {
             .unwrap();
         std::process::exit(status);
     }
-    if mode == "detach-modes" {
+    if mode == "focused-input" || mode == "lossless-no-restore" {
+        use rsille_overlay::WidgetScreenPolicy;
+        use rsille_tui::prelude::text_input;
+        let app = App::new(String::new())
+            .update(|value: &mut String, next: String, _| *value = next)
+            .view(|value: &String| text_input().value(value.as_str()).on_change(|v| v))
+            .build();
+        let mut widget = WidgetOverlay::new(app, (24, 3))
+            .screen_policy(WidgetScreenPolicy::LosslessOnly)
+            .anchor(Anchor::TopLeft)
+            .margin(0, 0);
+        widget.set_focused(true);
         let child = r#"
             stty -echo
-            printf '\033[>1u\033[?1049h\033[>5u\033[?25l\033[?1004h\033[?2004h\033[>4;2m\033[2;1Harmed'
+            printf '\033[2;3HBENEATH\033[5;1Hready'
+            IFS= read -r line
+            printf '\033[6;1Hchild:%s' "$line"
+            read -r never
+        "#;
+        let status = Session::new()
+            .mouse(true)
+            .restore_text(mode == "focused-input")
+            .command(["/bin/sh", "-c", child])
+            .run(widget)
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "detach-disabled" || mode == "detach-custom" {
+        let app = App::new(())
+            .update(|_, (), _| {})
+            .view(|_| label("idle"))
+            .build();
+        let child = r#"
+            stty -echo
+            printf 'ready'
+            IFS= read -r line
+            printf '%s' "$line" > "$HOME/keys"
+            printf '\033[2;1Hreceived'
+            read -r done
+        "#;
+        let status = Session::new()
+            .detach_key((mode == "detach-custom").then_some(b'!'))
+            .command(["/bin/sh", "-c", child])
+            .run(WidgetOverlay::new(app, (8, 1)))
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "detach-modes" || mode == "detach-focused" {
+        let child = r#"
+            stty -echo
+            printf '\033[>1u\033[?1049h\033[>5u\033[?25l\033[?1004h\033[?2004h\033[>4;2m\033[?7l\033[?1;2031h\033=\033[2;1Harmed'
             read -r never
         "#;
         let app = App::new(())
             .update(|_, (), _| {})
             .view(|_| label("badge"))
             .build();
-        let status = Session::new()
+        let mut widget = WidgetOverlay::new(app, (8, 1));
+        let mut session = Session::new();
+        if mode == "detach-focused" {
+            widget.set_focused(true);
+            session = session.alt_screen_text(AltScreenText::Always);
+        }
+        let status = session
             .command(["/bin/sh", "-c", child])
-            .run(WidgetOverlay::new(app, (8, 1)))
+            .run(widget)
             .unwrap();
         std::process::exit(status);
     }
@@ -1136,10 +1215,17 @@ impl Terminal {
     }
 
     fn wait_raw(&mut self, needle: &[u8]) {
+        self.wait_raw_since(0, needle);
+    }
+
+    fn wait_raw_since(&mut self, offset: usize, needle: &[u8]) {
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             self.pump();
-            if self.raw.windows(needle.len()).any(|w| w == needle) {
+            if self.raw[offset..]
+                .windows(needle.len())
+                .any(|w| w == needle)
+            {
                 return;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -1153,6 +1239,21 @@ impl Terminal {
 
     fn send(&mut self, bytes: &[u8]) {
         self.master.write_all(bytes).unwrap();
+    }
+
+    fn resize(&mut self, cols: u16, rows: u16) {
+        let size = libc::winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        assert_eq!(
+            unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &size) },
+            0
+        );
+        self.grid
+            .set_size(rows.try_into().unwrap(), cols.try_into().unwrap());
     }
 
     fn row(&self, row: u16) -> String {
@@ -1203,7 +1304,13 @@ fn check_shell(
     // An empty line runs nothing and reports nothing.
     term.send(b"\r");
     term.send(b"false\r");
-    term.wait_for("the failure", |s| s.contains("[1 false]"));
+    // The PTY can split a single synchronized paint between the status
+    // text and its button, even in the middle of an SGR sequence.
+    term.wait_for("the failure and its button on row 1", |s| {
+        s.lines()
+            .next()
+            .is_some_and(|row| row.contains("[1 false]") && row.contains(" x "))
+    });
 
     // The badge sits on row 1, right-aligned with one column of margin. Click its `x`.
     let col = term.row(0).find(" x ").expect("button") as u16 + 2;
@@ -1504,6 +1611,66 @@ fn alt_screen_text_allowlist_tracks_full_partial_and_hides_for_disallowed_child(
 }
 
 #[test]
+fn split_sync_updates_never_commit_an_erased_text_overlay() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("alt-text-split-sync", "/bin/sh", home.path());
+    term.wait_for("initial overlay", |s| {
+        s.contains("ready") && s.contains("[FULL]")
+    });
+    term.wait_raw(b"[FULL][V][L]\x1b8\x1b[?2026l");
+    term.raw.clear();
+    term.send(b"\r");
+    term.wait_raw(b"first");
+    term.send(b"\r");
+    term.wait_raw(b"second");
+    term.send(b"\r");
+    term.wait_for("compound end with cursor hidden", |s| {
+        s.contains("[FULL][H]")
+    });
+    term.send(b"\r");
+    // Force the next CSI opener to span two batches.
+    std::thread::sleep(Duration::from_millis(120));
+    term.send(b"\r");
+    term.wait_for("second update", |s| {
+        s.contains("third") && s.contains("[FULL]")
+    });
+    term.send(b"\r");
+    term.wait_raw(b"fourth");
+    let last = term.raw.len();
+    term.send(b"\r");
+    term.wait_for("update followed by a split OSC", |s| {
+        s.contains("fourth") && s.contains("[FULL]")
+    });
+    // Check the *presented* screen at every synchronized update reset.
+    // The hidden intermediate grid while the update is open is immaterial.
+    let reset = b"\x1b[?2026l";
+    term.wait_raw_since(last, reset);
+    let mut view = vt100::Parser::default();
+    view.process(b"\x1b[?1049h\x1b[1;1H[FULL][V][L]");
+    let mut start = 0;
+    let mut commits = 0;
+    for (i, _) in term
+        .raw
+        .windows(reset.len())
+        .enumerate()
+        .filter(|(_, w)| *w == reset)
+    {
+        let end = i + reset.len();
+        view.process(&term.raw[start..end]);
+        assert!(
+            view.screen().contents().contains("[FULL]"),
+            "erase was committed before repaint: {:?}",
+            String::from_utf8_lossy(&term.raw[start..end])
+        );
+        start = end;
+        commits += 1;
+    }
+    assert!(commits >= 3);
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
 fn alt_screen_text_without_restore_is_partial_and_tracks_boundary_cursor() {
     let home = tempfile::tempdir().unwrap();
     let mut term = Terminal::spawn("alt-text-no-restore", "/bin/sh", home.path());
@@ -1653,6 +1820,10 @@ fn detach_restores_cursor_keyboard_protocol_focus_paste_and_alt_screen() {
         "\x1b[?25h",
         "\x1b[?1004l",
         "\x1b[?2004l",
+        "\x1b[?7h",
+        "\x1b[?1l",
+        "\x1b>",
+        "\x1b[?2031l",
         "\x1b[>4;0m",
         "\x1b[<1u",
     ] {
@@ -1664,6 +1835,97 @@ fn detach_restores_cursor_keyboard_protocol_focus_paste_and_alt_screen() {
         show_cursor > leave_alt,
         "cursor show must follow ?1049l: {wire:?}"
     );
+}
+
+#[test]
+fn focused_input_keeps_split_chinese_paste_and_yields_keys_while_too_small() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("focused-input", "/bin/sh", home.path());
+    term.wait_for("focused text box", |s| {
+        s.contains("┌") && s.contains("ready")
+    });
+    term.send(b"\x1b[<0;3;2M\x1b[<0;3;2m");
+    term.send(b"\x1b[200~start\xe4");
+    term.wait_for("complete prefix of paste", |s| s.contains("start"));
+    std::thread::sleep(Duration::from_millis(60));
+    term.send(b"\xb8\xad\x1b[20");
+    term.wait_for("split CJK scalar", |s| s.contains("start中"));
+    std::thread::sleep(Duration::from_millis(60));
+    term.send(b"1~end");
+    term.wait_for("keys after split end marker", |s| s.contains("start中end"));
+
+    term.raw.clear();
+    term.resize(20, 12);
+    term.wait_raw(b"\x1b[2J\x1b[H");
+    term.send(b"hello\r");
+    term.wait_for("child received keys", |s| s.contains("child:hello"));
+    term.resize(60, 12);
+    term.wait_for("restored input", |s| s.contains("start中end"));
+    assert!(!term.contents().contains("hello"));
+    term.send(b"\x1d");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn lossless_only_never_draws_or_intercepts_on_primary_without_text_restoration() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("lossless-no-restore", "/bin/sh", home.path());
+    term.wait_for("underlying child", |s| {
+        s.contains("ready") && s.contains("BENEATH")
+    });
+    term.send(b"hello\r");
+    term.wait_for("child got keys", |s| s.contains("child:hello"));
+    term.send(b"\x1d");
+    assert_eq!(term.exit_status(), 0);
+    assert!(term.contents().contains("BENEATH"));
+    assert!(!String::from_utf8_lossy(&term.raw).contains("┌"));
+}
+
+#[test]
+fn custom_or_disabled_detach_passes_all_default_chords_through_unchanged() {
+    for mode in ["detach-disabled", "detach-custom"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut term = Terminal::spawn(mode, "/bin/sh", home.path());
+        term.wait_for("ready", |s| s.contains("ready"));
+        let keys = b"\x1d\x1b[93;5u\x1b[27;5;93~";
+        term.send(keys);
+        term.send(b"\r");
+        term.wait_for("child received chords", |s| s.contains("received"));
+        assert_eq!(std::fs::read(home.path().join("keys")).unwrap(), keys);
+        if mode == "detach-custom" {
+            term.send(b"!");
+        } else {
+            term.send(b"\r");
+        }
+        assert_eq!(term.exit_status(), 0);
+    }
+}
+
+#[test]
+fn enhanced_ctrl_bracket_detaches_while_focused_and_on_unsupported_screens() {
+    for (mode, chord) in [
+        ("detach-focused", b"\x1b[93;5:1u".as_slice()),
+        ("detach-modes", b"\x1b[27;5;93~"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let mut term = Terminal::spawn(mode, "/bin/sh", home.path());
+        term.wait_for("modes active", |s| {
+            s.contains("armed") && (mode != "detach-focused" || s.contains("badge"))
+        });
+        term.raw.clear();
+        term.send(b"\x1b[200~\x1d\x1b[93;5u\x1b[201~\x1b[93;5:3u");
+        std::thread::sleep(Duration::from_millis(60));
+        term.pump();
+        assert!(
+            term.grid.screen().alternate_screen(),
+            "paste/release caused detach"
+        );
+        term.send(&chord[..5]);
+        std::thread::sleep(Duration::from_millis(3));
+        term.send(&chord[5..]);
+        assert_eq!(term.exit_status(), 0);
+        assert!(!term.grid.screen().alternate_screen());
+    }
 }
 
 #[test]

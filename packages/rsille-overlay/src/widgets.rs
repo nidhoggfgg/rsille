@@ -33,10 +33,8 @@ pub enum WidgetScreenPolicy {
     /// [`ScreenSupport::Partial`]; default).
     #[default]
     AnySupported,
-    /// Show only on screens with lossless shadow-screen restoration
-    /// ([`ScreenSupport::Primary`] and [`ScreenSupport::Full`]), suspending
-    /// when restoration becomes lossy ([`ScreenSupport::Partial`]) or the
-    /// screen is [`ScreenSupport::Unsupported`].
+    /// Require lossless shadow-screen restoration even on the primary
+    /// screen and when using Kitty graphics.
     ///
     /// A hidden hardware cursor alone stays [`ScreenSupport::Full`] and does
     /// not suspend the widget under this policy.
@@ -69,6 +67,7 @@ type ShellMapper<M> = Box<dyn FnMut(ShellEvent<'_>) -> Option<M>>;
 pub struct WidgetOverlay<S, M: Send + 'static> {
     runtime: Runtime<S, M>,
     size: Size,
+    viewport: Option<(u16, u16)>,
     anchor: Anchor,
     margin: (u16, u16),
     on_shell: Option<ShellMapper<M>>,
@@ -96,6 +95,7 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
         Self {
             runtime,
             size,
+            viewport: None,
             anchor: Anchor::BottomRight,
             margin: (1, 0),
             on_shell: None,
@@ -226,8 +226,10 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
         self.focused
     }
 
-    fn select_screen(&mut self, alternate: bool, support: ScreenSupport) {
-        let suspend = !self.screen_policy.allows(alternate, support);
+    fn select_screen(&mut self, cx: &Context<'_>) {
+        self.viewport = Some((cx.cols, cx.rows));
+        let suspend = !self.screen_policy.allows(cx.alternate, cx.support)
+            || (self.screen_policy == WidgetScreenPolicy::LosslessOnly && !cx.lossless_restore);
         if suspend && !self.suspended {
             // Keep `self.painted` intact if it was not already cleared by
             // `hide()` so an in-place transition (such as `Full -> Partial`)
@@ -241,6 +243,16 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
             self.poke = true;
         }
         self.suspended = suspend;
+    }
+
+    // Use the current layout, not the last paint. A hotkey can open the
+    // widget and deliver more keys in the same read, before the first draw.
+    fn active(&self) -> bool {
+        self.visible
+            && !self.suspended
+            && self
+                .viewport
+                .is_none_or(|(cols, rows)| self.place(cols, rows).is_some())
     }
 
     /// Cells kept free between the box and the anchored edges (default `(1, 0)`).
@@ -350,9 +362,14 @@ fn modifiers(button: u16) -> KeyModifiers {
 }
 
 impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
+    fn attach(&mut self, attach: &crate::Attach) -> io::Result<()> {
+        self.viewport = Some((attach.cols, attach.rows));
+        Ok(())
+    }
+
     fn draw(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) -> io::Result<()> {
-        self.select_screen(cx.alternate, cx.support);
-        if !self.visible || self.suspended {
+        self.select_screen(cx);
+        if !self.active() {
             if let Some(old) = self.painted.take() {
                 cx.erase(old, out);
             }
@@ -394,7 +411,7 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     }
 
     fn wake_at(&mut self, now: Instant) -> Option<Instant> {
-        if !self.visible || self.suspended {
+        if !self.active() {
             return self.painted.is_some().then_some(now);
         }
         if self.poke || !self.events.is_empty() {
@@ -404,11 +421,11 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     }
 
     fn hit(&self, pointer: &Pointer) -> bool {
-        self.visible && !self.suspended && self.local(pointer).is_some()
+        self.active() && self.local(pointer).is_some()
     }
 
     fn captures_scroll(&self, pointer: &Pointer) -> bool {
-        self.visible && !self.suspended && self.hit(pointer)
+        self.hit(pointer)
     }
 
     fn bounds(&self) -> Option<Area> {
@@ -416,7 +433,7 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     }
 
     fn pointer(&mut self, pointer: Pointer) {
-        if !self.visible || self.suspended {
+        if !self.active() {
             return;
         }
         let inside = self.local(&pointer);
@@ -500,11 +517,7 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
         cx: &InputContext<'_>,
         forward: &mut Vec<u8>,
     ) {
-        if !self.focused
-            || !self.visible
-            || self.suspended
-            || !self.screen_policy.allows(cx.alternate, cx.support)
-        {
+        if !self.focused || !self.active() || !self.screen_policy.allows(cx.alternate, cx.support) {
             forward.extend_from_slice(input.raw);
             return;
         }
@@ -528,7 +541,7 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
 
     fn output(&mut self, _bytes: &[u8], cx: &mut Context<'_>) {
         // Mouse or keyboard input can arrive between a screen/support change and the next draw.
-        self.select_screen(cx.alternate, cx.support);
+        self.select_screen(cx);
         if cx.alternate && self.visible && !self.suspended {
             self.stale = true;
         }
@@ -542,7 +555,9 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
         }
     }
 
-    fn resized(&mut self, _cols: u16, _rows: u16) {
+    fn resized(&mut self, cols: u16, rows: u16) {
+        self.viewport = Some((cols, rows));
+        self.pointer_reset();
         self.stale = true;
     }
 }
@@ -851,6 +866,87 @@ mod tests {
         grid.feed(&draw(&mut overlay, &mut screen));
         assert!(overlay.bounds().is_some());
         assert!(grid.grid().contents().contains("n=0"));
+    }
+
+    #[test]
+    fn unfittable_widget_yields_keys_paste_and_pointer_until_it_fits() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        let mut overlay = counter();
+        let mut screen = crate::Screen::new(5, 20, (1, 1));
+        overlay.set_focused(true);
+        draw(&mut overlay, &mut screen);
+        let pointer = click(13, 5);
+        assert!(overlay.hit(&pointer));
+        let key = InputChunk {
+            key: Some(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE)),
+            raw: b"x",
+        };
+        let mut cx = InputContext::new();
+        let mut forwarded = Vec::new();
+        overlay.resized(8, 5); // Width 8 plus the right margin no longer fits.
+        assert!(!overlay.hit(&pointer));
+        overlay.intercept_input(key, &cx, &mut forwarded);
+        let mut out = Vec::new();
+        overlay
+            .draw(
+                &mut Context::new(Instant::now(), 8, 5, &mut screen),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(overlay.bounds(), None);
+        cx.in_paste = true;
+        overlay.intercept_input(
+            InputChunk {
+                raw: b"paste",
+                key: None,
+            },
+            &cx,
+            &mut forwarded,
+        );
+        assert_eq!(forwarded, b"xpaste");
+        assert_eq!(overlay.wake_at(Instant::now()), None);
+        // Re-opening and typing in one read must work even before a paint.
+        overlay.resized(20, 5);
+        overlay.set_visible(false);
+        overlay.set_visible(true);
+        cx.in_paste = false;
+        forwarded.clear();
+        overlay.intercept_input(key, &cx, &mut forwarded);
+        assert!(forwarded.is_empty());
+        overlay.set_size((21, 2));
+        overlay.intercept_input(key, &cx, &mut forwarded);
+        assert_eq!(forwarded, b"x");
+    }
+
+    #[test]
+    fn lossless_only_requires_restoration_even_on_primary_or_kitty_screens() {
+        for support in [ScreenSupport::Primary, ScreenSupport::Full] {
+            let mut overlay = counter().screen_policy(WidgetScreenPolicy::LosslessOnly);
+            overlay.set_focused(true);
+            let mut screen = None;
+            let mut cx = Context::new(Instant::now(), 20, 5, &mut screen);
+            cx.alternate = support == ScreenSupport::Full;
+            cx.support = support;
+            let mut input = InputContext::new();
+            input.alternate = cx.alternate;
+            input.support = support;
+            overlay.output(b"child", &mut cx);
+            let mut out = Vec::new();
+            overlay.draw(&mut cx, &mut out).unwrap();
+            assert!(out.is_empty());
+            assert_eq!(overlay.bounds(), None);
+            assert!(!overlay.hit(&click(13, 5)));
+            overlay.intercept_input(
+                InputChunk {
+                    raw: b"x",
+                    key: None,
+                },
+                &input,
+                &mut out,
+            );
+            assert_eq!(out, b"x");
+            assert_eq!(overlay.wake_at(Instant::now()), None);
+        }
     }
 
     #[test]

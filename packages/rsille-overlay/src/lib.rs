@@ -239,11 +239,12 @@ pub struct Context<'a> {
     pub cursor_visible: bool,
     /// Whether shadow-screen restoration for [`Context::erase`] is lossless on
     /// the current screen (`false` when [`Session::restore_text`] is disabled,
-    /// the grid is too large, or an alternate screen emitted OSC 8 hyperlinks,
+    /// the grid is too large, or this screen emitted OSC 8 hyperlinks,
     /// unsupported extended SGR, or child Kitty graphics).
     ///
-    /// On an alternate screen this flag is sticky until a full display clear
-    /// (`ED 2`) or screen switch and is intended as an advisory signal.
+    /// Each buffer keeps its own warning until cleared. Ordinary OSC 8 links
+    /// are restored on a best-effort basis with bounded storage. Use this
+    /// flag on the primary screen too, where `support` remains `Primary`.
     pub lossless_restore: bool,
     /// A copy of the child's visible text, or `None` when restoration is
     /// disabled or the grid is too large. An overlay that keeps its own
@@ -591,7 +592,7 @@ impl Session {
             shell_events: true,
             mark_output: false,
             prompt_bottom_margin: 0,
-            detach_key: Some(0x1d),
+            detach_key: Some(input::DEFAULT_DETACH_KEY),
             name: "rsille-overlay".into(),
             waker: None,
         }
@@ -739,8 +740,10 @@ impl Session {
         self
     }
 
-    /// The input byte that ends the session even while a program is running
-    /// (default `0x1d`, Ctrl+]). `None` disables it.
+    /// The input byte that ends the session even while a program is running.
+    /// The default (`0x1d`, Ctrl+]) also matches enhanced keyboard reports
+    /// and ignores releases and bracketed paste. Custom bytes match directly.
+    /// `None` disables detaching.
     pub fn detach_key(mut self, key: Option<u8>) -> Self {
         self.detach_key = key;
         self

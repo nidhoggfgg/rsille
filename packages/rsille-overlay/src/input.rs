@@ -14,6 +14,7 @@ use std::time::Duration;
 /// them through the normal `intercept_input` pipeline.
 #[cfg_attr(not(any(unix, windows, test)), allow(dead_code))]
 pub(crate) const INPUT_TIMEOUT: Duration = Duration::from_millis(25);
+pub(crate) const DEFAULT_DETACH_KEY: u8 = 0x1d;
 
 /// Longer timeout for an in-progress terminal string response (`OSC`, `APC`,
 /// `DCS` after its 2-byte introducer) so slow replies are not split mid-string.
@@ -96,6 +97,32 @@ pub(crate) enum DecodedInput<'a> {
     },
 }
 
+impl DecodedInput<'_> {
+    /// Enhanced keyboard protocols may encode Ctrl+] without a literal GS.
+    /// Only consider decoded keys, never look for a CSI substring in a paste
+    /// or a terminal reply.
+    pub(crate) fn is_detach(&self, configured: Option<u8>) -> bool {
+        let Self::Chunk {
+            chunk,
+            in_paste: false,
+        } = self
+        else {
+            return false;
+        };
+        configured == Some(DEFAULT_DETACH_KEY)
+            && (chunk.raw == [DEFAULT_DETACH_KEY]
+                || matches!(
+                    chunk.key,
+                    Some(KeyEvent {
+                        code: KeyCode::Char(']'),
+                        modifiers: KeyModifiers::CONTROL,
+                        kind: KeyEventKind::Press | KeyEventKind::Repeat,
+                        ..
+                    })
+                ))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum State {
     #[default]
@@ -136,13 +163,16 @@ struct PendingSurrogate {
 pub(crate) struct InputDecoder {
     state: State,
     buf: Vec<u8>,
+    // At most three bytes of an incomplete UTF-8 scalar. Keep them separate
+    // from a possible PASTE_END prefix in buf.
+    paste_tail: Vec<u8>,
     surrogate: Option<PendingSurrogate>,
 }
 
 #[cfg_attr(not(any(unix, windows, test)), allow(dead_code))]
 impl InputDecoder {
     pub(crate) fn has_pending(&self) -> bool {
-        !self.buf.is_empty() || self.surrogate.is_some()
+        !self.buf.is_empty() || !self.paste_tail.is_empty() || self.surrogate.is_some()
     }
 
     pub(crate) fn in_paste(&self) -> bool {
@@ -150,7 +180,9 @@ impl InputDecoder {
     }
 
     pub(crate) fn pending_timeout(&self) -> Option<Duration> {
-        if !self.has_pending() {
+        // Inside a paste ESC isn't a key. Both the next UTF-8 byte and the
+        // rest of the end marker may arrive after the normal key timeout.
+        if !self.has_pending() || self.in_paste() {
             return None;
         }
         if matches!(self.state, State::OscString { .. } | State::StString { .. }) {
@@ -171,19 +203,25 @@ impl InputDecoder {
         mouse_active: bool,
         mut emit: impl FnMut(DecodedInput<'_>),
     ) {
-        let mut paste_payload = Vec::new();
+        let mut paste_payload = std::mem::take(&mut self.paste_tail);
         for &b in bytes {
             self.feed_byte(b, mouse_active, &mut paste_payload, &mut emit);
         }
-        if !paste_payload.is_empty() {
+        // Flush complete characters on each read, without buffering a whole
+        // paste. A real end marker already flushed any final (even invalid)
+        // bytes verbatim in feed_byte.
+        let end = complete_utf8_len(&paste_payload);
+        if end != 0 {
             emit(DecodedInput::Chunk {
                 chunk: InputChunk {
-                    raw: &paste_payload,
+                    raw: &paste_payload[..end],
                     key: None,
                 },
                 in_paste: true,
             });
+            paste_payload.drain(..end);
         }
+        self.paste_tail = paste_payload;
     }
 
     /// Flush any buffered incomplete prefix after [`Self::pending_timeout`]
@@ -281,17 +319,7 @@ impl InputDecoder {
                 self.buf.clear();
                 self.state = State::Ground;
             }
-            State::Paste => {
-                // Stay in Paste state until `\x1b[201~` arrives.
-                emit(DecodedInput::Chunk {
-                    chunk: InputChunk {
-                        raw: &self.buf,
-                        key: None,
-                    },
-                    in_paste: true,
-                });
-                self.buf.clear();
-            }
+            State::Paste => {} // Only a complete end marker terminates a paste.
         }
     }
 
@@ -300,6 +328,10 @@ impl InputDecoder {
     pub(crate) fn drain_raw_reset(&mut self, mut emit: impl FnMut(&[u8], bool)) {
         if let Some(pending) = self.surrogate.take() {
             emit(&pending.raw, false);
+        }
+        if !self.paste_tail.is_empty() {
+            emit(&self.paste_tail, true);
+            self.paste_tail.clear();
         }
         if !self.buf.is_empty() {
             let in_paste = self.state == State::Paste;
@@ -863,6 +895,20 @@ impl InputDecoder {
             }
         }
     }
+}
+
+/// Length up to a possible incomplete scalar. Invalid input is passed
+/// through verbatim. Only a trailing sequence can depend on the next read.
+pub(crate) fn complete_utf8_len(bytes: &[u8]) -> usize {
+    for (i, &b) in bytes.iter().enumerate().rev().take(3) {
+        if !matches!(b, 0x80..=0xbf) {
+            if utf8_lead_len(b).is_some_and(|len| bytes.len() - i < len) {
+                return i;
+            }
+            break;
+        }
+    }
+    bytes.len()
 }
 
 fn utf8_lead_len(b: u8) -> Option<usize> {
@@ -1894,6 +1940,82 @@ mod tests {
             assert_eq!(paste_bytes, b"\x1be\x1b[<0;10;1M\x1b[20");
             assert_eq!(non_paste_chunks, vec![b"a".to_vec(), b"b".to_vec()]);
         }
+    }
+
+    #[test]
+    fn only_the_default_detach_key_matches_decoded_ctrl_bracket() {
+        for bytes in [
+            b"\x1d".as_slice(),
+            b"\x1b[93;5u",
+            b"\x1b[93;5:2u",
+            b"\x1b[27;5;93~",
+            b"\x1b[221;27;93;1;8;1_",
+        ] {
+            for cut in 0..=bytes.len() {
+                let mut decoder = InputDecoder::default();
+                let mut count = 0;
+                for part in [&bytes[..cut], &bytes[cut..]] {
+                    decoder.feed(part, false, |ev| {
+                        assert!(!ev.is_detach(None));
+                        assert!(!ev.is_detach(Some(0x1c)));
+                        count += usize::from(ev.is_detach(Some(0x1d)));
+                    });
+                }
+                assert_eq!(count, 1, "missed {bytes:?} split at {cut}");
+            }
+        }
+        let mut decoder = InputDecoder::default();
+        for bytes in [
+            b"\x1b[93;5:3u".as_slice(), // release
+            b"\x1b[93;7u",              // Alt+Ctrl+]
+            b"\x1b[200~\x1d\x1b[93;5u\x1b[201~",
+            b"\x1b]11;\x1d[93;5u\x07",
+        ] {
+            decoder.feed(bytes, false, |ev| {
+                assert!(!ev.is_detach(Some(0x1d)), "{ev:?}")
+            });
+        }
+    }
+
+    #[test]
+    fn paste_chunks_keep_utf8_scalars_intact_across_reads() {
+        let text = "aé中🦀b";
+        for chunk_size in 1..=text.len() {
+            let mut decoder = InputDecoder::default();
+            let mut received = String::new();
+            decoder.feed(PASTE_START, false, |_| {});
+            for part in text.as_bytes().chunks(chunk_size) {
+                decoder.feed(part, false, |ev| match ev {
+                    DecodedInput::Chunk {
+                        chunk,
+                        in_paste: true,
+                    } => {
+                        received.push_str(std::str::from_utf8(chunk.raw).unwrap());
+                    }
+                    _ => panic!("unexpected event {ev:?}"),
+                });
+                assert_eq!(decoder.pending_timeout(), None);
+            }
+            decoder.feed(PASTE_END, false, |ev| {
+                assert!(matches!(ev, DecodedInput::PasteEnd(_)))
+            });
+            assert_eq!(received, text);
+            assert!(!decoder.has_pending());
+        }
+    }
+
+    #[test]
+    fn paste_drain_preserves_partial_text_before_a_split_terminator() {
+        let mut decoder = InputDecoder::default();
+        decoder.feed(b"\x1b[200~before\xe4\xb8\x1b[20", false, |_| {});
+        let mut raw = Vec::new();
+        decoder.drain_raw_reset(|bytes, in_paste| {
+            assert!(in_paste);
+            raw.extend_from_slice(bytes);
+        });
+        assert_eq!(raw, b"\xe4\xb8\x1b[20");
+        assert!(!decoder.has_pending());
+        assert!(!decoder.in_paste());
     }
 
     #[test]
