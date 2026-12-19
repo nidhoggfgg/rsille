@@ -62,8 +62,8 @@ type ShellMapper<M> = Box<dyn FnMut(ShellEvent<'_>) -> Option<M>>;
 /// decoded keyboard input and bracketed pastes to the widgets, and map
 /// [`ShellEvent`]s to application messages with [`Self::on_shell`].
 ///
-/// The box is painted as text and hidden whenever the child writes, then
-/// repainted, so it never corrupts the child's screen. Its cells are opaque.
+/// The opaque box is hidden before potentially overlapping output and
+/// repainted afterwards. Simple writes elsewhere leave it in place.
 pub struct WidgetOverlay<S, M: Send + 'static> {
     runtime: Runtime<S, M>,
     size: Size,
@@ -322,17 +322,24 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
                     continue; // Covered by the wide grapheme before it.
                 }
                 let content = &cell.content;
-                if content.style != pen {
+                // Queue attributes only on transitions. Still use Stylized
+                // for the symbol so tabs and grapheme clusters keep the
+                // same rendering rules as the underlying frame.
+                let style = if content.style == pen {
+                    Style::default()
+                } else {
                     if pen != Style::default() {
                         out.extend_from_slice(b"\x1b[0m");
                     }
                     pen = content.style;
-                }
-                if content.is_empty() || content.width() == 0 {
-                    out.push(b' ');
+                    pen
+                };
+                let symbol = if content.is_empty() || content.width() == 0 {
+                    rsille_render::style::Stylized::space()
                 } else {
-                    content.queue(out)?;
-                }
+                    content.clone()
+                };
+                symbol.with_style(style).queue(out)?;
             }
             out.extend_from_slice(b"\x1b[0m");
         }
@@ -345,6 +352,79 @@ impl<S, M: Send + 'static> WidgetOverlay<S, M> {
         let y = pointer.row.checked_sub(1)?.checked_sub(area.y())?;
         area.is_inside(x, y).then_some((x, y))
     }
+}
+
+// CUP/HVP parameters are one-based and an omitted component means 1.
+fn absolute_position(params: &[u8]) -> Option<(u16, u16)> {
+    fn coordinate(digits: &[u8]) -> Option<u16> {
+        let mut value = 0u16;
+        for &digit in digits {
+            if !digit.is_ascii_digit() {
+                return None;
+            }
+            value = value
+                .checked_mul(10)?
+                .checked_add(u16::from(digit - b'0'))?;
+        }
+        Some(value.saturating_sub(1))
+    }
+
+    let mut parts = params.split(|&b| b == b';');
+    let y = coordinate(parts.next()?)?;
+    let x = coordinate(parts.next().unwrap_or_default())?;
+    parts.next().is_none().then_some((x, y))
+}
+
+// Prove disjointness only for absolute, single-width writes. Never guess
+// the starting cursor, a glyph width, a pending wrap or a scrolling effect.
+fn misses_widget(mut bytes: &[u8], area: Area, cols: u16, rows: u16) -> bool {
+    let mut cursor = None;
+    while !bytes.is_empty() {
+        if let Some(csi) = bytes.strip_prefix(b"\x1b[") {
+            let Some(end) = csi.iter().position(|b| (0x40..=0x7e).contains(b)) else {
+                return false;
+            };
+            let params = &csi[..end];
+            match csi[end] {
+                b'h' | b'l' if matches!(params, b"?2026" | b"?25") => {}
+                b'm' if params
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b';' | b':')) => {}
+                b'H' | b'f' => {
+                    let Some((x, y)) = absolute_position(params) else {
+                        return false;
+                    };
+                    if x >= cols || y >= rows {
+                        return false;
+                    }
+                    cursor = Some((x, y));
+                }
+                _ => return false,
+            }
+            bytes = &csi[end + 1..];
+        } else {
+            let Some((x, y)) = cursor else { return false };
+            let n = bytes
+                .iter()
+                .take_while(|&&b| matches!(b, b' '..=b'~'))
+                .count();
+            // Leave one cell on either side for a straddling wide glyph.
+            if n == 0 || n >= usize::from(cols - x) {
+                return false;
+            }
+            let after = x + n as u16;
+            if y >= area.y()
+                && y < area.y() + area.height()
+                && x <= area.x() + area.width()
+                && after >= area.x()
+            {
+                return false;
+            }
+            cursor = Some((after, y));
+            bytes = &bytes[n..];
+        }
+    }
+    true
 }
 
 fn modifiers(button: u16) -> KeyModifiers {
@@ -400,6 +480,11 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     }
 
     fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
+        if let (Some(bytes), Some(area)) = (cx.pending_output, self.painted) {
+            if misses_widget(bytes, area, cx.cols, cx.rows) {
+                return;
+            }
+        }
         if let Some(area) = self.painted.take() {
             cx.erase(area, out);
         }
@@ -542,7 +627,10 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     fn output(&mut self, _bytes: &[u8], cx: &mut Context<'_>) {
         // Mouse or keyboard input can arrive between a screen/support change and the next draw.
         self.select_screen(cx);
-        if cx.alternate && self.visible && !self.suspended {
+        // Text sessions have already called hide() for possible damage.
+        // Kitty keeps placements live on the alternate screen instead.
+        if cx.graphics == crate::Graphics::Kitty && cx.alternate && self.visible && !self.suspended
+        {
             self.stale = true;
         }
     }
@@ -589,6 +677,51 @@ mod tests {
             row,
             pixel: None,
             button: 0,
+        }
+    }
+
+    #[test]
+    fn only_proven_disjoint_writes_skip_widget_repair() {
+        let area = Area::new((5, 2).into(), (6, 2).into());
+        let misses = |b: &[u8]| misses_widget(b, area, 20, 5);
+        assert!(misses(b"\x1b[?2026h\x1b[1;1H42\x1b[?2026l"));
+        assert!(misses(b"\x1b[3;1H123\x1b[31m4\x1b[0m\x1b[4;13f123"));
+        for seq in [
+            b"unknown cursor".as_slice(),
+            b"\x1b[3;6Hx",
+            b"\x1b[4;11Hx",
+            b"\x1b[3;1H12345",
+            b"\x1b[3;12Hx",
+            b"\x1b[1;18Hwrap",
+            b"\x1b[1;1H42\x1b[3;9Hx",
+            b"\x1b[1;1H42\n",
+            b"\x1b[2J",
+            b"\x1b[?1049h",
+            b"\x1b[?6h",
+            b"\x1b[5;1H\x1b[S",
+            b"\x1b[2;",
+            b"\x1b[99999;999H",
+            "\x1b[1;1H中".as_bytes(),
+        ] {
+            assert!(!misses(seq), "{seq:?}");
+        }
+    }
+
+    #[test]
+    fn painted_style_runs_do_not_repeat_sgr_for_each_cell() {
+        use rsille_tui::prelude::Color;
+        let app = App::new(())
+            .update(|_, (), _| {})
+            .view(|_| label("xy中文abcdef").fg(Color::Cyan).bold())
+            .build();
+        let mut overlay = WidgetOverlay::new(app, (12, 1)).margin(0, 0);
+        let bytes = draw(&mut overlay, &mut None);
+        let wire = String::from_utf8(bytes.clone()).unwrap();
+        assert!(wire.contains("xy中文abcdef"), "{wire:?}");
+        let mut screen = crate::Screen::new(5, 20, (1, 1)).unwrap();
+        screen.feed(&bytes);
+        for col in [8, 9, 10, 12, 14, 19] {
+            assert!(screen.grid().cell(4, col).unwrap().bold());
         }
     }
 

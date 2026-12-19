@@ -143,7 +143,38 @@ impl Screen {
                         link_start = end;
                     }
                 }
+                Event::DecGraphic(ch) => {
+                    let mut buf = [0; 4];
+                    let glyph = ch.encode_utf8(&mut buf).as_bytes();
+                    self.parser.process(&bytes[start..end - 1]);
+                    self.parser.process(glyph);
+                    start = end;
+                    if let Some(links) = &mut self.links {
+                        links.feed(&bytes[link_start..end - 1]);
+                        links.feed(glyph);
+                        link_start = end;
+                    }
+                }
                 Event::Sgr => {
+                    // vt100 understands 4 and 24, but ignores 4:1 and 4:0.
+                    // Cancel the unfinished CSI even if it began in a previous read.
+                    let params = state.sgr_params();
+                    if params.windows(2).any(|p| p == b"4:") && params.len() < 128 {
+                        self.parser.process(&bytes[start..end - 1]);
+                        self.parser.process(b"\x18\x1b[");
+                        for (idx, part) in params.split(|&b| b == b';').enumerate() {
+                            if idx != 0 {
+                                self.parser.process(b";");
+                            }
+                            self.parser.process(match part {
+                                b"4:1" => b"4",
+                                b"4:0" => b"24",
+                                _ => part,
+                            });
+                        }
+                        self.parser.process(b"m");
+                        start = end;
+                    }
                     if let Some(links) = &mut self.links {
                         links.feed(&bytes[link_start..end - 1]);
                         links.feed(b"\x18"); // cancel just the SGR on the ID grid
@@ -395,6 +426,29 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_dec_graphics_and_colon_underline_across_reads() {
+        for prefix in [b"".as_slice(), b"\x1b[?1049h"] {
+            let mut s = Screen::new(4, 40, (1, 1)).unwrap();
+            s.feed(prefix);
+            for b in b"\x1b(0lqqk\x1b(Bq\x1b)0\x0exmj\x0fq\x1b[2;1H\x1b[31;4:1;1mline\x1b[4:0moff" {
+                s.feed(&[*b]);
+            }
+            let mut restore = Vec::new();
+            clear_span(Some(&s), 1, 1, 9, &mut restore);
+            clear_span(Some(&s), 1, 2, 7, &mut restore);
+            let mut terminal = Screen::new(4, 40, (1, 1)).unwrap();
+            // Replay only the repair, without the child's charset selection.
+            terminal.parser.process(&restore);
+            let grid = terminal.grid();
+            assert_eq!(grid.contents_between(0, 0, 0, 9), "┌──┐q│└┘q");
+            let cell = grid.cell(1, 0).unwrap();
+            assert!(cell.bold() && cell.underline());
+            assert_eq!(cell.fgcolor(), Color::Idx(1));
+            assert!(!grid.cell(1, 4).unwrap().underline());
+        }
+    }
 
     #[test]
     fn restore_clipped_osc8_links_with_styles_scrolling_and_overwrites() {

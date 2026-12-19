@@ -138,6 +138,12 @@ live screen state on both primary and alternate screens:
 - `cx.cursor_visible` and `cx.lossless_restore`: zero-cost signals for deciding
   between hardware/software cursors and lossless-only panels.
 
+The shadow screen restores DEC line drawing in G0/G1, including SI/SO
+switches, and single underline set or cleared with `SGR 4:1` or `4:0`.
+For simple absolute ASCII writes outside the widget, `WidgetOverlay` leaves
+the box in place. Scrolling, clearing, possible overlaps and ambiguous writes
+still take the full erase and repaint path.
+
 The shadow screen follows DEC modes 47, 1047 and 1049. Each buffer tracks
 restoration loss independently. A full display erase clears the warning for
 that buffer. Switching back to the primary screen preserves its warning.
@@ -158,7 +164,10 @@ arrive in chunks that keep complete UTF-8 characters together. The session
 keeps `detach_key` (`Ctrl+]`) highest priority, bypasses terminal query replies
 (DA1/DA2, DECRPM, CPR, OSC/APC/DCS) and focus reports directly to the child,
 and automatically bypasses interception and calls `focus_reset` on
-`Unsupported` screens or while browsing scrollback history.
+`Unsupported` screens or while browsing scrollback history. A child waiting
+with its cursor saved also gets the keyboard back. Brief synchronized updates
+and split escape sequences preserve focus, but a stalled update releases it.
+Once drawing resumes, the overlay can request focus again.
 
 Sessions also support:
 

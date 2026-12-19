@@ -187,7 +187,30 @@ fn session_child() {
             .unwrap();
         std::process::exit(status);
     }
-    if mode == "input-intercept" || mode == "input-intercept-history" {
+    if mode == "widget-damage" {
+        let child = r#"
+            stty -echo
+            printf '\033[?1049hready'
+            read -r line
+            printf '\033[?2026h\033[1;1Hcounter\033[?2026l'
+            read -r line
+            printf '\033[?2026h\033[12;52Hoverlap\033[?2026l'
+            read -r line
+            printf '\033[2J\033[Hclear'
+            read -r line
+        "#;
+        let app = App::new(())
+            .update(|_, (), _| {})
+            .view(|_| label("badge"))
+            .build();
+        let status = Session::new()
+            .alt_screen_text(AltScreenText::Always)
+            .command(["/bin/sh", "-c", child])
+            .run(WidgetOverlay::new(app, (8, 1)))
+            .unwrap();
+        std::process::exit(status);
+    }
+    if mode == "input-intercept" || mode == "input-intercept-history" || mode == "saved-cursor" {
         use rsille_overlay::{
             crossterm::event::{KeyCode, KeyEventKind, KeyModifiers},
             Context, InputChunk, InputContext, Overlay,
@@ -302,6 +325,21 @@ fn session_child() {
             }
         }
 
+        if mode == "saved-cursor" {
+            let child = r#"
+                stty -echo
+                printf '\033[?1049h\033[4;1Hwaiting\0337'
+                IFS= read -r line
+                printf '\0338\033[5;1Hgot:%s' "$line"
+                read -r done
+            "#;
+            let status = Session::new()
+                .alt_screen_text(AltScreenText::Always)
+                .command(["/bin/sh", "-c", child])
+                .run(InterceptProbe::new())
+                .unwrap();
+            std::process::exit(status);
+        }
         if mode == "input-intercept" {
             let child = r#"
                 stty -echo
@@ -575,7 +613,7 @@ fn session_child() {
     if mode == "detach-modes" || mode == "detach-focused" {
         let child = r#"
             stty -echo
-            printf '\033[>1u\033[?1049h\033[>5u\033[?25l\033[?1004h\033[?2004h\033[>4;2m\033[?7l\033[?1;2031h\033=\033[2;1Harmed'
+            printf '\033[>1u\033[?1049h\033[>5u\033[?25l\033[?1004h\033[?2004h\033[>4;2m\033[?7l\033[?1;2031h\033=\033[2;1Harmed\033(0'
             read -r never
         "#;
         let app = App::new(())
@@ -1824,6 +1862,7 @@ fn detach_restores_cursor_keyboard_protocol_focus_paste_and_alt_screen() {
         "\x1b[?1l",
         "\x1b>",
         "\x1b[?2031l",
+        "\x0f\x1b(B\x1b)B",
         "\x1b[>4;0m",
         "\x1b[<1u",
     ] {
@@ -2267,6 +2306,50 @@ fn unsupported_alt_screen_restores_native_mouse_and_kitty_only_yields_to_child_m
     });
     term2.send(b"\r");
     assert_eq!(term2.exit_status(), 0);
+}
+
+#[test]
+fn saved_cursor_yields_input_until_drawing_can_resume() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("saved-cursor", "/bin/sh", home.path());
+    term.wait_raw(b"waiting\x1b7");
+    term.send(b"\x1behello\r");
+    term.wait_raw(b"hello");
+    term.wait_for("no hidden keyboard focus after DECRC", |s| {
+        s.contains("[F:0 R:1")
+    });
+    // A hotkey and following key in one read still work before the first paint.
+    term.send(b"\x1bez");
+    term.wait_for("focus restored on demand", |s| {
+        s.contains("[F:1") && s.contains("K:z]")
+    });
+    term.send(b"\x1d");
+    assert_eq!(term.exit_status(), 0);
+}
+
+#[test]
+fn widget_skips_unrelated_updates_but_repairs_overlaps_and_clears() {
+    let home = tempfile::tempdir().unwrap();
+    let mut term = Terminal::spawn("widget-damage", "/bin/sh", home.path());
+    term.wait_for("initial widget", |s| {
+        s.contains("ready") && s.contains("badge")
+    });
+    let start = term.raw.len();
+    term.send(b"\r");
+    term.wait_raw_since(start, b"\x1b[?2026l");
+    assert!(term.contents().contains("counter") && term.contents().contains("badge"));
+    let update = &term.raw[start..];
+    assert!(!update.windows(5).any(|w| w == b"badge"), "{update:?}");
+    assert!(!update.windows(3).any(|w| w == b"[8X"));
+    for marker in [b"overlap".as_slice(), b"clear"] {
+        let start = term.raw.len();
+        term.send(b"\r");
+        term.wait_raw_since(start, marker);
+        term.wait_raw_since(start, b"badge");
+        assert!(term.row(11).contains("badge"));
+    }
+    term.send(b"\r");
+    assert_eq!(term.exit_status(), 0);
 }
 
 #[test]

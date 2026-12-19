@@ -80,6 +80,9 @@ impl Drop for Terminal {
             self.modes.kitty_keyboard_depth[0],
             self.modes.kitty_keyboard_set[0],
         );
+        if self.modes.reset_charsets {
+            let _ = out.write_all(b"\x0f\x1b(B\x1b)B");
+        }
         if self.modes.origin_mode[0] {
             let _ = out.write_all(b"\x1b[?6l");
         }
@@ -182,6 +185,47 @@ fn screen_support(
         ScreenSupport::Full
     } else {
         ScreenSupport::Partial
+    }
+}
+
+// A split frame can leave the previous focused widget visible until the
+// synchronized update commits. Don't leak its keystrokes to the child during
+// that interval. A child waiting for input with a saved cursor, on the other
+// hand, can prevent painting indefinitely.
+#[derive(Default)]
+enum InputPause {
+    #[default]
+    Live,
+    Waiting(Instant),
+    Paused,
+}
+
+impl InputPause {
+    fn paused(&self) -> bool {
+        matches!(self, Self::Paused)
+    }
+
+    /// True only on the transition that must release keyboard focus.
+    fn update(&mut self, boundary: &Boundary, now: Instant) -> bool {
+        if boundary.can_draw() {
+            *self = Self::Live;
+            return false;
+        }
+        if self.paused() {
+            return false;
+        }
+        if boundary.synchronized() || !boundary.ready() {
+            match *self {
+                Self::Live => {
+                    *self = Self::Waiting(now + TICK);
+                    return false;
+                }
+                Self::Waiting(deadline) if now < deadline => return false,
+                _ => {}
+            }
+        }
+        *self = Self::Paused;
+        true
     }
 }
 
@@ -472,6 +516,7 @@ pub fn run<O: Overlay + ?Sized>(
     let mut paste_forwarder = PasteForwarder::default();
     let mut buttons = Buttons::default();
     let mut input_deadline = None;
+    let mut input_pause = InputPause::default();
     let mut screen = if options.restore_text {
         Screen::new(s.rows, s.cols, (1, 1))
     } else {
@@ -492,6 +537,7 @@ pub fn run<O: Overlay + ?Sized>(
                 cursor_visible: $cursor_visible,
                 lossless_restore: $lossless_restore,
                 screen: &mut screen,
+                pending_output: None,
             }
         };
     }
@@ -540,7 +586,7 @@ pub fn run<O: Overlay + ?Sized>(
                     alternate: boundary.alternate,
                     support: current_support,
                     foreground: foreground.command(),
-                    bypass_intercept: !alt_ok,
+                    bypass_intercept: !alt_ok || input_pause.paused(),
                     cols: s.cols,
                     rows: s.rows,
                     pixels,
@@ -650,6 +696,7 @@ pub fn run<O: Overlay + ?Sized>(
                     &mut cx!(now, boundary.alternate, current_support, cur, loss),
                     &mut update,
                 );
+                boundary.charsets.protect(&mut update);
                 cursor_update(&mut out, &update, boundary.origin_mode())?;
                 overlay.pointer_reset();
                 overlay.focus_reset();
@@ -681,6 +728,7 @@ pub fn run<O: Overlay + ?Sized>(
             let was_sync = boundary.synchronized();
             let was_alternate = boundary.alternate;
             let was_origin = boundary.origin_mode();
+            let was_charsets = boundary.charsets;
             let was_support = current_support;
             let was_cursor_visible = cursor_visible(screen.as_ref(), &boundary);
             let was_lossless_restore = lossless_restore(&boundary, screen.as_ref());
@@ -725,16 +773,23 @@ pub fn run<O: Overlay + ?Sized>(
                     || lost_support
                     || (!prioritize_child && (!was_alternate || pre_alt_text))
                 {
-                    overlay.hide(
-                        &mut cx!(
-                            now,
-                            was_alternate,
-                            was_support,
-                            was_cursor_visible,
-                            was_lossless_restore
-                        ),
-                        &mut update,
+                    let mut cx = cx!(
+                        now,
+                        was_alternate,
+                        was_support,
+                        was_cursor_visible,
+                        was_lossless_restore
                     );
+                    if end
+                        && !lost_support
+                        && !boundary.screen_selected
+                        && !shared
+                        && boundary.simple_writes()
+                        && (was_alternate || options.prompt_bottom_margin == 0)
+                    {
+                        cx.pending_output = Some(&batch);
+                    }
+                    overlay.hide(&mut cx, &mut update);
                 } else if prioritize_child
                     && !batch.is_empty()
                     && (!end
@@ -784,8 +839,11 @@ pub fn run<O: Overlay + ?Sized>(
                 end_lossless_restore,
             );
             current_support = end_support;
-            if was_support.is_supported() && !end_support.is_supported() {
+            let pause = input_pause.update(&boundary, now);
+            if was_support.is_supported() && (!end_support.is_supported() || pause) {
                 overlay.focus_reset();
+            }
+            if was_support.is_supported() && !end_support.is_supported() {
                 // A focus handoff is not a paste terminator. Keep decoding
                 // until the real end so its payload cannot become hotkeys.
                 if !decoder.in_paste() {
@@ -919,6 +977,8 @@ pub fn run<O: Overlay + ?Sized>(
             };
             sync_repaint_pending = sync_mode == SyncMode::KeepOpen;
             let end_origin = boundary.origin_mode();
+            was_charsets.protect(&mut update);
+            boundary.charsets.protect(&mut sprite);
             if refresh_history {
                 write_deferring_sync_resets(&mut out, &forwarded, &sync_resets)?;
                 cursor_update(&mut out, &sprite, end_origin)?;
@@ -1057,7 +1117,7 @@ pub fn run<O: Overlay + ?Sized>(
                     alternate: boundary.alternate,
                     support: current_support,
                     foreground: foreground.command(),
-                    bypass_intercept: !alt_ok,
+                    bypass_intercept: !alt_ok || input_pause.paused(),
                     cols: s.cols,
                     rows: s.rows,
                     pixels,
@@ -1116,6 +1176,7 @@ pub fn run<O: Overlay + ?Sized>(
             &mut update,
         );
     }
+    boundary.charsets.protect(&mut update);
     forwarded.clear();
     let relay = relay_modes(&mut boundary, &mut batch, &mut forwarded, &mut sync_resets);
     terminal.child_alternate = boundary.alternate;
@@ -1415,6 +1476,7 @@ fn relay_modes(
     sync_resets.clear();
     let bell = boundary.feed_with(bytes, |end, _state, event| match event {
         crate::boundary::Event::Sgr
+        | crate::boundary::Event::DecGraphic(_)
         | crate::boundary::Event::Reset
         | crate::boundary::Event::RestorePen
         | crate::boundary::Event::Hyperlink => {}
@@ -1550,6 +1612,27 @@ fn cursor_update(out: &mut impl Write, update: &[u8], origin_mode: bool) -> io::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_sync_preserves_focus_but_a_stalled_frame_yields_once() {
+        let mut boundary = Boundary::default();
+        let mut pause = InputPause::default();
+        let now = Instant::now();
+        boundary.feed(b"\x1b[?2026h\x1b7");
+        assert!(!pause.update(&boundary, now));
+        assert!(!pause.paused());
+        boundary.feed(b"\x1b8\x1b[?2026l");
+        assert!(!pause.update(&boundary, now + TICK / 2));
+        assert!(!pause.paused());
+        boundary.feed(b"\x1b[?2026h");
+        assert!(!pause.update(&boundary, now + TICK));
+        assert!(pause.update(&boundary, now + 2 * TICK));
+        assert!(pause.paused());
+        assert!(!pause.update(&boundary, now + 3 * TICK));
+        boundary.feed(b"\x1b[?2026l");
+        assert!(!pause.update(&boundary, now + 4 * TICK));
+        assert!(!pause.paused());
+    }
 
     #[test]
     fn restoration_loss_stays_with_the_grid_that_has_the_styled_text() {

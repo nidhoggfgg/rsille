@@ -250,12 +250,15 @@ pub struct Context<'a> {
     /// disabled or the grid is too large. An overlay that keeps its own
     /// handle may move it out temporarily but must put it back.
     pub screen: &'a mut Option<Screen>,
+    // Only populated for a pre-output hide when simple absolute writes
+    // can be checked for overlap. Other hides are unconditional.
+    pub(crate) pending_output: Option<&'a [u8]>,
 }
 
 impl<'a> Context<'a> {
     /// Construct a primary-screen text context for tests or off-session previews.
     ///
-    /// All fields are public and may be customized after construction.
+    /// Public fields may be customized after construction.
     pub fn new(now: Instant, cols: u16, rows: u16, screen: &'a mut Option<Screen>) -> Self {
         let cursor_visible = screen.as_ref().is_none_or(|s| !s.grid().hide_cursor());
         let lossless_restore = screen.is_some();
@@ -275,6 +278,7 @@ impl<'a> Context<'a> {
             cursor_visible,
             lossless_restore,
             screen,
+            pending_output: None,
         }
     }
 
@@ -431,10 +435,10 @@ pub trait Overlay {
     /// to the child. Append bytes that should continue to the child to
     /// `forward`; appending nothing consumes the unit.
     ///
-    /// Bypassed while the screen is [`ScreenSupport::Unsupported`] or while
-    /// browsing scrollback history, and never called for terminal query
-    /// responses, focus reports, or claimed mouse events. The default forwards
-    /// `input.raw` unchanged.
+    /// Bypassed on [`ScreenSupport::Unsupported`] screens, in scrollback history,
+    /// or when a saved cursor or stalled update prevents drawing. Terminal
+    /// replies, focus reports and claimed mouse events skip this hook.
+    /// The default forwards `input.raw` unchanged.
     fn intercept_input(
         &mut self,
         input: InputChunk<'_>,
@@ -445,8 +449,8 @@ pub trait Overlay {
     }
 
     /// Called when the current screen becomes [`ScreenSupport::Unsupported`] or
-    /// the session resets keyboard focus (for example entering scrollback
-    /// history), so overlays can release temporary keyboard focus.
+    /// the session resets keyboard focus (for example on entering scrollback
+    /// or when drawing is blocked), so overlays can release temporary focus.
     fn focus_reset(&mut self) {}
 
     /// Input bytes just delivered to the child (keys, paste, unclaimed mouse).

@@ -13,6 +13,7 @@ enum State {
     Ground,
     Escape,
     Intermediate,
+    Designate(usize),
     Csi,
     ApcStart,
     KittyHeader,
@@ -26,6 +27,7 @@ pub(crate) enum Event {
     MouseHandoff,
     Clear,
     Sgr,
+    DecGraphic(char),
     Reset,
     RestorePen,
     Hyperlink,
@@ -52,6 +54,7 @@ enum OscProbe {
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub(crate) struct ChildModes {
     pub cursor_hidden: bool,
+    pub reset_charsets: bool,
     pub hyperlink: bool,
     pub autowrap_disabled: bool,
     pub application_cursor: bool,
@@ -66,6 +69,46 @@ pub(crate) struct ChildModes {
     pub scroll_region: [bool; 2],
 }
 
+// vt100 ignores ISO 2022 designation and SI/SO. Track the two sets used
+// by curses so the shadow grid sees the same glyphs as the real terminal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Charsets {
+    sets: [u8; 2],
+    selected: usize,
+}
+
+impl Default for Charsets {
+    fn default() -> Self {
+        Self {
+            sets: [b'B'; 2],
+            selected: 0,
+        }
+    }
+}
+
+impl Charsets {
+    fn current(self) -> u8 {
+        self.sets[self.selected]
+    }
+
+    // Draw overlay ASCII literally even if the child left DEC graphics
+    // selected. Some emulators don't save both G sets with DECSC.
+    pub(crate) fn protect(self, update: &mut Vec<u8>) {
+        if update.is_empty() || self.current() == b'B' {
+            return;
+        }
+        let slot = if self.selected == 0 { b'(' } else { b')' };
+        update.splice(..0, [0x1b, slot, b'B']);
+        update.extend_from_slice(&[0x1b, slot, self.current()]);
+    }
+}
+
+// DEC Special Graphics, positions 0x5f through 0x7e.
+const DEC_GRAPHICS: [char; 32] = [
+    ' ', '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└', '┼', '⎺', '⎻', '─',
+    '⎼', '⎽', '├', '┤', '┴', '┬', '│', '≤', '≥', 'π', '≠', '£', '·',
+];
+
 /// Parser state for one output stream. Feed every byte the child writes.
 #[derive(Default)]
 pub struct Boundary {
@@ -76,9 +119,13 @@ pub struct Boundary {
     kitty_header: Vec<u8>,
     uploading: bool,
     synchronized: bool,
+    insert_mode: bool,
+    horizontal_margins: bool,
     clear_pending: [bool; 2],
     saved_cursor: [bool; 2],
     saved_origin_mode: [bool; 2],
+    pub(crate) charsets: Charsets,
+    saved_charsets: [Charsets; 2],
     modes: ChildModes,
     degraded: [bool; 2],
     pub(crate) mouse: MouseModes,
@@ -119,8 +166,19 @@ impl Boundary {
         self.synchronized
     }
 
+    pub(crate) fn simple_writes(&self) -> bool {
+        !self.origin_mode()
+            && !self.insert_mode
+            && !self.horizontal_margins
+            && self.charsets.current() == b'B'
+    }
+
     pub(crate) fn origin_mode(&self) -> bool {
         self.modes.origin_mode[usize::from(self.alternate)]
+    }
+
+    pub(crate) fn sgr_params(&self) -> &[u8] {
+        &self.csi
     }
 
     pub(crate) fn degraded(&self) -> bool {
@@ -128,7 +186,11 @@ impl Boundary {
     }
 
     pub(crate) fn child_modes(&self) -> ChildModes {
-        self.modes
+        ChildModes {
+            reset_charsets: self.charsets != Charsets::default()
+                || (self.alternate && self.saved_charsets[0] != Charsets::default()),
+            ..self.modes
+        }
     }
 
     pub(crate) fn child_mouse_tracking(&self) -> bool {
@@ -142,11 +204,14 @@ impl Boundary {
             b"7" => self.modes.autowrap_disabled = !set,
             b"25" => self.modes.cursor_hidden = !set,
             b"66" => self.modes.application_keypad = set,
+            b"69" => self.horizontal_margins = set,
             b"2031" => self.modes.color_scheme_events = set,
             b"47" | b"1047" | b"1049" => {
                 if param == b"1049" {
                     if set {
                         self.saved_origin_mode[0] = self.modes.origin_mode[0];
+                        self.saved_charsets[0] = self.charsets;
+                        self.saved_charsets[1] = Charsets::default();
                         self.saved_cursor[1] = false;
                         self.modes.origin_mode[1] = false;
                         self.saved_origin_mode[1] = false;
@@ -155,6 +220,7 @@ impl Boundary {
                         self.modes.kitty_keyboard_set[1] = false;
                     } else {
                         self.modes.origin_mode[0] = self.saved_origin_mode[0];
+                        self.charsets = self.saved_charsets[0];
                     }
                 }
                 self.alternate = set;
@@ -173,8 +239,10 @@ impl Boundary {
                 self.saved_cursor[screen] = set;
                 if set {
                     self.saved_origin_mode[screen] = self.modes.origin_mode[screen];
+                    self.saved_charsets[screen] = self.charsets;
                 } else {
                     self.modes.origin_mode[screen] = self.saved_origin_mode[screen];
+                    self.charsets = self.saved_charsets[screen];
                 }
             }
             b"9" | b"1000" | b"1001" | b"1002" | b"1003" => {
@@ -261,6 +329,22 @@ impl Boundary {
                 0xf0..=0xf4 => 3,
                 _ => 0,
             };
+            if matches!(self.state, Ground) {
+                match b {
+                    0x0e => self.charsets.selected = 1,
+                    0x0f => self.charsets.selected = 0,
+                    0x20..=0x7e => match self.charsets.current() {
+                        b'0' if b >= 0x5f => notify(
+                            idx + 1,
+                            self,
+                            Event::DecGraphic(DEC_GRAPHICS[usize::from(b - 0x5f)]),
+                        ),
+                        b'B' | b'0' => {}
+                        _ => self.degraded[usize::from(self.alternate)] = true,
+                    },
+                    _ => {}
+                }
+            }
             if matches!(self.state, Csi) {
                 if b == b'm' {
                     notify(idx + 1, self, Event::Sgr);
@@ -296,6 +380,10 @@ impl Boundary {
                         } else if mouse_changed {
                             notify(idx + 1, self, Event::MouseHandoff);
                         }
+                    } else if matches!(b, b'h' | b'l')
+                        && self.csi.split(|&c| c == b';').any(|p| p == b"4")
+                    {
+                        self.insert_mode = b == b'h';
                     } else if b == b'J' && matches!(self.csi.as_slice(), b"2" | b"22") {
                         self.display_erased = true;
                         self.placement_disturbed = true;
@@ -313,8 +401,12 @@ impl Boundary {
                         self.modes.autowrap_disabled = false;
                         self.modes.application_cursor = false;
                         self.modes.application_keypad = false;
+                        self.insert_mode = false;
+                        self.horizontal_margins = false;
                         self.modes.origin_mode[screen] = false;
                         self.saved_origin_mode[screen] = false;
+                        self.charsets = Charsets::default();
+                        self.saved_charsets[screen] = Charsets::default();
                         self.modes.scroll_region[screen] = false;
                         self.saved_cursor[screen] = false;
                     } else if b == b'm' {
@@ -368,8 +460,10 @@ impl Boundary {
                     self.saved_cursor[screen] = b == b'7';
                     if b == b'7' {
                         self.saved_origin_mode[screen] = self.modes.origin_mode[screen];
+                        self.saved_charsets[screen] = self.charsets;
                     } else {
                         self.modes.origin_mode[screen] = self.saved_origin_mode[screen];
+                        self.charsets = self.saved_charsets[screen];
                         notify(idx + 1, self, Event::RestorePen);
                     }
                 } else if matches!(b, b'=' | b'>') {
@@ -380,12 +474,16 @@ impl Boundary {
                     let was_alternate = self.alternate;
                     self.graphics_deleted = true;
                     self.synchronized = false;
+                    self.insert_mode = false;
+                    self.horizontal_margins = false;
                     self.alternate = false;
                     if was_alternate {
                         self.screen_selected = true;
                     }
                     self.saved_cursor = [false; 2];
                     self.saved_origin_mode = [false; 2];
+                    self.charsets = Charsets::default();
+                    self.saved_charsets = [Charsets::default(); 2];
                     self.modes = ChildModes::default();
                     self.degraded = [false; 2];
                     self.mouse = MouseModes::default();
@@ -455,7 +553,13 @@ impl Boundary {
                     osc: false,
                     esc: false,
                 },
-                (Escape | Intermediate, 0x20..=0x2f) => Intermediate,
+                (Escape, b'(') => Designate(0),
+                (Escape, b')') => Designate(1),
+                (Designate(slot), 0x30..=0x7e) => {
+                    self.charsets.sets[slot] = b;
+                    Ground
+                }
+                (Escape | Intermediate | Designate(_), 0x20..=0x2f) => Intermediate,
                 (Escape | Intermediate, 0x30..=0x7e) | (Csi, 0x40..=0x7e) => Ground,
                 (s, _) => s,
             };
@@ -836,6 +940,38 @@ mod tests {
         assert!(!b.degraded());
         b.feed(b"\x1b]8;;file:///tmp/foo\x07\x1bc");
         assert!(b.can_draw() && !b.degraded());
+    }
+
+    #[test]
+    fn charset_state_follows_saved_cursors_and_protects_overlay_text() {
+        let mut b = Boundary::default();
+        b.feed(b"\x1b)0\x0e\x1b7\x0f");
+        assert!(b.simple_writes());
+        b.feed(b"\x1b8");
+        let mut update = b"quick".to_vec();
+        b.charsets.protect(&mut update);
+        assert_eq!(update, b"\x1b)Bquick\x1b)0");
+        assert!(!b.simple_writes());
+        b.feed(b"\x1b[?1049h\x0f\x1b)B");
+        assert!(b.child_modes().reset_charsets);
+        b.feed(b"\x1b[?1049l");
+        assert!(!b.simple_writes());
+        b.feed(b"\x1bc");
+        assert!(b.simple_writes());
+        assert!(!b.child_modes().reset_charsets);
+        b.feed(b"\x1b(A#");
+        assert!(b.degraded());
+    }
+
+    #[test]
+    fn non_absolute_writing_modes_disable_the_damage_fast_path() {
+        let mut b = Boundary::default();
+        for mode in ["4", "?6", "?69"] {
+            b.feed(format!("\x1b[{mode}h").as_bytes());
+            assert!(!b.simple_writes());
+            b.feed(format!("\x1b[{mode}l").as_bytes());
+            assert!(b.simple_writes());
+        }
     }
 
     #[test]
