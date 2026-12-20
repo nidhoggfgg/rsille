@@ -19,6 +19,7 @@ _rsille_overlay_exec() {
   _rsille_overlay_line=''
   local line=${1:-$3}
   @{OUTPUT_START}@
+  @{CWD}@
   _rsille_overlay_send "x${line[1,4097]}"
 }
 
@@ -32,6 +33,7 @@ _rsille_overlay_prompt() {
   _rsille_overlay_running=''
   _rsille_overlay_line=''
   @{PROMPT_START}@
+  @{CWD}@
   _rsille_overlay_send p
 }
 

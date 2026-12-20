@@ -2,6 +2,19 @@
 
 All notable changes to `rsille-overlay` are documented in this file.
 
+## Unreleased
+
+- `Session::kitty_text_overlay(true)` applies text restoration and alternate
+  screen policy to overlays that combine Kitty placements and text.
+  `AltScreenText::allows_foreground` checks the same command names.
+- `Context::may_overwrite` and `Context::can_retain_graphics` let custom
+  overlays skip unnecessary work during `hide`. `Screen::generation` tracks
+  resets and screen switches even within one output batch.
+- `Overlay::discard_paste` can suppress an entire bracketed paste across
+  focus changes. It defaults to false.
+- `Session::report_shell_cwd(true)` enables `Overlay::shell_cwd` for
+  Bash, Zsh and Fish over the existing Unix hook socket.
+
 ## [0.2.0] - 2026-12-09
 
 This release turns `rsille-overlay` into a foundation for interactive overlays

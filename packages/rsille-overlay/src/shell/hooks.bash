@@ -21,6 +21,7 @@ __rsille_overlay_exec() {
   fi
   line=${line#"${line%%[![:space:]]*}"}
   @{OUTPUT_START}@
+  @{CWD}@
   __rsille_overlay_send "x${line:0:4097}"
 }
 
@@ -33,6 +34,7 @@ __rsille_overlay_prompt() {
     __rsille_overlay_send "d$result"
   fi
   @{PROMPT_START}@
+  @{CWD}@
   __rsille_overlay_send p
   return $result
 }

@@ -404,6 +404,7 @@ pub fn run<O: Overlay + ?Sized>(
             program.as_ref(),
             options.mark_output,
             options.prompt_bottom_margin > 0,
+            options.report_cwd,
         )?
     } else {
         None
@@ -436,11 +437,11 @@ pub fn run<O: Overlay + ?Sized>(
             ))
         }
     };
-    // Kitty placements float above the text, so the overlay can always stay on
-    // the child's alternate screen. Mouse sharing defaults to all supported
-    // screens unless narrowed to `MouseSharing::KittyOnly`.
-    let shared = graphics == Graphics::Kitty;
-    let share_mouse = shared || options.mouse_sharing == MouseSharing::SupportedScreens;
+    // Only an independent Kitty layer is exempt from hiding before writes
+    // to an alternate screen. Mixed layers also need text repair.
+    let kitty = graphics == Graphics::Kitty;
+    let shared = kitty && !options.kitty_text_overlay;
+    let share_mouse = kitty || options.mouse_sharing == MouseSharing::SupportedScreens;
     let prioritize_child = shared && options.prioritize_child_io;
     let alt_gate = AltGate::new(&options.alt_screen_text, shared);
     let batch_delay = if prioritize_child {
@@ -629,6 +630,10 @@ pub fn run<O: Overlay + ?Sized>(
                         if let Some(event) = crate::shell::parse(&event[..n]) {
                             foreground.note_shell_event(event);
                             overlay.shell(event);
+                        } else if options.report_cwd {
+                            if let Some(directory) = crate::shell::parse_cwd(&event[..n]) {
+                                overlay.shell_cwd(directory);
+                            }
                         }
                     }
                     Err(e) if retry(&e) => break,
@@ -802,7 +807,7 @@ pub fn run<O: Overlay + ?Sized>(
                     overlay.interrupt_upload(&mut update);
                 }
             }
-            if (was_alternate && shared) || prioritize_child {
+            if (was_alternate && shared) || prioritize_child || (kitty && !shared) {
                 // Only scrolling, clearing or graphics deletes disturb Kitty placements.
                 if boundary.graphics_deleted
                     || (prioritize_child && (boundary.screen_selected || boundary.display_erased))
@@ -1215,6 +1220,7 @@ struct PasteForwarder {
     start_deferred: bool,
     child_open: bool,
     saw_payload: bool,
+    discard: bool,
 }
 
 impl PasteForwarder {
@@ -1232,6 +1238,9 @@ impl PasteForwarder {
     }
 
     fn on_payload(&mut self, forwarded: &[u8], pending: &mut VecDeque<u8>) {
+        if self.discard {
+            return;
+        }
         self.saw_payload = true;
         if !forwarded.is_empty() {
             if self.start_deferred {
@@ -1250,18 +1259,14 @@ impl PasteForwarder {
             pending.extend(b"\x1b[200~");
             pending.extend(raw);
         }
-        self.start_deferred = false;
-        self.child_open = false;
-        self.saw_payload = false;
+        *self = Self::default();
     }
 
     fn flush_to_bypass(&mut self, pending: &mut VecDeque<u8>) {
         if self.start_deferred {
             pending.extend(b"\x1b[200~");
         }
-        self.start_deferred = false;
-        self.child_open = false;
-        self.saw_payload = false;
+        *self = Self::default();
     }
 }
 
@@ -1302,12 +1307,20 @@ fn dispatch_decoded_input<O: Overlay + ?Sized>(
             pending.extend(raw);
         }
         DecodedInput::PasteStart(raw) => {
-            paste.on_start(raw, bypass, pending);
+            if !bypass && overlay.discard_paste() {
+                paste.discard = true;
+                *input_consumed = true;
+            } else {
+                paste.on_start(raw, bypass, pending);
+            }
         }
         DecodedInput::PasteEnd(raw) => {
             paste.on_end(raw, bypass, pending);
         }
         DecodedInput::Chunk { chunk, in_paste } => {
+            if in_paste && paste.discard {
+                return;
+            }
             if bypass {
                 if in_paste {
                     paste.on_payload(chunk.raw, pending);

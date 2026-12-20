@@ -125,6 +125,13 @@ Text and Sixel overlays hide on the child's alternate screen by default
   owns the alternate screen.
 - `AltScreenText::Always`: allow drawing on every alternate screen.
 
+For Kitty images with text labels or borders, enable
+`Session::kitty_text_overlay(true)`. This applies the text policy and repair
+cycle to both parts. Independent Kitty placements retain the default behavior.
+`AltScreenText::allows_foreground` accepts the logical name from the context.
+Compare `Screen::generation()` across batches to retire anchors on resets or
+screen switches, including a switch out and back in a single read.
+
 `Context` (marked `#[non_exhaustive]`, with `Context::new` for tests) exposes
 live screen state on both primary and alternate screens:
 
@@ -240,6 +247,18 @@ focus reset, raw input/output, bell, shell events, resize) is optional.
 `hit`, wheel events go to the topmost layer that claims `captures_scroll`
 (skipping non-scrollable layers above it), and `intercept_input` chains from
 top to bottom.
+
+For overlays that combine Kitty images and disjoint text regions, use
+`Context::may_overwrite(area)` before repainting a rectangle and
+`Context::can_retain_graphics()` before retaining a Kitty placement during
+`hide`. Handle both invalidation callbacks. Returning true from
+`Overlay::discard_paste` discards the entire bracketed paste, even if the
+overlay loses focus before the closing delimiter.
+
+Unix shell sessions can opt into `Session::report_shell_cwd(true)`.
+Bash, Zsh and Fish then report the directory to `Overlay::shell_cwd` before
+prompts and commands over the existing hook socket. Check these hints against
+the application's allowed directories. Direct commands have no shell hooks.
 
 ```rust,no_run
 use rsille_overlay::{Context, Overlay, Session};

@@ -134,6 +134,10 @@ impl Overlay for Stack<'_> {
         self.layers.iter_mut().for_each(|l| l.pointer_reset());
     }
 
+    fn discard_paste(&self) -> bool {
+        self.layers.iter().rev().any(|layer| layer.discard_paste())
+    }
+
     fn intercept_input(
         &mut self,
         input: InputChunk<'_>,
@@ -195,6 +199,10 @@ impl Overlay for Stack<'_> {
 
     fn shell(&mut self, event: ShellEvent<'_>) {
         self.layers.iter_mut().for_each(|l| l.shell(event));
+    }
+
+    fn shell_cwd(&mut self, directory: &std::path::Path) {
+        self.layers.iter_mut().for_each(|l| l.shell_cwd(directory));
     }
 
     fn resized(&mut self, cols: u16, rows: u16) {

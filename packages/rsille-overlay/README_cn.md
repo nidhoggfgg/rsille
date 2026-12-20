@@ -80,6 +80,8 @@ cargo run -p rsille-overlay --example floating_panel -- top  # 在允许的备�
 - `AltScreenText::allow(["codex", "claude", "pi", "pi-coding-agent"])`：仅当 PTY 前台逻辑命令命中白名单时允许在备选屏绘制（自动解包 `env`、`node`、`bun`、`npx`、`python`、`uv` 等运行器）；切入未列白名单的程序（如 `nvim`、`less`）时自动隐藏并交还终端控制。
 - `AltScreenText::Always`：允许在所有备选屏上绘制。
 
+同时绘制 Kitty 图片和文字时，可开启 `Session::kitty_text_overlay(true)`。这样图片和文字都会遵循备选屏策略及文字修复流程。只使用独立 Kitty 图层的程序沿用默认行为。`AltScreenText::allows_foreground` 可判断上下文中的逻辑命令名是否匹配。比较 `Screen::generation()` 可以发现终端重置或切屏，包括在同一批输出里切走又切回的情况。
+
 `Context`（已标记 `#[non_exhaustive]`，提供 `Context::new` 供测试构造）在主屏与备选屏上统一暴露当前状态：
 
 - `cx.foreground`：当前 PTY 前台逻辑命令名（小写 basename，无法判定时为 `None`）。
@@ -149,6 +151,10 @@ Session::new()
 ```
 
 ## 自定义叠加层
+
+同时绘制分散的文字区域和 Kitty 图片时，可以在 `hide` 中用 `Context::may_overwrite(area)` 判断哪些区域需要修复，用 `Context::can_retain_graphics()` 判断能否保留 Kitty 放置。仍需处理图像与位置的失效通知。若 `Overlay::discard_paste` 返回真，会话会忽略整次括号粘贴，即使中途失去焦点也不会转交剩余内容。
+
+Unix 上可以为交互式 shell 开启 `Session::report_shell_cwd(true)`。Bash、Zsh 和 Fish 会在提示符和命令执行前通过已有的套接字向 `Overlay::shell_cwd` 报告目录。使用前需核验目录是否在应用许可范围内。直接包裹命令时没有这些钩子。
 
 实现 `Overlay` 即可自己输出字节，包括 Kitty 或 Sixel 图像。这个 trait 只有 `draw` 和 `hide` 两个必需方法，其余（指针命中、滚轮归属 `captures_scroll`、占用区域 `bounds`、输入拦截 `intercept_input` 与 `focus_reset`、原始输入/输出、铃声、shell 事件、窗口大小变化）都可选。`Stack` 可以组合多个叠加层：按下事件交给最上层认领 `hit` 的那一层，滚轮事件交给最上层认领 `captures_scroll` 的那一层（会自动跳过上方不可滚图层），`intercept_input` 按自顶向下链式传递。
 
