@@ -377,7 +377,7 @@ fn absolute_position(params: &[u8]) -> Option<(u16, u16)> {
 
 // Prove disjointness only for absolute, single-width writes. Never guess
 // the starting cursor, a glyph width, a pending wrap or a scrolling effect.
-fn misses_widget(mut bytes: &[u8], area: Area, cols: u16, rows: u16) -> bool {
+pub(super) fn misses_widget(mut bytes: &[u8], area: Area, cols: u16, rows: u16) -> bool {
     let mut cursor = None;
     while !bytes.is_empty() {
         if let Some(csi) = bytes.strip_prefix(b"\x1b[") {
@@ -480,10 +480,8 @@ impl<S, M: Send + 'static> Overlay for WidgetOverlay<S, M> {
     }
 
     fn hide(&mut self, cx: &mut Context<'_>, out: &mut Vec<u8>) {
-        if let (Some(bytes), Some(area)) = (cx.pending_output, self.painted) {
-            if misses_widget(bytes, area, cx.cols, cx.rows) {
-                return;
-            }
+        if self.painted.is_some_and(|area| !cx.may_overwrite(area)) {
+            return;
         }
         if let Some(area) = self.painted.take() {
             cx.erase(area, out);

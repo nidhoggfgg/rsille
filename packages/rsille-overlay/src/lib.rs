@@ -126,8 +126,8 @@ impl ScreenSupport {
 
 /// Policy for drawing text or Sixel overlays on the child's alternate screen.
 ///
-/// Kitty graphics float above the text grid and always remain available on
-/// alternate screens regardless of this setting.
+/// Independent Kitty graphics float above the grid. Enable
+/// [`Session::kitty_text_overlay`] to apply this policy to mixed overlays.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum AltScreenText {
     /// Never draw text or Sixel overlays on the child's alternate screen (default).
@@ -142,6 +142,18 @@ pub enum AltScreenText {
 }
 
 impl AltScreenText {
+    /// Whether a logical command from [`Context::foreground`] matches this
+    /// policy. Useful when drawing both graphics and text in a Kitty session.
+    pub fn allows_foreground(&self, command: Option<&str>) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Disabled => false,
+            Self::AllowList(names) => command.is_some_and(|cmd| {
+                foreground::matches_allowlist_name(cmd, &foreground::normalize_allowlist(names))
+            }),
+        }
+    }
+
     /// Allow text or Sixel overlays only on alternate screens owned by one of `names`.
     pub fn allow<I, S>(names: I) -> Self
     where
@@ -292,6 +304,22 @@ impl<'a> Context<'a> {
     pub fn erase(&self, area: Area, out: &mut Vec<u8>) {
         screen::erase_area(area, self.cols, self.rows, self.screen.as_ref(), out);
     }
+
+    /// During [`Overlay::hide`], whether the pending child output could
+    /// disturb this rectangle. Returns true for unconditional hides or
+    /// whenever the session cannot prove that the writes are disjoint.
+    pub fn may_overwrite(&self, area: Area) -> bool {
+        self.pending_output
+            .is_none_or(|bytes| !widgets::misses_widget(bytes, area, self.cols, self.rows))
+    }
+
+    /// During [`Overlay::hide`], whether a same-screen output batch is
+    /// about to run at a safe drawing boundary. A mixed overlay can keep
+    /// independent Kitty data resident and repair disturbed placements
+    /// in [`Overlay::draw`]. False for teardown, history or screen changes.
+    pub fn can_retain_graphics(&self) -> bool {
+        self.graphics == Graphics::Kitty && self.pending_output.is_some()
+    }
 }
 
 /// A pointer event in one-based terminal cells.
@@ -431,6 +459,14 @@ pub trait Overlay {
     /// The child took over the mouse or switched screens. Drop drags and grabs.
     fn pointer_reset(&mut self) {}
 
+    /// Discard an entire bracketed paste, including its delimiters, without
+    /// passing the contents to the overlay or child. Checked once at the
+    /// start of the paste while input interception is enabled. This lets a
+    /// read-only overlay retain ownership even if focus changes mid-paste.
+    fn discard_paste(&self) -> bool {
+        false
+    }
+
     /// Intercept and filter a single tokenized input unit before it is written
     /// to the child. Append bytes that should continue to the child to
     /// `forward`; appending nothing consumes the unit.
@@ -470,6 +506,11 @@ pub trait Overlay {
 
     /// The interactive shell reported an event.
     fn shell(&mut self, _event: ShellEvent<'_>) {}
+
+    /// Working directory reported by an interactive shell hook just before
+    /// a prompt or command. Opt in with [`Session::report_shell_cwd`].
+    /// This is a hint from the child. Validate it before accessing files.
+    fn shell_cwd(&mut self, _directory: &std::path::Path) {}
 
     /// The terminal changed size. A full redraw follows.
     fn resized(&mut self, _cols: u16, _rows: u16) {}
@@ -521,6 +562,9 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     fn pointer_reset(&mut self) {
         (**self).pointer_reset()
     }
+    fn discard_paste(&self) -> bool {
+        (**self).discard_paste()
+    }
     fn intercept_input(
         &mut self,
         input: InputChunk<'_>,
@@ -547,6 +591,9 @@ impl<O: Overlay + ?Sized> Overlay for &mut O {
     fn shell(&mut self, event: ShellEvent<'_>) {
         (**self).shell(event)
     }
+    fn shell_cwd(&mut self, directory: &std::path::Path) {
+        (**self).shell_cwd(directory)
+    }
     fn resized(&mut self, cols: u16, rows: u16) {
         (**self).resized(cols, rows)
     }
@@ -563,9 +610,11 @@ pub struct Session {
     pub(crate) alt_screen_text: AltScreenText,
     pub(crate) restore_text: bool,
     pub(crate) prioritize_child_io: bool,
+    pub(crate) kitty_text_overlay: bool,
     pub(crate) mouse: bool,
     pub(crate) mouse_sharing: MouseSharing,
     pub(crate) shell_events: bool,
+    pub(crate) report_cwd: bool,
     pub(crate) mark_output: bool,
     pub(crate) prompt_bottom_margin: u16,
     pub(crate) detach_key: Option<u8>,
@@ -591,9 +640,11 @@ impl Session {
             alt_screen_text: AltScreenText::Disabled,
             restore_text: true,
             prioritize_child_io: false,
+            kitty_text_overlay: false,
             mouse: false,
             mouse_sharing: MouseSharing::SupportedScreens,
             shell_events: true,
+            report_cwd: false,
             mark_output: false,
             prompt_bottom_margin: 0,
             detach_key: Some(input::DEFAULT_DETACH_KEY),
@@ -695,6 +746,15 @@ impl Session {
         self
     }
 
+    /// Use text restoration and [`Self::alt_screen_text`] even for Kitty
+    /// graphics. Enable this for overlays combining Kitty placements with
+    /// text that must be hidden before child output, including on alternate
+    /// screens. Disables [`Self::prioritize_child_io`]. Default off.
+    pub fn kitty_text_overlay(mut self, enabled: bool) -> Self {
+        self.kitty_text_overlay = enabled;
+        self
+    }
+
     /// Request mouse reports for the overlay (default off).
     ///
     /// By default ([`MouseSharing::SupportedScreens`]), mouse input is shared
@@ -727,6 +787,14 @@ impl Session {
     /// Has no effect for other shells or with [`Session::command`].
     pub fn shell_events(mut self, enabled: bool) -> Self {
         self.shell_events = enabled;
+        self
+    }
+
+    /// Report the working directory through [`Overlay::shell_cwd`] over
+    /// the private shell event socket (default off). Requires Unix shell
+    /// hooks. No directory information is written to the terminal.
+    pub fn report_shell_cwd(mut self, enabled: bool) -> Self {
+        self.report_cwd = enabled;
         self
     }
 

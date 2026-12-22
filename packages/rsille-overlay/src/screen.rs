@@ -11,6 +11,7 @@ pub struct Screen {
     parser: Parser<CommandOutput>,
     boundary: Boundary,
     links: Option<Box<Links>>,
+    generation: u64,
 }
 
 // Zero-based rows. An OSC 133 C/D pair travels with the child bytes, even
@@ -81,6 +82,7 @@ impl Screen {
             parser: Parser::new_with_callbacks(rows, cols, capacity, callbacks),
             boundary: Boundary::default(),
             links: None,
+            generation: 0,
         }
     }
 
@@ -114,10 +116,12 @@ impl Screen {
         self.boundary
             .feed_with(bytes, |end, state, event| match event {
                 Event::Reset => {
+                    self.generation = self.generation.wrapping_add(1);
                     self.links = None;
                     self.parser.callbacks_mut().link = None;
                 }
                 Event::ScreenChange(mode) => {
+                    self.generation = self.generation.wrapping_add(1);
                     select_screen(
                         &mut self.parser,
                         &bytes[start..end],
@@ -250,6 +254,13 @@ impl Screen {
     /// The underlying emulator, for reading cells and contents.
     pub fn grid(&self) -> &vt100::Screen {
         self.parser.screen()
+    }
+
+    /// Changes on a terminal reset or a switch between the primary and
+    /// alternate screens. Compare within one screen instance to detect even
+    /// a round trip that began and ended in the same output batch.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Number of rows scrolled off the main grid, for anchoring visible text across redraws.
@@ -426,6 +437,20 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_tracks_resets_and_screen_round_trips_within_a_batch() {
+        let mut screen = Screen::new(4, 40, (1, 1)).unwrap();
+        let start = screen.generation();
+        screen.feed(b"live text\x1b[2J");
+        assert_eq!(screen.generation(), start);
+        screen.feed(b"\x1b[?1049hother\x1b[?1049l");
+        assert!(!screen.grid().alternate_screen());
+        let after = screen.generation();
+        assert_ne!(after, start);
+        screen.feed(b"\x1bc");
+        assert_ne!(screen.generation(), after);
+    }
 
     #[test]
     fn restore_dec_graphics_and_colon_underline_across_reads() {

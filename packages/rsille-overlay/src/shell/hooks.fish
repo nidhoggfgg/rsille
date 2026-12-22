@@ -6,6 +6,7 @@ end
 function __rsille_overlay_exec --on-event fish_preexec
     set -g __rsille_overlay_running 1
     @{OUTPUT_START}@
+    @{CWD}@
     __rsille_overlay_send x(string sub -l 4097 -- "$argv[1]" | string collect)
 end
 
@@ -20,6 +21,7 @@ end
 
 function __rsille_overlay_prompt --on-event fish_prompt --on-event fish_cancel
     @{PROMPT_START}@
+    @{CWD}@
     __rsille_overlay_send p
 end
 

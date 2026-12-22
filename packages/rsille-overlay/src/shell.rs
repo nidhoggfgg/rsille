@@ -33,6 +33,7 @@ impl Hooks {
         shell: &Path,
         mark_output: bool,
         mark_prompt: bool,
+        report_cwd: bool,
     ) -> io::Result<Option<(Self, UnixDatagram)>> {
         let kind = match shell.file_name().and_then(|name| name.to_str()) {
             Some("bash") => Shell::Bash,
@@ -49,7 +50,13 @@ impl Hooks {
             let start = r"builtin printf '\033]133;C\007'";
             let end = r"builtin printf '\033]133;D\007'";
             let prompt = r"builtin printf '\033]133;A\007'";
+            let cwd = match (report_cwd, kind) {
+                (false, _) => "",
+                (true, Shell::Zsh) => r#"_rsille_overlay_send "c$PWD""#,
+                _ => r#"__rsille_overlay_send "c$PWD""#,
+            };
             source
+                .replace("@{CWD}@", cwd)
                 .replace("@{EVENT_FD}@", &fd)
                 .replace("@{OUTPUT_START}@", if commands { start } else { "" })
                 .replace("@{OUTPUT_END}@", if commands { end } else { "" })
@@ -114,6 +121,14 @@ impl Hooks {
     }
 }
 
+pub fn parse_cwd(message: &[u8]) -> Option<&Path> {
+    let bytes = message.strip_prefix(b"c")?;
+    if !bytes.starts_with(b"/") || bytes.contains(&0) || message.len() >= MAX_EVENT {
+        return None;
+    }
+    Some(Path::new(std::ffi::OsStr::from_bytes(bytes)))
+}
+
 /// Decode one datagram. Unknown or malformed messages are ignored.
 pub fn parse(message: &[u8]) -> Option<ShellEvent<'_>> {
     let (&tag, rest) = message.split_first()?;
@@ -131,6 +146,20 @@ pub fn parse(message: &[u8]) -> Option<ShellEvent<'_>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_reports_are_separate_absolute_byte_paths() {
+        let path = b"/tmp/a b/\xff";
+        let message = [b"c".as_slice(), path].concat();
+        assert_eq!(parse_cwd(&message).unwrap().as_os_str().as_bytes(), path);
+        assert!(parse(&message).is_none());
+        for bad in [b"c".as_slice(), b"c./relative", b"c/a\0b", b"x/tmp"] {
+            assert!(parse_cwd(bad).is_none());
+        }
+        let mut truncated = vec![b'/'; MAX_EVENT];
+        truncated[0] = b'c';
+        assert!(parse_cwd(&truncated).is_none());
+    }
 
     #[test]
     fn decodes_each_event_and_rejects_malformed_messages() {
@@ -151,7 +180,7 @@ mod tests {
     #[test]
     fn fish_hooks_report_commands_and_statuses() {
         let Ok(fish) = which("fish") else { return };
-        let (hooks, sender) = Hooks::prepare(&fish, false, false).unwrap().unwrap();
+        let (hooks, sender) = Hooks::prepare(&fish, false, false, false).unwrap().unwrap();
         assert_eq!(hooks.shell, Shell::Fish);
         let init = hooks.args[1].to_str().unwrap();
         // Run the hooks in a non-interactive fish with the events emitted by hand.
