@@ -663,11 +663,11 @@ fn sgr_degrades_restoration(params: &[u8]) -> bool {
                     return true;
                 }
             }
-            p if p.starts_with(b"38:2:") || p.starts_with(b"48:2:") => {
-                // `vt100` parses 5-part `38:2:r:g:b` (4 colons) but drops 6-part `38:2:cs:r:g:b` (5+ colons).
-                if p.iter().filter(|&&b| b == b':').count() >= 5 {
-                    return true;
-                }
+            // `vt100` parses 5-part `38:2:r:g:b` (4 colons) but drops 6-part `38:2:cs:r:g:b` (5+ colons).
+            p if (p.starts_with(b"38:2:") || p.starts_with(b"48:2:"))
+                && p.iter().filter(|&&b| b == b':').count() >= 5 =>
+            {
+                return true;
             }
             _ => {}
         }

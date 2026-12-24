@@ -68,7 +68,7 @@ pub use crossterm;
 pub use input::{InputChunk, InputContext};
 pub use mouse::MouseKind;
 pub use rsille_render::raster_output::{CellPixels, InlineRasterSession, RasterBackend};
-pub use screen::Screen;
+pub use screen::{Hyperlink, Screen};
 pub use stack::Stack;
 pub use vt100;
 pub use waker::SessionWaker;

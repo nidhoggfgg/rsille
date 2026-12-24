@@ -6,6 +6,16 @@ use rsille_render::area::{Area, Size};
 use std::{io::Write, num::NonZeroU16};
 use vt100::{Cell, Color, Parser};
 
+/// A child-supplied OSC 8 hyperlink on the visible grid.
+/// Both fields are untrusted text, without terminal escape sequences.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hyperlink<'a> {
+    /// The optional parameters before the URI, e.g. `id=1`.
+    pub params: &'a str,
+    /// The complete URI as printed, without percent decoding.
+    pub uri: &'a str,
+}
+
 /// A terminal emulator fed with the child's output, without scrollback.
 pub struct Screen {
     parser: Parser<CommandOutput>,
@@ -19,7 +29,7 @@ pub struct Screen {
 #[derive(Default)]
 struct CommandOutput {
     history: bool,
-    link: Option<Vec<u8>>,
+    link: Option<String>,
     at_prompt: bool,
     scrolled_rows: u64,
     first: Option<u16>,
@@ -256,6 +266,27 @@ impl Screen {
         self.parser.screen()
     }
 
+    /// The OSC 8 hyperlink at zero-based (row, column), including either
+    /// half of a wide glyph. Returns None outside the screen and for cells
+    /// without a retained link. At most 256 link openings are retained.
+    /// Validate the scheme, authority and destination before using a URI.
+    pub fn hyperlink_at(&self, row: u16, col: u16) -> Option<Hyperlink<'_>> {
+        let links = self.links.as_ref()?;
+        let cell = self.grid().cell(row, col)?;
+        let (col, cell) = if cell.is_wide_continuation() {
+            let left = col.checked_sub(1)?;
+            (left, self.grid().cell(row, left)?)
+        } else {
+            (col, cell)
+        };
+        let open = links.get(row, col, cell)?;
+        let (params, uri) = open
+            .strip_prefix("\x1b]8;")?
+            .strip_suffix("\x1b\\")?
+            .split_once(';')?;
+        Some(Hyperlink { params, uri })
+    }
+
     /// Changes on a terminal reset or a switch between the primary and
     /// alternate screens. Compare within one screen instance to detect even
     /// a round trip that began and ended in the same output batch.
@@ -308,7 +339,7 @@ impl Screen {
                         out.extend_from_slice(links::CLOSE);
                     }
                     if let Some(open) = next_link {
-                        out.extend_from_slice(open);
+                        out.extend_from_slice(open.as_bytes());
                     }
                     hyperlink = next_link;
                 }

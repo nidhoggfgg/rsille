@@ -8,7 +8,7 @@ const MAX_LINKS: usize = 256;
 
 // Only replay complete, printable OSC 8 payloads. The vte parser used by
 // vt100 splits on every semicolon and may truncate at 16 parameters.
-pub(super) fn open_sequence(params: &[u8], uri: &[&[u8]]) -> Option<Vec<u8>> {
+pub(super) fn open_sequence(params: &[u8], uri: &[&[u8]]) -> Option<String> {
     if uri.is_empty() || uri == [b""] || uri.len() + 2 >= 16 {
         return None;
     }
@@ -17,19 +17,18 @@ pub(super) fn open_sequence(params: &[u8], uri: &[&[u8]]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(len + 6);
+    out.extend_from_slice(b"\x1b]8;");
     out.extend_from_slice(params);
     for field in uri {
         out.push(b';');
         out.extend_from_slice(field);
     }
-    if std::str::from_utf8(&out)
-        .ok()?
-        .chars()
-        .any(char::is_control)
-    {
+    let mut open = String::from_utf8(out).ok()?;
+    if open[4..].chars().any(char::is_control) {
         return None;
     }
-    Some([b"\x1b]8;", out.as_slice(), b"\x1b\\"].concat())
+    open.push_str("\x1b\\");
+    Some(open)
 }
 
 pub(super) struct Links {
@@ -37,7 +36,7 @@ pub(super) struct Links {
     active: bool,
     // Consecutive, never reused IDs. Eviction loses the oldest link rather
     // than pointing existing cells at a new URL.
-    recent: VecDeque<Vec<u8>>,
+    recent: VecDeque<String>,
     last: u32,
 }
 
@@ -68,7 +67,7 @@ impl Links {
         self.grid.process(bytes);
     }
 
-    pub(super) fn set(&mut self, link: Option<Vec<u8>>) {
+    pub(super) fn set(&mut self, link: Option<String>) {
         let Some(open) = link.filter(|_| self.last < 0xff_ffff) else {
             self.active = false;
             self.restore_pen();
@@ -95,7 +94,7 @@ impl Links {
             .process(format!("\x1b[38;2;{r};{g};{b}m").as_bytes());
     }
 
-    pub(super) fn get(&self, y: u16, x: u16, text: &Cell) -> Option<&[u8]> {
+    pub(super) fn get(&self, y: u16, x: u16, text: &Cell) -> Option<&str> {
         let cell = self.grid.screen().cell(y, x)?;
         if !text.has_contents() || cell.contents() != text.contents() {
             return None;
@@ -107,7 +106,7 @@ impl Links {
         let age = self.last.checked_sub(id)? as usize;
         self.recent
             .get(self.recent.len().checked_sub(age + 1)?)
-            .map(Vec::as_slice)
+            .map(String::as_str)
     }
 }
 
@@ -115,6 +114,37 @@ impl Links {
 mod tests {
     use super::*;
     use crate::screen::{clear_span, Screen};
+
+    #[test]
+    fn lookup_tracks_wrapping_scroll_alternate_grid_and_same_text_replacements() {
+        let mut screen = Screen::new(3, 6, (1, 1)).unwrap();
+        assert_eq!(screen.hyperlink_at(0, 0), None);
+        let input = "   \x1b]8;id=7;file:///a%20b;v\x07猫ABC\x1b]8;;\x07!";
+        for byte in input.as_bytes() {
+            screen.feed(&[*byte]);
+        }
+        let link = crate::Hyperlink {
+            params: "id=7",
+            uri: "file:///a%20b;v",
+        };
+        for (row, col) in [(0, 3), (0, 4), (0, 5), (1, 0), (1, 1)] {
+            assert_eq!(screen.hyperlink_at(row, col), Some(link));
+        }
+        assert_eq!(screen.hyperlink_at(1, 2), None);
+        assert_eq!(screen.hyperlink_at(3, 1), None);
+        assert_eq!(screen.hyperlink_at(1, 6), None);
+        screen.feed(b"\r\n\r\n");
+        assert_eq!(screen.hyperlink_at(0, 0), Some(link));
+        screen.feed(b"\x1b[?1049h\x1b[HB");
+        assert_eq!(screen.hyperlink_at(0, 0), None);
+        screen.feed(b"\x1b[?1049l");
+        assert_eq!(screen.hyperlink_at(0, 0), Some(link));
+        screen.feed(b"\x1b[H\x1b]8;;other\x1b\\B\x1b]8;;\x1b\\C");
+        assert_eq!(screen.hyperlink_at(0, 0).unwrap().uri, "other");
+        assert_eq!(screen.hyperlink_at(0, 1), None);
+        screen.feed(b"\x1b[2J");
+        assert_eq!(screen.hyperlink_at(0, 0), None);
+    }
 
     #[test]
     fn invalid_oversized_or_truncated_targets_are_never_replayed() {
@@ -136,6 +166,8 @@ mod tests {
             );
         }
         let mut out = Vec::new();
+        assert_eq!(screen.hyperlink_at(0, 0), None);
+        assert!(screen.hyperlink_at(0, 1).is_some());
         clear_span(Some(&screen), 1, 1, 1, &mut out);
         assert!(!out.contains(&b']'));
         out.clear();

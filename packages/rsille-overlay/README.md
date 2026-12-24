@@ -160,6 +160,12 @@ wraps and scrolls. The link grid is allocated on demand and retains the last
 Restoration remains best-effort, so OSC 8 still sets `cx.lossless_restore` to
 `false`. The primary screen keeps `ScreenSupport::Primary` in this case.
 
+Use `screen.hyperlink_at(row, col)` to query the retained link at a zero-based
+grid position. Either cell of a wide glyph yields the same `Hyperlink`. Its
+`params` and `uri` borrow the original printable fields. The URI is still
+percent-encoded. Validate child-provided destinations before opening them.
+Missing, erased, evicted and out-of-bounds links yield `None`.
+
 To add hotkeys or temporary keyboard focus, implement
 `Overlay::intercept_input` and `Overlay::focus_reset`. The session tokenizes
 input across platforms and supplies both lossless raw bytes (`InputChunk::raw`)

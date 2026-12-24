@@ -4,6 +4,8 @@ All notable changes to `rsille-overlay` are documented in this file.
 
 ## Unreleased
 
+- `Screen::hyperlink_at(row, col)` returns a borrowed `Hyperlink` with
+  the OSC 8 parameters and URI of a visible glyph.
 - `Session::kitty_text_overlay(true)` applies text restoration and alternate
   screen policy to overlays that combine Kitty placements and text.
   `AltScreenText::allows_foreground` checks the same command names.

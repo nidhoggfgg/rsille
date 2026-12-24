@@ -90,6 +90,8 @@ cargo run -p rsille-overlay --example floating_panel -- top  # 在允许的备�
 
 影子屏可恢复 G0/G1 中的 DEC 线框字符，支持 SI/SO 切换以及用 `SGR 4:1` 和 `4:0` 开关单下划线。子程序用绝对坐标在浮窗之外写入简单 ASCII 文本时，`WidgetOverlay` 会保留现有画面。滚屏、清屏、可能重叠或无法判定范围的输出仍会触发擦除和重绘。
 
+用 `screen.hyperlink_at(row, col)` 读取可见单元格的 OSC 8 链接。行列从零开始，宽字符两格返回同一个 `Hyperlink`。其中 `params` 和 `uri` 借用原有字段，保留百分号编码。使用前应验证子程序提供的目标。网格按需分配，最多保留最近 256 次打开的链接，每条的参数和 URI 共限 1 KiB。无链接、已擦除、已淘汰或坐标越界时返回 `None`。
+
 如需全局热键或临时键盘焦点，可实现 `Overlay::intercept_input` 与 `Overlay::focus_reset`。会话会在全平台自动对输入分词并同时提供原始字节（`InputChunk::raw`）与标准化的 `crossterm::event::KeyEvent`（`InputChunk::key`，兼容 Unix VT/UTF-8、`modifyOtherKeys`、Kitty `CSI u` 的 Press/Repeat/Release 以及 Windows ConPTY 的 Win32 Input Mode），并附带 `InputContext`（`alternate`、`support`、`foreground` 以及精确的括号粘贴标记 `in_paste`）。`detach_key`（`Ctrl+]`）始终最高优先；终端查询回复（DA1/DA2、DECRPM、CPR、OSC/APC/DCS）与焦点报告会绕过拦截直达子进程；切入 `Unsupported` 屏或回看滚动历史时自动旁路拦截并调用 `focus_reset`。
 
 如果子程序保存了光标并等待输入，框架会释放浮窗焦点，将键盘交还给子程序。短暂的同步更新和分包控制序列会保留焦点，长时间阻塞绘制时也会释放焦点。恢复绘制后，浮窗可再次请求焦点。
